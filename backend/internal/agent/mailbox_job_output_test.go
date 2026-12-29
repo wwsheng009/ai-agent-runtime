@@ -16,7 +16,7 @@ import (
 )
 
 func TestInjectMailboxJobOutputDelivery(t *testing.T) {
-	for _, scenario := range []string{"full", "partial", "other_job", "running", "compacted", "mixed", "commit_error"} {
+	for _, scenario := range []string{"full", "partial", "repeated_prefix", "other_job", "running", "compacted", "mixed", "commit_error"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			store := agentmailbox.NewMemoryStore()
@@ -44,6 +44,9 @@ func TestInjectMailboxJobOutputDelivery(t *testing.T) {
 			switch scenario {
 			case "partial":
 				result.Output = "full"
+			case "repeated_prefix":
+				result.NextOffset = int64(len(result.Output))
+				result.TotalOutputBytes = 2 * result.NextOffset
 			case "other_job":
 				jobID = "job_2"
 			case "running":

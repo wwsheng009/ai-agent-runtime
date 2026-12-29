@@ -517,67 +517,64 @@ var ErrOutputUnavailable = errors.New("background: output unavailable")
 // non-nil error means the source was unavailable; callers must not turn that
 // condition into a successful silent result.
 func (m *Manager) ReadOutputTail(ctx context.Context, jobID string, limit int) (string, bool, error) {
+	tail, err := m.readOutputTail(ctx, jobID, limit)
+	return tail.Text, err == nil, err
+}
+
+// OutputTail records whether bytes were skipped at the source, before UTF-8
+// alignment or trailing newline cleanup changes the display length.
+type OutputTail struct {
+	Text      string
+	Truncated bool
+}
+
+func (m *Manager) readOutputTail(ctx context.Context, jobID string, limit int) (OutputTail, error) {
 	if m == nil {
-		return "", false, ErrOutputUnavailable
+		return OutputTail{}, ErrOutputUnavailable
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return OutputTail{}, err
 	}
 	jobID = strings.TrimSpace(jobID)
 	if jobID == "" {
-		return "", false, fmt.Errorf("%w: job id is empty", ErrOutputUnavailable)
+		return OutputTail{}, fmt.Errorf("%w: job id is empty", ErrOutputUnavailable)
 	}
 	if limit <= 0 {
 		limit = defaultOutputTailBytes
 	}
 
-	// Live jobs keep their own ring buffer; ReadOutput clamps a negative offset
-	// to the buffer's start, not its end, so the tail is computed here.
+	var logPath string
 	if managed := m.getJob(jobID); managed != nil {
 		managed.mu.RLock()
-		logPath := managed.logPath
+		logPath = managed.logPath
 		buffer := managed.output
 		managed.mu.RUnlock()
 		if logPath == "" && buffer != nil {
 			buffer.mu.RLock()
-			end := buffer.baseOffset + int64(len(buffer.data))
-			base := buffer.baseOffset
+			start := max(0, len(buffer.data)-limit)
+			cut := buffer.baseOffset > 0 || start > 0
+			output := buffer.sliceLocked(start, len(buffer.data))
 			buffer.mu.RUnlock()
-			start := end - int64(limit)
-			if start < 0 {
-				start = 0
-			}
-			// Read with the buffer's own cursor semantics; a start below its
-			// base offset is clamped by the buffer itself.
-			output, _ := buffer.Read(start, limit)
-			tail := trimToRuneBoundary(output, start > base)
-			return tail, true, nil
+			return OutputTail{Text: trimToRuneBoundary(output, cut), Truncated: cut}, nil
 		}
-		if logPath != "" {
-			tail, err := readTailFromLogFile(logPath, limit)
-			if err != nil {
-				return "", false, fmt.Errorf("%w: %v", ErrOutputUnavailable, err)
-			}
-			return tail, true, nil
-		}
-		return "", false, fmt.Errorf("%w: job %s has no output source", ErrOutputUnavailable, jobID)
-	}
-	// A recovered job only carries its log path.
-	job, err := m.GetJob(ctx, jobID)
-	if err != nil || job == nil || strings.TrimSpace(job.LogPath) == "" {
+	} else {
+		// A recovered job only carries its log path.
+		job, err := m.GetJob(ctx, jobID)
 		if err != nil {
-			return "", false, err
+			return OutputTail{}, err
 		}
-		return "", false, fmt.Errorf("%w: job %s has no log path", ErrOutputUnavailable, jobID)
+		if job != nil {
+			logPath = job.LogPath
+		}
 	}
-	tail, err := readTailFromLogFile(job.LogPath, limit)
+	tail, err := readTailFromLogFile(logPath, limit)
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %v", ErrOutputUnavailable, err)
+		return OutputTail{}, fmt.Errorf("%w: %v", ErrOutputUnavailable, err)
 	}
-	return tail, true, nil
+	return tail, nil
 }
 
 // ReadOutputTailWithRetry retries transient output-source failures before a
@@ -585,6 +582,13 @@ func (m *Manager) ReadOutputTail(ctx context.Context, jobID string, limit int) (
 // pass when all attempts fail, so a short log-file race does not become a
 // durable empty result.
 func (m *Manager) ReadOutputTailWithRetry(ctx context.Context, jobID string, limit, attempts int, delay time.Duration) (string, bool, error) {
+	tail, err := m.ReadOutputTailWindowWithRetry(ctx, jobID, limit, attempts, delay)
+	return tail.Text, err == nil, err
+}
+
+// ReadOutputTailWindowWithRetry preserves the source truncation flag for
+// terminal reports. An empty window is successful unless err is non-nil.
+func (m *Manager) ReadOutputTailWindowWithRetry(ctx context.Context, jobID string, limit, attempts int, delay time.Duration) (OutputTail, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -593,13 +597,13 @@ func (m *Manager) ReadOutputTailWithRetry(ctx context.Context, jobID string, lim
 	}
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		output, available, err := m.ReadOutputTail(ctx, jobID, limit)
-		if err == nil && available {
-			return output, true, nil
+		tail, err := m.readOutputTail(ctx, jobID, limit)
+		if err == nil {
+			return tail, nil
 		}
 		lastErr = err
 		if err := ctx.Err(); err != nil {
-			return "", false, err
+			return OutputTail{}, err
 		}
 		if attempt+1 >= attempts || delay <= 0 {
 			continue
@@ -610,31 +614,28 @@ func (m *Manager) ReadOutputTailWithRetry(ctx context.Context, jobID string, lim
 			if !timer.Stop() {
 				<-timer.C
 			}
-			return "", false, ctx.Err()
+			return OutputTail{}, ctx.Err()
 		case <-timer.C:
 		}
 	}
-	if lastErr == nil {
-		lastErr = ErrOutputUnavailable
-	}
-	return "", false, lastErr
+	return OutputTail{}, lastErr
 }
 
 // readTailFromLogFile returns the last limit bytes of a job log, decoding on a
 // rune boundary so the parent never receives a mangled tail.
-func readTailFromLogFile(path string, limit int) (string, error) {
+func readTailFromLogFile(path string, limit int) (OutputTail, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return "", fmt.Errorf("log path is empty")
+		return OutputTail{}, fmt.Errorf("log path is empty")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return OutputTail{}, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return "", err
+		return OutputTail{}, err
 	}
 	size := info.Size()
 	start := size - int64(limit)
@@ -642,14 +643,14 @@ func readTailFromLogFile(path string, limit int) (string, error) {
 		start = 0
 	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return "", err
+		return OutputTail{}, err
 	}
 	buf := make([]byte, size-start)
 	n, err := io.ReadFull(file, buf)
 	if err != nil {
-		return "", err
+		return OutputTail{}, err
 	}
-	return trimToRuneBoundary(string(buf[:n]), start > 0), nil
+	return OutputTail{Text: trimToRuneBoundary(string(buf[:n]), start > 0), Truncated: start > 0}, nil
 }
 
 // trimToRuneBoundary drops a partial leading rune when the read started in the
@@ -734,14 +735,8 @@ func (m *Manager) ReadOutput(ctx context.Context, req TaskOutputArgs) (TaskOutpu
 		return decorated, readErr
 	}
 
-	output, nextOffset := managed.output.Read(req.Offset, req.Limit)
-	result := TaskOutputResult{
-		JobID:      jobID,
-		Status:     string(status),
-		Output:     output,
-		NextOffset: nextOffset,
-		ExitCode:   exitCode,
-	}
+	result := managed.output.readWindow(req.Offset, req.Limit)
+	result.JobID, result.Status, result.ExitCode = jobID, string(status), exitCode
 	applyPendingQueueDiagnostics(&result, pendingDiag)
 	decorated := decorateTaskOutputResult(result, info)
 	m.attachProcessMetrics(&decorated, info)
@@ -1416,6 +1411,14 @@ func (m *Manager) ListJobs(ctx context.Context, filter JobFilter) ([]Job, error)
 		}
 		results = append(results, *snapshot)
 	}
+	// Match the persistent store: limit the newest jobs, not an arbitrary
+	// window of the manager's map. Break ties for stable pagination.
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].CreatedAt.Equal(results[j].CreatedAt) {
+			return results[i].ID < results[j].ID
+		}
+		return results[i].CreatedAt.After(results[j].CreatedAt)
+	})
 	if filter.Offset > 0 && filter.Offset < len(results) {
 		results = results[filter.Offset:]
 	} else if filter.Offset >= len(results) {
@@ -3848,6 +3851,7 @@ func jobNotFoundError(jobID string) error {
 type outputBuffer struct {
 	mu         sync.RWMutex
 	data       []byte
+	head       int // physical index of the oldest byte
 	baseOffset int64
 	maxBytes   int
 }
@@ -3858,7 +3862,7 @@ func newOutputBuffer(maxBytes int) *outputBuffer {
 	}
 	// 惰性扩容：不再预分配 maxBytes（默认 1MB）。生产 pprof 显示存活的
 	// job 每个钉住 1MB（46 个 job = 46MB inuse），而绝大多数 job 的输出
-	// 远小于上限；上限仍由 maxBytes 约束，Write 溢出时原地压缩。
+	// 远小于上限；填满后环形覆盖，避免每写入一块都搬移整个窗口。
 	return &outputBuffer{maxBytes: maxBytes}
 }
 
@@ -3873,44 +3877,67 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	written := len(p)
-	if len(p) > b.maxBytes {
-		skipped := len(p) - b.maxBytes
-		b.baseOffset += int64(skipped)
-		p = p[skipped:]
+	if written >= b.maxBytes {
+		b.baseOffset += int64(len(b.data)) + int64(written-b.maxBytes)
+		b.data = append(b.data[:0], p[written-b.maxBytes:]...)
+		b.head = 0
+		return written, nil
 	}
-	b.data = append(b.data, p...)
-	if len(b.data) > b.maxBytes {
-		overflow := len(b.data) - b.maxBytes
-		// 原地压缩：旧实现 append([]byte{}, ...) 每次溢出都新分配一块约
-		// maxBytes 的数组，长任务流式输出会把同样的 1MB 分配重复上千次。
-		copy(b.data, b.data[overflow:])
-		b.data = b.data[:b.maxBytes]
-		b.baseOffset += int64(overflow)
+	if free := b.maxBytes - len(b.data); free > 0 {
+		n := min(free, written)
+		b.data = append(b.data, p[:n]...)
+		p = p[n:]
+	}
+	if len(p) > 0 {
+		n := copy(b.data[b.head:], p)
+		copy(b.data, p[n:])
+		b.head = (b.head + len(p)) % b.maxBytes
+		b.baseOffset += int64(len(p))
 	}
 	return written, nil
 }
 
 func (b *outputBuffer) Read(offset int64, limit int) (string, int64) {
+	page := b.readWindow(offset, limit)
+	return page.Output, page.NextOffset
+}
+
+func (b *outputBuffer) readWindow(offset int64, limit int) TaskOutputResult {
 	if b == nil {
-		return "", 0
+		return TaskOutputResult{}
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	if offset < b.baseOffset {
-		offset = b.baseOffset
-	}
-	start := int(offset - b.baseOffset)
-	if start < 0 || start > len(b.data) {
-		return "", b.baseOffset + int64(len(b.data))
-	}
+	total := b.baseOffset + int64(len(b.data))
+	start := int(min(total, max(offset, b.baseOffset)) - b.baseOffset)
 	end := len(b.data)
-	if limit > 0 && start+limit < end {
+	if limit > 0 && limit < end-start {
 		end = start + limit
 	}
-	chunk := b.data[start:end]
-	next := b.baseOffset + int64(end)
-	return string(chunk), next
+	return TaskOutputResult{
+		Output:           b.sliceLocked(start, end),
+		NextOffset:       b.baseOffset + int64(end),
+		TotalOutputBytes: total,
+		OutputBaseOffset: b.baseOffset,
+	}
+}
+
+// sliceLocked copies only the requested logical range, even across a wrap.
+func (b *outputBuffer) sliceLocked(start, end int) string {
+	if start == end {
+		return ""
+	}
+	pos := (b.head + start) % len(b.data)
+	size := end - start
+	if pos+size <= len(b.data) {
+		return string(b.data[pos : pos+size])
+	}
+	var out strings.Builder
+	out.Grow(size)
+	out.Write(b.data[pos:])
+	out.Write(b.data[:size-(len(b.data)-pos)])
+	return out.String()
 }
 
 func (m *Manager) readOutputFromLog(path, jobID string, status JobStatus, exitCode *int, offset int64, limit int) (TaskOutputResult, error) {
@@ -3951,11 +3978,12 @@ func (m *Manager) readOutputFromLog(path, jobID string, status JobStatus, exitCo
 	}
 	nextOffset := offset + int64(n)
 	return TaskOutputResult{
-		JobID:      jobID,
-		Status:     string(status),
-		Output:     string(buf[:n]),
-		NextOffset: nextOffset,
-		ExitCode:   exitCode,
+		JobID:            jobID,
+		Status:           string(status),
+		Output:           string(buf[:n]),
+		NextOffset:       nextOffset,
+		TotalOutputBytes: info.Size(),
+		ExitCode:         exitCode,
 	}, nil
 }
 

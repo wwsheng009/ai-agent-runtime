@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
@@ -16,8 +15,6 @@ import (
 // slow store can never delay job terminal bookkeeping.
 const localBackgroundJobProjectionTimeout = 5 * time.Second
 const localBackgroundReportReplayWindow = 48 * time.Hour
-const localBackgroundOutputReadAttempts = 3
-const localBackgroundOutputReadDelay = 50 * time.Millisecond
 
 // localBackgroundJobEventRelay late-binds the background manager's event
 // handler to the assembled host. The manager is built before the host, while
@@ -84,19 +81,8 @@ func (h *localChatRuntimeHost) projectLocalBackgroundJobTerminal(event backgroun
 	if !localBackgroundJobRequiresParentTurn(origin) {
 		return
 	}
-	output, available, outputErr := h.Background.ReadOutputTailWithRetry(
-		ctx, jobID, 16*1024, localBackgroundOutputReadAttempts, localBackgroundOutputReadDelay,
-	)
-	if outputErr != nil || !available {
-		logpkg.Warnf("background job output unavailable; report deferred to replay: job=%s: %v", jobID, outputErr)
-		return
-	}
-	message, terminal, err := agentmailboxadapter.BackgroundJobReport(*job, output)
-	if err != nil || !terminal {
-		return
-	}
-	if err := agentmailbox.EnqueueOrAppend(ctx, h.AgentMailbox, message); err != nil {
-		logpkg.Warnf("background job mailbox delivery failed: job=%s session=%s: %v", jobID, message.ParentSessionID, err)
+	if err := agentmailboxadapter.DeliverBackgroundJobReport(ctx, h.AgentMailbox, h.Background, *job); err != nil {
+		logpkg.Warnf("background job mailbox delivery failed: job=%s session=%s: %v", jobID, job.SessionID, err)
 	}
 }
 
@@ -124,19 +110,8 @@ func (h *localChatRuntimeHost) replayLocalRequiredBackgroundReports(ctx context.
 			if job.FinishedAt == nil || job.FinishedAt.Before(cutoff) {
 				continue
 			}
-			output, available, outputErr := manager.ReadOutputTailWithRetry(
-				ctx, job.ID, 16*1024, localBackgroundOutputReadAttempts, localBackgroundOutputReadDelay,
-			)
-			if outputErr != nil || !available {
-				logpkg.Warnf("background job replay deferred; output unavailable: job=%s: %v", job.ID, outputErr)
-				continue
-			}
-			message, terminal, err := agentmailboxadapter.BackgroundJobReport(job, output)
-			if err != nil || !terminal {
-				continue
-			}
-			if err := agentmailbox.EnqueueOrAppend(ctx, h.AgentMailbox, message); err != nil {
-				logpkg.Warnf("background job replay failed: job=%s session=%s: %v", job.ID, message.ParentSessionID, err)
+			if err := agentmailboxadapter.DeliverBackgroundJobReport(ctx, h.AgentMailbox, manager, job); err != nil {
+				logpkg.Warnf("background job replay failed: job=%s session=%s: %v", job.ID, job.SessionID, err)
 			}
 		}
 		if len(jobs) < 1000 {

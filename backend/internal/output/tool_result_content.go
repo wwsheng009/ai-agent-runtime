@@ -646,6 +646,21 @@ func isTextLikeToolResult(content interface{}) bool {
 
 func renderToolTextForModelHistory(content interface{}, toolErr string, envelope *Envelope) string {
 	full := RenderFullToolResultContent(content, toolErr)
+	// These tool-owned text windows carry byte offsets. Trimming leading
+	// shell whitespace or a trailing newline from an artifact page would
+	// silently skip bytes when the reader follows the advertised cursor.
+	if raw, ok := content.(string); ok && toolErr == "" && toolresult.SkipsRenderTruncation(envelopeMetadata(envelope)) {
+		name := metadataString(envelopeMetadata(envelope), "mcp_raw_tool_name")
+		if name == "" {
+			name = envelopeToolName(envelope)
+		}
+		if i := strings.LastIndex(name, "__"); i >= 0 {
+			name = name[i+2:]
+		}
+		if (name == "artifact_read" || name == "shell") && strings.TrimSpace(raw) != "" {
+			full = raw
+		}
+	}
 	if strings.TrimSpace(toolErr) == "" && strings.TrimSpace(stringify(content)) == "" {
 		if summary := toolresult.MutationSummary(envelopeMetadata(envelope)); summary != "" {
 			full = summary
@@ -952,6 +967,14 @@ func attachOwnedWindowPointer(full string, toolErr string, envelope *Envelope, n
 		// On-disk path artifacts stay discoverable even for complete bodies.
 		observability.RecordToolPointerNotice(observability.PointerNoticeKindPath)
 		return appendToolArtifactNotice(full, notice)
+	}
+	// An embedded job cursor or a target-scoped artifact is already the
+	// recovery route. A gateway copy holds only this window, and appending
+	// a second, local pointer would also exceed the producer's budget.
+	if action := metadataString(metadata, toolresult.MetadataNextActionKey); action != "" &&
+		(strings.HasPrefix(action, "job_output job_id=") || strings.HasPrefix(action, "artifact_read artifact_id=")) &&
+		strings.Contains(full, action) {
+		return full
 	}
 	if !toolFoldedOwnWindow(metadata) && !failedResult(toolErr, envelope) && !isArtifactReadWindow(metadata) {
 		return full

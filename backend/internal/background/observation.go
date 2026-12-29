@@ -2,6 +2,7 @@ package background
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,16 +24,38 @@ const (
 	backgroundMetaOutputDrain         = "output_drain"
 )
 
+// OutputDrain returns the same normalized accounting for live jobs and JSON
+// snapshots. Never use the length of display text to reconstruct this ledger.
+func (j Job) OutputDrain() (outputdrain.Ledger, bool) {
+	return outputDrainLedgerFromMetadata(j.Metadata)
+}
+
 func outputDrainLedgerFromMetadata(metadata map[string]interface{}) (outputdrain.Ledger, bool) {
 	if len(metadata) == 0 {
 		return outputdrain.Ledger{}, false
 	}
 	if raw, ok := metadata[backgroundMetaOutputDrain]; ok && raw != nil {
+		switch value := raw.(type) {
+		case outputdrain.Ledger:
+			return value.Normalize(), true
+		case *outputdrain.Ledger:
+			if value != nil {
+				return value.Normalize(), true
+			}
+		}
 		encoded, err := json.Marshal(raw)
 		if err == nil {
 			var ledger outputdrain.Ledger
-			if json.Unmarshal(encoded, &ledger) == nil && ledger.Version > 0 {
+			if json.Unmarshal(encoded, &ledger) == nil && (ledger.Version > 0 || ledger.AbsorbedBytes > 0) {
 				return ledger.Normalize(), true
+			}
+		}
+		// Older snapshots may carry just a decimal byte count.
+		if fields, ok := raw.(map[string]any); ok {
+			if text, ok := fields["absorbed_bytes"].(string); ok {
+				if n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
+					return outputdrain.Ledger{AbsorbedBytes: n}.Normalize(), true
+				}
 			}
 		}
 	}

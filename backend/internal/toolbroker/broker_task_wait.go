@@ -4,11 +4,18 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	toolcoreoutput "github.com/wwsheng009/ai-agent-runtime/internal/toolcore/output"
 )
 
 const (
+	jobOutputBudget = toolcoreoutput.ShellOutputBudgetBytes
+	// Leave room for process diagnostics. JSON escaping can still expand
+	// the page, so check the encoded size before committing its cursor.
+	jobOutputPageBytes = jobOutputBudget - 1024
+
 	// taskOutputWaitDefaultMs 是 wait 模式默认长轮询上限：足够等一个中短任务的
 	// 下一步输出，又明显小于常规 provider 请求超时。
 	taskOutputWaitDefaultMs = 30_000
@@ -19,6 +26,11 @@ const (
 	// 又不会在等待期间制造明显 CPU 占用。
 	taskOutputWaitInterval = 250 * time.Millisecond
 )
+
+func fitJobOutputPage(page *TaskOutputResult, limit int) error {
+	_, err := page.FitOutputPage(limit, jobOutputBudget)
+	return err
+}
 
 // wait 条件：调用方据此知道「为什么返回」，无需再猜是否该继续等。
 const (
@@ -67,12 +79,18 @@ func effectiveTaskOutputWaitTimeout(timeoutMs int64) time.Duration {
 // 轮询，避免 polling guard 软刹车与多余回合。
 func (b *Broker) readTaskOutputWithWait(ctx context.Context, jobID string, offset int64, limit int, waitMode string, timeoutMs int64) (background.TaskOutputResult, string, int64, error) {
 	startedAt := time.Now()
+	if limit <= 0 || limit > jobOutputPageBytes {
+		limit = jobOutputPageBytes
+	}
 	if waitMode != "none" && b != nil && b.Background != nil {
 		b.Background.BeginOutputWait(jobID)
 		defer b.Background.EndOutputWait(jobID)
 	}
 	read := func() (background.TaskOutputResult, error) {
-		return b.Background.ReadOutput(ctx, background.TaskOutputArgs{JobID: jobID, Offset: offset, Limit: limit})
+		result, err := b.Background.ReadOutput(ctx, background.TaskOutputArgs{JobID: jobID, Offset: offset, Limit: max(limit, 2*utf8.UTFMax)})
+		// wait=output should not wake up on an incomplete character.
+		result.CompleteOutput(limit)
+		return result, err
 	}
 	match := func(result background.TaskOutputResult) string {
 		if background.IsTerminalStatus(background.JobStatus(strings.TrimSpace(result.Status))) {

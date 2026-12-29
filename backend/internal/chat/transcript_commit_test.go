@@ -41,9 +41,23 @@ func TestMailboxTranscriptProofRejectsMissingOrChangedReminder(t *testing.T) {
 	}
 	require.NoError(t, store.Update(ctx, session))
 	require.NoError(t, verify(ctx))
-	duplicate := session.Clone()
-	duplicate.History[1].Metadata.Set(types.MetadataKeyMessageID, "different-id")
-	verify, err = PrepareTranscriptCommit(ctx, store, duplicate, duplicate.GetMessages())
+	// The canonical transcript keeps the original row when an unacknowledged
+	// reminder is dropped by compaction and re-injected with a fresh message
+	// id. The durable identity of the delivered page is mailbox_seq + body, so
+	// a re-issued message id still proves the commit.
+	reissued := session.Clone()
+	reissued.History[1].Metadata.Set(types.MetadataKeyMessageID, "reissued-id")
+	verify, err = PrepareTranscriptCommit(ctx, store, reissued, reissued.GetMessages())
+	require.NoError(t, err)
+	require.NoError(t, verify(ctx))
+	changedBody := reissued.Clone()
+	changedBody.History[1].Content = "another report"
+	verify, err = PrepareTranscriptCommit(ctx, store, changedBody, changedBody.GetMessages())
+	require.NoError(t, err)
+	require.ErrorContains(t, verify(ctx), "expected transcript tail")
+	changedSeq := reissued.Clone()
+	changedSeq.History[1].Metadata.Set("mailbox_seq", "3")
+	verify, err = PrepareTranscriptCommit(ctx, store, changedSeq, changedSeq.GetMessages())
 	require.NoError(t, err)
 	require.ErrorContains(t, verify(ctx), "expected transcript tail")
 }
@@ -137,4 +151,74 @@ func TestMailboxTranscriptProofAcceptsReminderAfterCanonicalTailAdvances(t *test
 	verify, err := PrepareTranscriptCommit(ctx, store, prepared, original)
 	require.NoError(t, err)
 	require.NoError(t, verify(ctx))
+}
+
+// TestMailboxTranscriptProofAcceptsReinjectedReminderAfterCompaction drops the
+// unacknowledged mailbox reminder from the prompt projection (as compaction
+// does when the reminder exceeds the recent-retention budget) and re-injects
+// the same delivered page with a fresh message_id. The canonical transcript is
+// append-only and keeps the original row, so the commit proof must match the
+// page by mailbox_seq + substance; otherwise every later commit is rejected
+// once the re-issued id enters the prompt projection.
+func TestMailboxTranscriptProofAcceptsReinjectedReminderAfterCompaction(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+
+	session := NewSession("mailbox-reinject")
+	session.AddMessage(*types.NewUserMessage("compaction setup"))
+	session.AddMessage(*types.NewAssistantMessage("earlier answer"))
+	reminder := *types.NewUserMessage("<system-reminder kind=\"child_mailbox\">\n[Child mailbox]\n- task=job-1 status=completed\n</system-reminder>")
+	reminder.Metadata.Set("mailbox_seq", "1")
+	reminder.Metadata.Set(types.MetadataKeyMessageID, "msg_canonical_reminder")
+	session.AddMessage(reminder)
+	require.NoError(t, store.Save(ctx, session))
+
+	loaded, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	summary := *types.NewUserMessage("compacted context from earlier turns")
+	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+	summary.Metadata.Set(types.MetadataKeyMessageID, "msg_compaction_summary")
+	reinjected := *types.NewUserMessage(reminder.Content)
+	reinjected.Metadata.Set("mailbox_seq", "1")
+	reinjected.Metadata.Set(types.MetadataKeyMessageID, "msg_reinjected_reminder")
+	loaded.ReplaceHistory([]types.Message{summary, reinjected})
+
+	original := loaded.GetMessages()
+	verify, err := PrepareTranscriptCommit(ctx, store, loaded, original)
+	require.NoError(t, err)
+	require.NoError(t, store.Update(ctx, loaded))
+	require.NoError(t, verify(ctx), "the canonical row for mailbox_seq 1 proves the re-injected page")
+
+	// The projection now carries the re-issued id while canonical keeps the
+	// original mailbox row (no duplicate append).
+	tail, err := store.transcriptTail(ctx, session.ID, 16)
+	require.NoError(t, err)
+	var mailbox []types.Message
+	for _, message := range tail {
+		if message.Metadata.GetString("mailbox_seq", "") == "1" {
+			mailbox = append(mailbox, message)
+		}
+	}
+	require.Len(t, mailbox, 1)
+	require.Equal(t, "msg_canonical_reminder", types.MessageID(mailbox[0]))
+
+	// The next ordinary commit still carries the re-issued id in its prompt
+	// projection. It must remain provable and append the new mailbox page.
+	poisoned, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	poisoned.AddMessage(*types.NewUserMessage("next turn"))
+	next := *types.NewUserMessage("<system-reminder kind=\"child_mailbox\">\n[Child mailbox]\n- task=job-2 status=completed\n</system-reminder>")
+	next.Metadata.Set("mailbox_seq", "2")
+	next.Metadata.Set(types.MetadataKeyMessageID, "msg_next_reminder")
+	poisoned.AddMessage(next)
+
+	original = poisoned.GetMessages()
+	verify, err = PrepareTranscriptCommit(ctx, store, poisoned, original)
+	require.NoError(t, err)
+	require.NoError(t, store.Update(ctx, poisoned))
+	require.NoError(t, verify(ctx))
+	tail, err = store.transcriptTail(ctx, session.ID, 2)
+	require.NoError(t, err)
+	require.Equal(t, "2", tail[len(tail)-1].Metadata.GetString("mailbox_seq", ""))
+	require.Equal(t, "msg_next_reminder", types.MessageID(tail[len(tail)-1]))
 }

@@ -2,15 +2,34 @@ package agentmailboxadapter
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 )
+
+// DeliverBackgroundJobReport shares the exact read and projection policy
+// between live events and restart replay in both hosts. Never enqueue a
+// synthetic empty result on a failed read: the outbox payload is immutable.
+func DeliverBackgroundJobReport(ctx context.Context, store agentmailbox.Store, manager *background.Manager, job background.Job) error {
+	if !background.IsTerminalStatus(job.Status) {
+		return nil
+	}
+	tail, err := manager.ReadOutputTailWindowWithRetry(ctx, job.ID, agentmailbox.DefaultMaxResultBodyBytes, 3, 50*time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("read terminal output: %w", err)
+	}
+	report, ok, err := BackgroundJobReport(job, tail.Text)
+	if err != nil || !ok {
+		return err
+	}
+	report.Partial = report.Partial || tail.Truncated
+	return agentmailbox.EnqueueOrAppend(ctx, store, report)
+}
 
 // BackgroundJobReport builds the single model-facing terminal report for a
 // required background job. Background jobs no longer produce supervision
@@ -63,7 +82,7 @@ func BackgroundJobReport(job background.Job, output string) (agentmailbox.Messag
 		summaryParts = append(summaryParts, oneLine(message))
 	}
 	summary := clipMailboxSummary(strings.Join(summaryParts, "; "))
-	body := clipMailboxBody(output)
+	body, partial := backgroundJobBody(job, output)
 	errorClass := backgroundJobErrorClass(job)
 
 	msg := agentmailbox.Message{
@@ -77,7 +96,7 @@ func BackgroundJobReport(job background.Job, output string) (agentmailbox.Messag
 		Summary:         summary,
 		ResultRef:       "background_job:" + jobID,
 		ResultBody:      body,
-		Partial:         backgroundJobOutputPartial(job, output),
+		Partial:         partial,
 		ErrorClass:      errorClass,
 		CreatedAt:       finishedAt,
 	}
@@ -132,7 +151,12 @@ func JobOutputCoversReport(output background.TaskOutputResult, report agentmailb
 	if output.JobID == "" || (status == agentmailbox.StatusCompleted && output.ExitCode == nil) {
 		return false
 	}
-	return report.ResultBody == "" || strings.Contains(output.Output, report.ResultBody) || clipMailboxBody(output.Output) == report.ResultBody
+	// Repeated progress lines can match the terminal tail on an earlier page.
+	// Only suppress the mailbox copy if the transcript reached that tail.
+	if output.NextOffset < output.TotalOutputBytes {
+		return false
+	}
+	return report.ResultBody == "" || strings.HasSuffix(strings.TrimSpace(output.Output), report.ResultBody)
 }
 
 func backgroundJobMessageStatus(status background.JobStatus) (agentmailbox.Kind, agentmailbox.Status, bool) {
@@ -176,57 +200,28 @@ func backgroundJobErrorClass(job background.Job) string {
 	}
 }
 
-// backgroundJobOutputPartial marks a result body as partial when the mailbox
-// contains only the bounded output tail. ReadOutputTail intentionally returns
-// the tail without a second metadata channel, so the durable output-drain
-// ledger is the authoritative way to distinguish a short command from a
-// clipped one. The size threshold is a conservative fallback for legacy rows
-// that predate output_drain.
-func backgroundJobOutputPartial(job background.Job, output string) bool {
-	absorbed, ok := backgroundOutputDrainAbsorbedBytes(job.Metadata)
-	if ok && absorbed > int64(len(output)) {
-		return true
+func backgroundJobBody(job background.Job, output string) (string, bool) {
+	// ReadOutputTail strips CR/LF. Compare the raw count to the raw budget,
+	// not to display length. Exactly filling the window is not truncation.
+	const limit = agentmailbox.DefaultMaxResultBodyBytes
+	ledger, _ := job.OutputDrain()
+	partial := ledger.AbsorbedBytes > limit
+	if len(output) > limit {
+		output = output[len(output)-limit:]
+		for len(output) > 0 && !utf8.RuneStart(output[0]) {
+			output = output[1:]
+		}
+		partial = true
 	}
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" {
-		return ok && absorbed > 0
+	// Conversion to display text can expand invalid bytes. Apply the final
+	// budget to valid UTF-8 and always keep the verdict at the end.
+	body := strings.TrimSpace(strings.ToValidUTF8(output, "�"))
+	for len(body) > limit {
+		_, size := utf8.DecodeRuneInString(body)
+		body = body[size:]
+		partial = true
 	}
-	return len(trimmed) >= agentmailbox.DefaultMaxResultBodyBytes ||
-		len([]rune(trimmed)) >= agentmailbox.DefaultMaxResultBodyRunes
-}
-
-func backgroundOutputDrainAbsorbedBytes(metadata map[string]interface{}) (int64, bool) {
-	if len(metadata) == 0 {
-		return 0, false
-	}
-	drain, ok := metadata["output_drain"].(map[string]interface{})
-	if !ok || drain == nil {
-		return 0, false
-	}
-	value, ok := drain["absorbed_bytes"]
-	if !ok {
-		return 0, false
-	}
-	switch typed := value.(type) {
-	case int:
-		return int64(typed), true
-	case int32:
-		return int64(typed), true
-	case int64:
-		return typed, true
-	case float64:
-		return int64(typed), true
-	case float32:
-		return int64(typed), true
-	case json.Number:
-		parsed, err := typed.Int64()
-		return parsed, err == nil
-	case string:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
-		return parsed, err == nil
-	default:
-		return 0, false
-	}
+	return body, partial
 }
 
 func oneLine(value string) string {

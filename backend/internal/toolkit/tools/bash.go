@@ -400,12 +400,21 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 	if limit < 0 {
 		limit = 0
 	}
+	// Without a session archive, use the retained job for paging rather
+	// than forgetting the only copy before the model window is folded.
+	if toolctx.ArtifactStore(ctx) == nil {
+		window := max(1, shellOutputBudgetBytes-len(workdir)-512)
+		if limit == 0 || limit > window {
+			limit = window
+		}
+	}
 	execution, execErr := shelljob.Execute(ctx, jobRuntime, shelljob.Request{
 		SessionID:   sessionID,
 		Command:     command,
 		Workdir:     workdir,
 		WaitTimeout: timeout,
 		OutputLimit: limit,
+		KeepJob:     true, // jobShellWindow releases only fully delivered/archived jobs
 	})
 	if execErr != nil {
 		stage := shelljob.StageOf(execErr)
@@ -451,9 +460,12 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 		shell = runtimeexecutor.CurrentShell()
 	}
 	result := CommandExecutionResult{
-		Output:    execution.Output,
-		ShellType: string(shell.Type),
-		ShellPath: shell.Path,
+		Output:               execution.Output,
+		ShellType:            string(shell.Type),
+		ShellPath:            shell.Path,
+		Truncated:            execution.PartialOutput(),
+		CaptureLimitBytes:    limit,
+		CaptureLimitDisabled: captureSettings.disableOutputCap,
 	}
 	duration := time.Since(started)
 	metadata := buildCommandExecutionMetadata(command, mutatedPaths, result)
@@ -467,6 +479,9 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 	if duration > 0 {
 		metadata["duration_ms"] = duration.Milliseconds()
 	}
+	withOutput := func(header string) string {
+		return jobShellWindow(ctx, jobRuntime, execution, sessionID, header, metadata)
+	}
 
 	if execution.TimedOut {
 		metadata["timed_out"] = true
@@ -477,12 +492,12 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 			metadata["finalization_policy"] = "required"
 			delivery = " The parent turn requires this result. The mailbox will deliver it automatically."
 		}
-		body := fmt.Sprintf("Command still running after %s; moved to background job %s.%s\n\n%s",
-			timeout, execution.JobID, delivery, result.Output)
+		header := fmt.Sprintf("Command still running after %s; moved to background job %s.%s\n\n",
+			timeout, execution.JobID, delivery)
 		return &toolkit.ToolResult{
 			Success:    true,
 			OutputKind: toolresult.KindText,
-			Content:    body,
+			Content:    withOutput(header),
 			Metadata:   metadata,
 		}, nil
 	}
@@ -493,12 +508,18 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 	}
 	metadata["exit_code"] = exitCode
 	metadata["timed_out"] = false
+	failed := func(err error, code, action string) *toolkit.ToolResult {
+		body := withOutput("")
+		result := toolResultFailureWithCode(err, code, action, metadata)
+		result.Content = body
+		return result
+	}
 	switch execution.Status {
 	case "completed":
 		return &toolkit.ToolResult{
 			Success:    true,
 			OutputKind: toolresult.KindText,
-			Content:    formatShellCommandContent(exitCode, result.ShellType, workdir, duration, false, result.Output),
+			Content:    withOutput(formatShellCommandContent(exitCode, result.ShellType, workdir, duration, false, "")),
 			Metadata:   metadata,
 		}, nil
 	case "failed", "timed_out":
@@ -517,19 +538,13 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 		if execution.Message != "" {
 			failure = fmt.Errorf("%w: %s", failure, execution.Message)
 		}
-		return toolResultFailureWithCode(
-			failure,
-			errorCode,
-			nextAction,
-			metadata,
-		), nil
+		return failed(failure, errorCode, nextAction), nil
 	case "cancelled":
 		metadata["failure_class"] = "job_cancelled"
-		return toolResultFailureWithCode(
+		return failed(
 			fmt.Errorf("shell job was cancelled"),
 			string(runtimeerrors.ErrAgentRunCanceled),
 			"start a new shell call if the command is still needed",
-			metadata,
 		), nil
 	default:
 		return toolResultFailureWithCode(

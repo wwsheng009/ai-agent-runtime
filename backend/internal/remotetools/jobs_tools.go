@@ -7,9 +7,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
+	toolcoreoutput "github.com/wwsheng009/ai-agent-runtime/internal/toolcore/output"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
 )
@@ -214,15 +216,20 @@ func newRemoteJobOutputTool(cfg *Config, workspace *Workspace, jobs *background.
 		"properties": map[string]interface{}{
 			"job_id": map[string]interface{}{
 				"type":        "string",
-				"description": "Job id returned by job_start or a promoted shell result.",
+				"description": "Job id from job_start, a promoted shell or a partial shell window.",
 			},
 			"offset": map[string]interface{}{
 				"type":        "integer",
-				"description": "Byte offset to read from. Default 0. Use the returned next_offset to continue.",
+				"description": "Byte offset (default 0). Follow next_offset while below total_output_bytes even for completed jobs. output_base_offset marks evicted bytes.",
+			},
+			"limit": map[string]interface{}{
+				"type":        "integer",
+				"minimum":     1,
+				"description": "Requested bytes (default 8192). Pages fit the 32 KiB JSON budget and preserve whole UTF-8 characters.",
 			},
 			"tail_bytes": map[string]interface{}{
 				"type":        "integer",
-				"description": "Maximum bytes to return. Default 8192, capped at 65536.",
+				"description": "Legacy alias for limit; ignored when limit is supplied.",
 			},
 		},
 		"required":             []string{"job_id"},
@@ -234,7 +241,7 @@ func newRemoteJobOutputTool(cfg *Config, workspace *Workspace, jobs *background.
 	}
 	tool.BaseTool = toolkit.NewBaseTool(
 		ToolJobOutput,
-		tool.describe("Read the state and an output window of a remote background job, using the same offset cursor as the core job runtime."),
+		tool.describe("Read a remote job's status and one contiguous JSON output page. Continue with the returned next_offset."),
 		"2.0.0",
 		parameters,
 		true,
@@ -257,10 +264,13 @@ func (t *remoteJobOutputTool) Execute(ctx context.Context, params map[string]int
 	if err != nil {
 		return remoteErrorResult(err), nil
 	}
-	offset := int64(intParam(params, "offset", 0))
-	limit := intParam(params, "tail_bytes", 8192)
-	if limit > artifactReadMaxBytes {
-		limit = artifactReadMaxBytes
+	offset := int64(max(0, intParam(params, "offset", 0)))
+	// Like artifact_read, a page is independent of the shell capture cap.
+	ceiling := remoteOutput{cfg: t.cfg}.Budget(ToolJobOutput)
+	budget := toolcoreoutput.ResolveCap(ToolJobOutput, 0, 0, ceiling)
+	limit := intParam(params, "limit", intParam(params, "tail_bytes", 8192))
+	if limit <= 0 {
+		limit = 8192
 	}
 	job, err := requireOwnedJob(ctx, t.jobs, jobID, owner)
 	if err != nil {
@@ -269,18 +279,13 @@ func (t *remoteJobOutputTool) Execute(ctx context.Context, params map[string]int
 	result, err := t.jobs.ReadOutput(ctx, background.TaskOutputArgs{
 		JobID:  job.ID,
 		Offset: offset,
-		Limit:  limit,
+		Limit:  max(2*utf8.UTFMax, min(limit, budget)),
 	})
 	if err != nil {
 		return remoteErrorResult(remoteJobManagerError(err)), nil
 	}
 
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "=== job %s: %s", result.JobID, result.Status)
-	if result.ExitCode != nil {
-		fmt.Fprintf(&builder, " (exit %d)", *result.ExitCode)
-	}
-	fmt.Fprintf(&builder, " ===\n")
 	if result.SchedulerState != "" {
 		fmt.Fprintf(&builder, "Scheduler: %s", result.SchedulerState)
 		if result.MaxConcurrent > 0 {
@@ -296,7 +301,7 @@ func (t *remoteJobOutputTool) Execute(ctx context.Context, params map[string]int
 		builder.WriteString(msg)
 		builder.WriteByte('\n')
 	}
-	if result.Output == "" {
+	if result.Output == "" && result.TotalOutputBytes == 0 {
 		switch background.JobStatus(result.Status) {
 		case background.StatusCompleted:
 			builder.WriteString("(no output; job completed)\n")
@@ -309,26 +314,30 @@ func (t *remoteJobOutputTool) Execute(ctx context.Context, params map[string]int
 		default:
 			builder.WriteString("(no output yet)\n")
 		}
-	} else {
-		builder.WriteString(result.Output)
-		if !strings.HasSuffix(result.Output, "\n") {
-			builder.WriteByte('\n')
-		}
 	}
 	terminal := background.IsTerminalStatus(background.JobStatus(result.Status))
-	if !terminal && result.NextAction != "" {
-		builder.WriteString("Next: ")
-		builder.WriteString(result.NextAction)
-		builder.WriteByte('\n')
+	page := background.TaskOutputResult{
+		JobID: result.JobID, Status: result.Status, ExitCode: result.ExitCode,
+		Output: result.Output, NextOffset: result.NextOffset,
+		TotalOutputBytes: result.TotalOutputBytes, OutputBaseOffset: result.OutputBaseOffset,
+		Message: strings.TrimSpace(builder.String()), NextAction: result.NextAction,
+	}
+	body, err := page.FitOutputPage(limit, budget)
+	if err != nil {
+		return remoteErrorResult(newToolError(CodeOutputLimit, "increase modelVisibleCap", "%v", err)), nil
 	}
 	metadata := map[string]interface{}{
-		"job_id":       result.JobID,
-		"state":        result.Status,
-		"exit_code":    result.ExitCode,
-		"offset":       offset,
-		"next_offset":  result.NextOffset,
-		"output_bytes": len(result.Output),
-		"remote":       true,
+		"job_id":                               result.JobID,
+		"state":                                result.Status,
+		"exit_code":                            result.ExitCode,
+		"offset":                               offset,
+		"next_offset":                          page.NextOffset,
+		"output_bytes":                         len(page.Output),
+		"total_output_bytes":                   page.TotalOutputBytes,
+		"output_base_offset":                   page.OutputBaseOffset,
+		toolcoreoutput.KeyModelVisibleBudget:   budget,
+		toolcoreoutput.KeySkipRenderTruncation: true,
+		"remote":                               true,
 	}
 	if result.QueuePosition > 0 {
 		metadata["queue_position"] = result.QueuePosition
@@ -347,12 +356,13 @@ func (t *remoteJobOutputTool) Execute(ctx context.Context, params map[string]int
 	}
 	if terminal {
 		metadata["finished"] = true
-	} else if result.NextAction != "" {
-		metadata["next_action"] = result.NextAction
-	} else {
-		metadata["next_action"] = fmt.Sprintf("job_output job_id=%s offset=%d", result.JobID, result.NextOffset)
 	}
-	return remoteTextResult(builder.String(), metadata), nil
+	if page.NextOffset < page.TotalOutputBytes || (!terminal && result.NextAction == "") {
+		metadata["next_action"] = fmt.Sprintf("job_output job_id=%s offset=%d", result.JobID, page.NextOffset)
+	} else if !terminal {
+		metadata["next_action"] = result.NextAction
+	}
+	return remoteTextResult(string(body), metadata), nil
 }
 
 // remoteJobCancelTool stops a running job.

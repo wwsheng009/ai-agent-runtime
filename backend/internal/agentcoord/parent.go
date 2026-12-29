@@ -285,12 +285,18 @@ func (s ParentSnapshot) renderWindow(delivered func(agentmailbox.Message) bool) 
 				b.WriteString(" result_ref=")
 				b.WriteString(ref)
 			}
-			if body := truncateMailboxText(message.ResultBody, 2000); body != "" {
+			body, clipped := mailboxResultPreview(message)
+			if body != "" {
 				b.WriteString("\n  result: ")
 				b.WriteString(body)
 			}
-			if message.Partial {
+			if message.Partial || clipped {
 				b.WriteString(" partial=true")
+				if message.ResultRef == "background_job:"+message.TaskID {
+					b.WriteString(" (page with job_output job_id=")
+					b.WriteString(message.TaskID)
+					b.WriteString(" offset=0; follow next_offset)")
+				}
 			}
 			if message.ErrorClass != "" {
 				b.WriteString(" error_class=")
@@ -364,6 +370,21 @@ func (c *ParentCoordinator) UnreadPromptForDelivery(ctx context.Context, session
 	}
 	text, seq := (ParentSnapshot{Unread: messages}).renderWindow(delivered)
 	return text, seq, nil
+}
+
+func mailboxResultPreview(message agentmailbox.Message) (string, bool) {
+	const limit = 2000
+	if message.ResultRef != "background_job:"+message.TaskID {
+		return truncateMailboxText(message.ResultBody, limit), false
+	}
+	// Keep the terminal verdict even when the durable tail itself exceeds
+	// the prompt window. A shorter preview doesn't mutate the stored report.
+	text := strings.Join(strings.Fields(message.ResultBody), " ")
+	runes := []rune(text)
+	if len(runes) > limit {
+		return "…" + string(runes[len(runes)-limit+1:]), true
+	}
+	return text, false
 }
 
 func truncateMailboxText(value string, limit int) string {

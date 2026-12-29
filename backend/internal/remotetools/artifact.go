@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore"
 )
@@ -32,6 +35,7 @@ const (
 type ArtifactStore struct {
 	root      string
 	maxBytes  int64
+	pruneMu   sync.Mutex
 	lastPrune time.Time
 }
 
@@ -99,6 +103,48 @@ func (s *ArtifactStore) PutRef(target string, payload []byte) (toolcore.Artifact
 	if err != nil {
 		return toolcore.ArtifactRef{}, err
 	}
+	return remoteArtifactRef(target, id)
+}
+
+// putLogRef streams exactly the observed snapshot, never an unbounded read
+// of a growing file. A short copy must not publish a partial archive.
+func (s *ArtifactStore) putLogRef(target, path string, size int64) (toolcore.ArtifactRef, error) {
+	if size <= 0 || size > s.maxBytes {
+		return toolcore.ArtifactRef{}, fmt.Errorf("invalid archive size: %d", size)
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return toolcore.ArtifactRef{}, err
+	}
+	defer src.Close()
+	if err := s.pruneIfDue(); err != nil {
+		fmt.Fprintf(os.Stderr, "aicli-remote-tools: artifact prune failed: %v\n", err)
+	}
+	tmp, err := os.CreateTemp(s.root, ".aicli-art-*")
+	if err != nil {
+		return toolcore.ArtifactRef{}, err
+	}
+	defer os.Remove(tmp.Name())
+	hash := sha256.New()
+	_, copyErr := io.CopyN(io.MultiWriter(tmp, hash), src, size)
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		return toolcore.ArtifactRef{}, copyErr
+	}
+	if closeErr != nil {
+		return toolcore.ArtifactRef{}, closeErr
+	}
+	ref, err := remoteArtifactRef(target, "art_"+hex.EncodeToString(hash.Sum(nil)[:16]))
+	if err != nil {
+		return toolcore.ArtifactRef{}, err
+	}
+	if err := os.Rename(tmp.Name(), s.path(ref.ID)); err != nil {
+		return toolcore.ArtifactRef{}, err
+	}
+	return ref, nil
+}
+
+func remoteArtifactRef(target, id string) (toolcore.ArtifactRef, error) {
 	ref := toolcore.ArtifactRef{Scope: toolcore.ArtifactScopeRemote, Target: strings.TrimSpace(target), ID: id}
 	if err := ref.Validate(); err != nil {
 		return toolcore.ArtifactRef{}, err
@@ -149,21 +195,29 @@ func (s *ArtifactStore) Read(id string, offset, limit int) (string, int64, bool,
 	if remaining <= 0 {
 		return "", size, true, nil
 	}
-	readLen := int64(limit)
-	if readLen > remaining {
-		readLen = remaining
-	}
+	// Look ahead to the next rune boundary so a subsequent artifact_read
+	// can start exactly at the advertised byte offset, including limit=1.
+	readLen := min(int64(max(limit+1, utf8.UTFMax)), remaining)
 	buffer := make([]byte, readLen)
 	n, readErr := file.ReadAt(buffer, start)
 	if readErr != nil && n == 0 {
 		return "", size, false, newToolError(CodeInternal, "retry the call", "read artifact: %v", readErr)
 	}
 	data := buffer[:n]
-	// Starting mid-rune would emit replacement characters; shift to a boundary.
-	for len(data) > 0 && !isUTF8Start(data[0]) {
-		data = data[1:]
+	// Silently dropping a leading fragment would make offset+len(data)
+	// describe a different byte range from the one actually returned.
+	if start > 0 && len(data) > 0 && !isUTF8Start(data[0]) {
+		return "", size, false, newToolError(CodeInvalidArgument, "use the previous page's next_offset", "offset %d is inside a UTF-8 character", start)
 	}
-	eof := start+int64(n) >= size
+	if len(data) > limit {
+		_, first := utf8.DecodeRune(data)
+		end := max(first, limit)
+		for end > first && end < len(data) && !utf8.RuneStart(data[end]) {
+			end--
+		}
+		data = data[:end]
+	}
+	eof := start+int64(len(data)) >= size
 	return string(data), size, eof, nil
 }
 
@@ -180,6 +234,8 @@ func (s *ArtifactStore) pruneIfDue() error {
 	if s == nil {
 		return nil
 	}
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
 	if time.Since(s.lastPrune) < artifactPrunePeriod {
 		return nil
 	}

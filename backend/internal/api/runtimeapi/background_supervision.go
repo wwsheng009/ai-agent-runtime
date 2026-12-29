@@ -5,17 +5,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 )
 
 // backgroundJobTerminalProjectionTimeout bounds the best-effort mailbox write
 // so a slow store can never delay job terminal bookkeeping.
 const backgroundJobTerminalProjectionTimeout = 5 * time.Second
 const backgroundJobReportReplayWindow = 48 * time.Hour
-const backgroundOutputReadAttempts = 3
-const backgroundOutputReadDelay = 50 * time.Millisecond
 
 // isTerminalBackgroundJobEventType reports whether an event type is a terminal
 // job transition. The disposition is still derived from the persisted job row.
@@ -59,19 +57,9 @@ func (h *Handler) projectBackgroundJobTerminal(parent context.Context, event bac
 	if !apiBackgroundJobRequiresParentTurn(origin) {
 		return
 	}
-	output, available, outputErr := manager.ReadOutputTailWithRetry(
-		ctx, jobID, 16*1024, backgroundOutputReadAttempts, backgroundOutputReadDelay,
-	)
-	if outputErr != nil || !available {
-		// Do not publish a terminal report with an indistinguishable empty
-		// result. The replay pass will retry this job on the next host startup.
-		return
+	if err := agentmailboxadapter.DeliverBackgroundJobReport(ctx, mailbox, manager, *job); err != nil {
+		logpkg.Warnf("background job mailbox delivery failed: job=%s session=%s: %v", jobID, sessionID, err)
 	}
-	message, terminal, err := agentmailboxadapter.BackgroundJobReport(*job, output)
-	if err != nil || !terminal {
-		return
-	}
-	_ = agentmailbox.EnqueueOrAppend(ctx, mailbox, message)
 }
 
 func apiBackgroundJobRequiresParentTurn(origin background.JobOrigin) bool {
@@ -101,19 +89,9 @@ func (h *Handler) replayRequiredBackgroundReports(ctx context.Context, manager *
 			if job.FinishedAt == nil || job.FinishedAt.Before(cutoff) {
 				continue
 			}
-			output, available, outputErr := manager.ReadOutputTailWithRetry(
-				ctx, job.ID, 16*1024, backgroundOutputReadAttempts, backgroundOutputReadDelay,
-			)
-			if outputErr != nil || !available {
-				// Keep the durable report pending for a later replay rather than
-				// converting a read failure into a successful-looking empty body.
-				continue
+			if err := agentmailboxadapter.DeliverBackgroundJobReport(ctx, h.AgentMailboxStore(), manager, job); err != nil {
+				logpkg.Warnf("background job replay failed: job=%s session=%s: %v", job.ID, job.SessionID, err)
 			}
-			message, terminal, err := agentmailboxadapter.BackgroundJobReport(job, output)
-			if err != nil || !terminal {
-				continue
-			}
-			_ = agentmailbox.EnqueueOrAppend(ctx, h.AgentMailboxStore(), message)
 		}
 		if len(jobs) < 1000 {
 			return

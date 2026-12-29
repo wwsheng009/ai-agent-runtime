@@ -598,9 +598,9 @@ crash between append and mark
 
 Batch 和 Team 的内部 task graph、lease、节点状态不进入父模型上下文。父 agent 不需要知道一个任务是通过 child、batch 还是 Team 完成的。
 
-支持 Mailbox 恢复的父轮中，非交互 `job_start` 默认使用 `required`。服务和长期监控应显式使用 `detached`。交互作业及无可恢复父轮的调用默认使用 `detached`。`detached` 和 `explicit_followup` 均不阻止父轮结束，也不发送自动完成通知，可用 `job_output` 查询。普通 `shell` 仅在前台等待超时且进程仍未结束时，将原作业绑定到可恢复父轮。快速完成的命令直接返回工具结果。
+支持 Mailbox 恢复的父轮中，非交互 `job_start` 默认使用 `required`。服务和长期监控应显式使用 `detached`。交互作业及无可恢复父轮的调用默认使用 `detached`。`detached` 和 `explicit_followup` 均不阻止父轮结束，也不发送自动完成通知，可用 `job_output` 查询。普通 `shell` 仅在前台等待超时且进程仍未结束时，将原作业绑定到可恢复父轮。快速完成的命令直接返回工具结果。后台 Job 的终态报告只携带原输出尾部，超过窗口时标 `Partial`；完整内容通过原 `job_id` 的 `job_output` 按连续字节偏移分页读取，不重跑命令。
 
-若同一轮的 `job_output` 已完整覆盖终态报告，且工具结果同时存在于持久化历史和模型请求中，自动注入时省略重复正文。部分读取、运行中状态和已被压缩掉的工具结果仍保留终态报告。整页按原序列提交，模型请求成功后才推进游标。等待者注册本身不构成消费凭证。
+若同一轮的 `job_output` 已完整覆盖终态报告（读到 `next_offset >= total_output_bytes` 且尾部与报告匹配），且工具结果同时存在于持久化历史和模型请求中，自动注入时省略重复正文。部分读取、运行中状态和已被压缩掉的工具结果仍保留终态报告。整页按原序列提交，模型请求成功后才推进游标。等待者注册本身不构成消费凭证。
 
 ## 9. 失败、取消与超时
 

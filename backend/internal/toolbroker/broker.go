@@ -458,11 +458,11 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 					},
 					"offset": map[string]interface{}{
 						"type":        "integer",
-						"description": "Read offset.",
+						"description": "Byte offset. Follow next_offset while it is below total_output_bytes, even for a completed job. output_base_offset marks an evicted prefix.",
 					},
 					"limit": map[string]interface{}{
 						"type":        "integer",
-						"description": "Maximum bytes to return.",
+						"description": "Requested bytes (at least one complete character). Pages may be shorter to fit the 32 KiB JSON budget and preserve UTF-8 boundaries.",
 					},
 					"wait": map[string]interface{}{
 						"type":        "string",
@@ -1392,11 +1392,12 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 		}
 		outputMetadata := map[string]interface{}{
-			toolresult.MetadataKey: toolresult.KindStructured,
-			"job_id":               strings.TrimSpace(output.JobID),
-			"job_alias":            displayJobID,
-			"status":               output.Status,
-			"next_offset":          output.NextOffset,
+			toolresult.MetadataKey:                   toolresult.KindStructured,
+			"job_id":                                 strings.TrimSpace(output.JobID),
+			"job_alias":                              displayJobID,
+			"status":                                 output.Status,
+			toolresult.MetadataModelVisibleBudgetKey: jobOutputBudget,
+			toolresult.MetadataSkipRenderTruncationKey: true,
 		}
 		if waitMode != "none" {
 			outputMetadata["wait_condition"] = waitCondition
@@ -1430,9 +1431,10 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 			outputMetadata[key] = value
 		}
-		return TaskOutputResult{
+		page := TaskOutputResult{
 			JobID: displayJobID, Status: output.Status, Output: output.Output,
 			NextOffset: output.NextOffset, ExitCode: output.ExitCode, Message: output.Message,
+			TotalOutputBytes: output.TotalOutputBytes, OutputBaseOffset: output.OutputBaseOffset,
 			ErrorCode: output.ErrorCode, TimeoutRequestedMs: output.TimeoutRequestedMs,
 			TimeoutEffectiveMs: output.TimeoutEffectiveMs, TimeoutSource: output.TimeoutSource,
 			CancelSource: output.CancelSource, WatchdogState: output.WatchdogState,
@@ -1448,7 +1450,14 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			QueuePosition: output.QueuePosition, ActiveJobs: output.ActiveJobs,
 			MaxConcurrent: output.MaxConcurrent, SchedulerState: output.SchedulerState,
 			NextAction: output.NextAction,
-		}, outputMetadata, nil
+		}
+		if err := fitJobOutputPage(&page, limit); err != nil {
+			return nil, nil, err
+		}
+		outputMetadata["next_offset"] = page.NextOffset
+		outputMetadata["total_output_bytes"] = page.TotalOutputBytes
+		outputMetadata["output_base_offset"] = page.OutputBaseOffset
+		return page, outputMetadata, nil
 
 	case ToolJobInput:
 		if b.Background == nil {

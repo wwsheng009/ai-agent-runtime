@@ -115,6 +115,8 @@ type TaskOutputResult struct {
 	Status              string `json:"status"`
 	Output              string `json:"output,omitempty"`
 	NextOffset          int64  `json:"next_offset"`
+	TotalOutputBytes    int64  `json:"total_output_bytes"`
+	OutputBaseOffset    int64  `json:"output_base_offset"` // earliest byte still readable in memory-only mode
 	ExitCode            *int   `json:"exit_code,omitempty"`
 	Message             string `json:"message,omitempty"`
 	ErrorCode           string `json:"error_code,omitempty"`

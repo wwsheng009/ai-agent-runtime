@@ -40,3 +40,20 @@ func TestParentSnapshotRenderPromptExposesOnlyMailboxMessages(t *testing.T) {
 		t.Fatalf("LastUnreadSeq = %d, want 3", got)
 	}
 }
+
+func TestParentSnapshotKeepsShellVerdictAndPagingRoute(t *testing.T) {
+	snapshot := ParentSnapshot{Unread: []agentmailbox.Message{{
+		Seq: 7, TaskID: "job-1", Kind: agentmailbox.KindTerminal,
+		ResultRef:  "background_job:job-1",
+		ResultBody: "banner\n" + strings.Repeat("进度", 1100) + "\nFINAL: 失败",
+	}}}
+	text, seq := snapshot.RenderWindow()
+	if seq != 7 || snapshot.Unread[0].Partial || strings.Contains(text, "banner") {
+		t.Fatalf("unexpected preview: %s", text)
+	}
+	for _, want := range []string{"FINAL: 失败", "partial=true", "job_output job_id=job-1 offset=0", "next_offset"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in shell preview", want)
+		}
+	}
+}

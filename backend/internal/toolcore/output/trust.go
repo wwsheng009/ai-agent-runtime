@@ -85,6 +85,24 @@ func SanitizeRemoteResult(origin toolcore.ResultOrigin, body string, metadata ma
 		clean[KeyReservedTailBytes] = tailBytes
 	}
 
+	switch windowToolName(options.Tool) {
+	case "shell", "job_output":
+		if id, ok := metadata["job_id"].(string); ok {
+			clean["job_id"] = id
+		}
+		for _, key := range []string{"offset", "output_base_offset", "total_output_bytes", "next_offset", "output_bytes"} {
+			switch metadata[key].(type) {
+			case int, int64, float64:
+				clean[key] = metadata[key]
+			}
+		}
+		if folded {
+			// A stricter local ceiling invalidates the remote byte receipt.
+			delete(clean, "next_offset")
+			delete(clean, "output_bytes")
+			clean[KeyNextAction] = "read job_output again from the original offset with a smaller limit"
+		}
+	}
 	sanitizeArtifactRef(origin, clean)
 	result.Body = body
 	result.Metadata = clean

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	toolcoreoutput "github.com/wwsheng009/ai-agent-runtime/internal/toolcore/output"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 )
@@ -89,7 +90,7 @@ func TestFoldShellOutputToWindowKeepsHeadAndTail(t *testing.T) {
 	tail := strings.Repeat("z", 4096) + "\nTAIL-MARKER-THESIS: 3 passed, 1 failed\n"
 	full := head + middle + tail
 
-	folded, stats, didFold := foldShellOutputToWindow(full, shellOutputBudgetBytes)
+	folded, stats, didFold := toolcoreoutput.FoldShellWindow(full, shellOutputBudgetBytes, artifactReadMaxLimitBytes())
 	if !didFold {
 		t.Fatalf("expected a fold for a %d byte payload", len(full))
 	}
@@ -134,7 +135,7 @@ func TestFoldShellOutputToWindowKeepsHeadAndTail(t *testing.T) {
 func TestFoldShellOutputToWindowDoesNotSplitRunes(t *testing.T) {
 	full := strings.Repeat("é", 4096) + strings.Repeat("漢", 4096) + strings.Repeat("é", 4096)
 	for _, budget := range []int{64, 65, 100, 257} {
-		folded, _, didFold := foldShellOutputToWindow(full, budget)
+		folded, _, didFold := toolcoreoutput.FoldShellWindow(full, budget, artifactReadMaxLimitBytes())
 		if !didFold {
 			t.Fatalf("budget %d: expected a fold", budget)
 		}
@@ -158,6 +159,9 @@ func TestOwnShellOutputWindowPublishesMiddleRoute(t *testing.T) {
 	})
 	if result == nil || !result.Success {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.Metadata["output_window_archived"] != false || strings.Contains(result.Content, "artifact_read") {
+		t.Fatal("a window without an archive must not advertise artifact_read")
 	}
 	headBytes, _ := result.Metadata["output_window_head_bytes"].(int)
 	tailBytes, _ := result.Metadata["output_window_tail_bytes"].(int)

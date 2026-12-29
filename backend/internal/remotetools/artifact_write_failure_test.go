@@ -27,6 +27,7 @@ func TestShellReportsArtifactWriteFailure(t *testing.T) {
 	cfg.Limits.MaxOutputBytes = 4096
 	cfg.Limits.ModelVisibleCap = 512
 	stateDir := t.TempDir()
+	cfg.Jobs.Root = filepath.Join(stateDir, "jobs")
 	cfg.Artifacts.Root = filepath.Join(stateDir, "artifacts")
 	if err := cfg.Normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
@@ -70,4 +71,28 @@ func TestShellReportsArtifactWriteFailure(t *testing.T) {
 	if result.Error == nil {
 		t.Fatal("archive failure must carry an error")
 	}
+	checkRetained := func(meta map[string]any, body string) {
+		t.Helper()
+		jobID, _ := meta["job_id"].(string)
+		if jobID == "" || meta["output_window_archived"] != false ||
+			strings.Contains(body, "artifact_read") || !strings.Contains(body, "job_output job_id="+jobID) {
+			t.Fatalf("missing job fallback: %v", meta)
+		}
+		page, err := newRemoteJobOutputTool(cfg, workspace, jobs).Execute(ctx, map[string]any{
+			"job_id": jobID, "offset": meta["next_offset"], "limit": 16,
+		})
+		if err != nil || !page.Success || !strings.Contains(page.Content, strings.Repeat("x", 16)) {
+			t.Fatalf("job fallback unreadable: %v, %v", page, err)
+		}
+	}
+	checkRetained(result.Metadata, result.Content)
+
+	// A missing optional store is not a failed write, but the sole copy must
+	// still remain available after the foreground call returns.
+	withoutStore := newRemoteShellTool(cfg, workspace, sandbox, nil, jobs)
+	result, err = withoutStore.Execute(ctx, map[string]any{"command": "echo " + strings.Repeat("x", 2000)})
+	if err != nil || !result.Success {
+		t.Fatalf("job-only window failed: %v, %v", result, err)
+	}
+	checkRetained(result.Metadata, result.Content)
 }

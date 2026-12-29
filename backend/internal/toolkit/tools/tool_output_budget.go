@@ -136,67 +136,23 @@ func ownShellOutputWindow(ctx context.Context, toolName string, result *toolkit.
 		return nil
 	}
 	text := result.Content
-	if text == "" {
+	if len(text) <= shellOutputBudgetBytes {
 		return stampToolOwnsOutputWithBudget(result, shellOutputBudgetBytes)
 	}
-	folded, foldStats, didFold := foldShellOutputToWindow(text, shellOutputBudgetBytes)
-	if didFold {
-		result.Content = folded
-		metadata := result.Metadata
-		if metadata == nil {
-			metadata = map[string]interface{}{}
-			result.Metadata = metadata
-		}
-		metadata["truncated"] = true
-		metadata["output_window_bytes"] = shellOutputBudgetBytes
-		metadata["output_window_total_bytes"] = len(text)
-		// 中间值的读取入口与成本：head/tail 之间的字节区间就是 artifact_read
-		// 需要翻页的部分，这里把区间与页数一并交给模型，避免盲翻整份 capture。
-		metadata["output_window_head_bytes"] = foldStats.HeadBytes
-		metadata["output_window_tail_bytes"] = foldStats.TailBytes
-		metadata["output_window_omitted_start"] = foldStats.OmittedStart
-		metadata["output_window_omitted_end"] = foldStats.OmittedEnd
-		metadata["output_window_omitted_bytes"] = foldStats.OmittedEnd - foldStats.OmittedStart
-		if pageBytes := artifactReadMaxLimitBytes(); pageBytes > 0 {
-			omitted := foldStats.OmittedEnd - foldStats.OmittedStart
-			metadata["output_window_middle_pages"] = (omitted + pageBytes - 1) / pageBytes
-		}
-		archiveShellOutputWindow(ctx, toolName, result, text)
+	if result.Metadata == nil {
+		result.Metadata = map[string]any{}
 	}
-	return stampToolOwnsOutputWithBudget(result, shellOutputBudgetBytes)
-}
-
-// shellWindowFoldStats describes the head+tail window a shell fold produced.
-// OmittedStart/OmittedEnd delimit the middle of the capture that the model did
-// not see: it is exactly the byte range artifact_read must page.
-type shellWindowFoldStats struct {
-	HeadBytes    int
-	TailBytes    int
-	OmittedStart int
-	OmittedEnd   int
-	TotalBytes   int
-	TotalLines   int
-}
-
-// foldShellOutputToWindow folds a shell-style payload to budget bytes as a
-// head+tail window and reports the fold arithmetic.
-//
-// Both ends are cut on rune boundaries (the tail additionally prefers a line
-// start), and the notice is charged against the same window: the model receives
-// head+notice+tail, so the tool's own budget must bound all three together. The
-// tail is what makes the fold usable without any extra round trip - shell
-// failures, test verdicts and "N passed" summaries live at the end - while the
-// omitted middle stays addressable through the archived capture.
-func foldShellOutputToWindow(text string, budget int) (string, shellWindowFoldStats, bool) {
-	shared, sharedStats, didFold := toolcoreoutput.FoldShellWindow(text, budget, artifactReadMaxLimitBytes())
-	return shared, shellWindowFoldStats{
-		HeadBytes:    sharedStats.HeadBytes,
-		TailBytes:    sharedStats.TailBytes,
-		OmittedStart: sharedStats.OmittedStart,
-		OmittedEnd:   sharedStats.OmittedEnd,
-		TotalBytes:   sharedStats.TotalBytes,
-		TotalLines:   sharedStats.TotalLines,
-	}, didFold
+	archiveShellOutputWindow(ctx, toolName, result.Metadata, text)
+	id, _ := result.Metadata["artifact_source_id"].(string)
+	budget := shellOutputBudgetBytes
+	if id != "" {
+		// The renderer appends the record id, size, kind and read hint.
+		// Reserve those bytes before choosing the head and tail, not after.
+		budget -= 256 + len(id)
+	}
+	result.Content, result.Metadata, _, _ = toolcoreoutput.ShapeShellWindowWithArchive(
+		toolName, text, result.Metadata, budget, shellOutputBudgetBytes, artifactReadMaxLimitBytes(), id != "")
+	return declareModelVisibleBudget(result, shellOutputBudgetBytes)
 }
 
 // archiveShellOutputWindow stores the complete shell capture in the session's
@@ -205,7 +161,10 @@ func foldShellOutputToWindow(text string, budget int) (string, shellWindowFoldSt
 // The store is optional (headless runs and unit tests execute tools without
 // one). Without it the fold still happens - the model window must stay bounded
 // either way - and the gateway archives the folded body as usual.
-func archiveShellOutputWindow(ctx context.Context, toolName string, result *toolkit.ToolResult, full string) {
+func archiveShellOutputWindow(ctx context.Context, toolName string, metadata map[string]any, full string) {
+	if id, _ := metadata["artifact_source_id"].(string); id != "" {
+		return // already persisted before the foreground job was released
+	}
 	store := toolctx.ArtifactStore(ctx)
 	if store == nil || strings.TrimSpace(full) == "" {
 		return
@@ -223,14 +182,14 @@ func archiveShellOutputWindow(ctx context.Context, toolName string, result *tool
 		CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
-		result.Metadata["artifact_error"] = err.Error()
+		metadata["artifact_error"] = err.Error()
 		return
 	}
 	if strings.TrimSpace(id) == "" {
 		return
 	}
-	result.Metadata["artifact_id"] = id
-	result.Metadata["artifact_source_id"] = id
+	metadata["artifact_id"] = id
+	metadata["artifact_source_id"] = id
 	observability.RecordToolOutputArchive(observability.ArchiveLayerToolWindow, observability.ArchiveDispositionArchived)
 }
 

@@ -116,7 +116,7 @@ func (s *SQLiteSessionStorage) transcriptContains(ctx context.Context, id string
 		if err := json.Unmarshal(payload, &stored); err != nil {
 			return false, fmt.Errorf("decode canonical transcript message: %w", err)
 		}
-		if mailboxTranscriptMessageEqual(stored, expected) {
+		if canonicalMailboxReminderEqual(stored, expected) {
 			return true, nil
 		}
 	}
@@ -135,7 +135,7 @@ func (s *SQLiteSessionStorage) transcriptContains(ctx context.Context, id string
 		return false, err
 	}
 	for i := len(tail) - 1; i >= 0; i-- {
-		if mailboxTranscriptMessageEqual(tail[i], expected) {
+		if canonicalMailboxReminderEqual(tail[i], expected) {
 			return true, nil
 		}
 	}
@@ -148,11 +148,26 @@ func (s *FileStorage) transcriptContains(ctx context.Context, id string, expecte
 		return false, err
 	}
 	for i := len(session.History) - 1; i >= 0; i-- {
-		if mailboxTranscriptMessageEqual(session.History[i], expected) {
+		if canonicalMailboxReminderEqual(session.History[i], expected) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// canonicalMailboxReminderEqual proves a delivered mailbox page is durable in
+// the canonical transcript. A reminder's message_id is per-injection:
+// compaction can drop an unacknowledged reminder and the next delivery attempt
+// renders the same mailbox_seq/body with a fresh message_id, while the
+// append-only canonical transcript keeps the original row. The durable identity
+// of a mailbox page is mailbox_seq plus its substance, not the transient
+// message_id.
+func canonicalMailboxReminderEqual(stored, expected types.Message) bool {
+	if canonicalMessageSubstanceOf(stored) != canonicalMessageSubstanceOf(expected) {
+		return false
+	}
+	seq := strings.TrimSpace(expected.Metadata.GetString("mailbox_seq", ""))
+	return seq != "" && strings.TrimSpace(stored.Metadata.GetString("mailbox_seq", "")) == seq
 }
 
 func mailboxTranscriptMessageEqual(stored, expected types.Message) bool {

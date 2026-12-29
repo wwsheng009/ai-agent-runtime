@@ -38,12 +38,14 @@ type Snapshot struct {
 
 // Output is one cursor read from a shell job.
 type Output struct {
-	Output     string
-	NextOffset int64
-	Status     string
-	ExitCode   *int
-	LogPath    string
-	ErrorCode  string
+	Output           string
+	NextOffset       int64
+	TotalOutputBytes int64
+	OutputBaseOffset int64
+	Status           string
+	ExitCode         *int
+	LogPath          string
+	ErrorCode        string
 	// Message carries the manager's terminal or pending explanation (queue
 	// saturation, wait-delay settlement, watchdog diagnosis). Dropping it here
 	// is what left remote callers with "still running" and no next step.
@@ -72,30 +74,37 @@ type Request struct {
 	OutputLimit int
 	// KeepJob leaves a settled job visible to job_list. The caller must then
 	// call ForgetShell after it has finished archiving/formatting the output.
-	// The default (false) hides a quick foreground job immediately.
+	// By default only fully captured foreground jobs are forgotten. A partial
+	// capture needs the job log to read the verdict and page missing bytes.
 	KeepJob bool
 }
 
 // Execution is the surface-neutral result of a shell call.
 type Execution struct {
-	JobID          string
-	Status         string
-	ExitCode       *int
-	Output         string
-	NextOffset     int64
-	ErrorCode      string
-	TimedOut       bool
-	Promoted       bool
-	Required       bool
-	LogPath        string
-	Message        string
-	WaitDelayUsed  bool
-	WaitDelayMs    int64
-	QueuePosition  int
-	ActiveJobs     int
-	MaxConcurrent  int
-	SchedulerState string
-	NextAction     string
+	JobID            string
+	Status           string
+	ExitCode         *int
+	Output           string
+	NextOffset       int64
+	TotalOutputBytes int64
+	OutputBaseOffset int64
+	ErrorCode        string
+	TimedOut         bool
+	Promoted         bool
+	Required         bool
+	LogPath          string
+	Message          string
+	WaitDelayUsed    bool
+	WaitDelayMs      int64
+	QueuePosition    int
+	ActiveJobs       int
+	MaxConcurrent    int
+	SchedulerState   string
+	NextAction       string
+}
+
+func (e Execution) PartialOutput() bool {
+	return e.OutputBaseOffset > 0 || e.NextOffset < e.TotalOutputBytes
 }
 
 // StageError identifies which part of Submit -> Wait -> Read failed. Callers
@@ -190,27 +199,39 @@ func Execute(ctx context.Context, runtime Runtime, req Request) (Execution, erro
 			Promoted: snapshot.TimedOut,
 		}, &StageError{Stage: "read", JobID: jobID, Status: snapshot.Status, Err: readErr}
 	}
-	execution := Execution{
-		JobID:          jobID,
-		Status:         preferTerminalStatus(output.Status, snapshot.Status),
-		ExitCode:       firstExitCode(output.ExitCode, snapshot.ExitCode),
-		Output:         output.Output,
-		NextOffset:     output.NextOffset,
-		ErrorCode:      output.ErrorCode,
-		TimedOut:       snapshot.TimedOut,
-		Promoted:       snapshot.TimedOut,
-		Required:       snapshot.Required,
-		LogPath:        output.LogPath,
-		Message:        output.Message,
-		WaitDelayUsed:  output.WaitDelayUsed,
-		WaitDelayMs:    output.WaitDelayMs,
-		QueuePosition:  output.QueuePosition,
-		ActiveJobs:     output.ActiveJobs,
-		MaxConcurrent:  output.MaxConcurrent,
-		SchedulerState: output.SchedulerState,
-		NextAction:     output.NextAction,
+	// A promotion may observe the log between two writes of one UTF-8
+	// character. Do not acknowledge the unfinished suffix in its cursor.
+	if snapshot.TimedOut && output.OutputBaseOffset == 0 && output.NextOffset == output.TotalOutputBytes {
+		page := background.TaskOutputResult{
+			Status: output.Status, Output: output.Output,
+			NextOffset: output.NextOffset, TotalOutputBytes: output.TotalOutputBytes,
+		}
+		page.CompleteOutput(0)
+		output.Output, output.NextOffset = page.Output, page.NextOffset
 	}
-	if !snapshot.TimedOut && !req.KeepJob {
+	execution := Execution{
+		JobID:            jobID,
+		Status:           preferTerminalStatus(output.Status, snapshot.Status),
+		ExitCode:         firstExitCode(output.ExitCode, snapshot.ExitCode),
+		Output:           output.Output,
+		NextOffset:       output.NextOffset,
+		TotalOutputBytes: output.TotalOutputBytes,
+		OutputBaseOffset: output.OutputBaseOffset,
+		ErrorCode:        output.ErrorCode,
+		TimedOut:         snapshot.TimedOut,
+		Promoted:         snapshot.TimedOut,
+		Required:         snapshot.Required,
+		LogPath:          output.LogPath,
+		Message:          output.Message,
+		WaitDelayUsed:    output.WaitDelayUsed,
+		WaitDelayMs:      output.WaitDelayMs,
+		QueuePosition:    output.QueuePosition,
+		ActiveJobs:       output.ActiveJobs,
+		MaxConcurrent:    output.MaxConcurrent,
+		SchedulerState:   output.SchedulerState,
+		NextAction:       output.NextAction,
+	}
+	if !snapshot.TimedOut && !req.KeepJob && !execution.PartialOutput() {
 		// This job was an implementation detail of the foreground call. Hide it
 		// from job_list after the caller has read its output.
 		_ = runtime.ForgetShell(context.Background(), jobID, sessionID)
@@ -346,20 +367,22 @@ func (r *ManagerRuntime) ReadShell(ctx context.Context, jobID string, offset int
 		}
 	}
 	return Output{
-		Output:         result.Output,
-		NextOffset:     result.NextOffset,
-		Status:         result.Status,
-		ExitCode:       result.ExitCode,
-		LogPath:        logPath,
-		ErrorCode:      result.ErrorCode,
-		Message:        result.Message,
-		WaitDelayUsed:  waitDelayUsed,
-		WaitDelayMs:    waitDelayMs,
-		QueuePosition:  result.QueuePosition,
-		ActiveJobs:     result.ActiveJobs,
-		MaxConcurrent:  result.MaxConcurrent,
-		SchedulerState: result.SchedulerState,
-		NextAction:     result.NextAction,
+		Output:           result.Output,
+		NextOffset:       result.NextOffset,
+		TotalOutputBytes: result.TotalOutputBytes,
+		OutputBaseOffset: result.OutputBaseOffset,
+		Status:           result.Status,
+		ExitCode:         result.ExitCode,
+		LogPath:          logPath,
+		ErrorCode:        result.ErrorCode,
+		Message:          result.Message,
+		WaitDelayUsed:    waitDelayUsed,
+		WaitDelayMs:      waitDelayMs,
+		QueuePosition:    result.QueuePosition,
+		ActiveJobs:       result.ActiveJobs,
+		MaxConcurrent:    result.MaxConcurrent,
+		SchedulerState:   result.SchedulerState,
+		NextAction:       result.NextAction,
 	}, nil
 }
 

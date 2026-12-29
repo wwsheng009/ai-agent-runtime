@@ -62,6 +62,21 @@ direct 的执行键为 `(parent_session_id, origin_turn_id, task_id, execution_g
 
 入口见 [执行绑定](../../backend/internal/agentmailbox/required_tasks.go)、[事件身份解析](../../backend/internal/agentmailbox/direct_completion.go)、[direct 终态事务](../../backend/internal/agentmailbox/direct_terminal_sqlite.go)、[Batch 快照](../../backend/internal/subagentbatch/child_report_outbox.go)、[Job 适配](../../backend/internal/agentmailboxadapter/background_job.go) 和 [Team 汇总](../../backend/internal/runtimehost/team_mailbox.go)。
 
+### 后台 Job 与 Shell 输出边界
+
+一条命令的输出按消费面拆成四层。模型上下文只看到有界窗口；完整字节留在原 Job 上，不需要为了看结尾或中段而重跑命令：
+
+| 消费面 | 内容 | 超出预算或截断时 |
+|---|---|---|
+| Job 日志 | 执行期间写入 `log_path` 的完整输出；只有无日志的内存模式使用环形缓冲 | 内存模式淘汰前缀后用 `output_base_offset` 标出起点，`total_output_bytes` 保留总量；`job_output` 按偏移续读 |
+| Mailbox 终态报告 | `ResultBody` 只取原输出尾部（默认 16 KiB） | 截断时 `Partial=true`。在线投影以终态事件为准，不能把 `output_drain` 首次可见当作终态版本已经提交。重放使用相同的投影；预览优先保留尾部，并提示 `job_output job_id=<id> offset=0` |
+| 同步 `shell` | 头部 + 提示 + 真实尾部，合计最多 32 KiB（远端可进一步收窄） | 采集不完整时保留原 Job，按同一快照的总字节数定位尾部。正文、`next_action` 和 `next_offset` 指向连续头部结束处，不跳过未展示的中段。诊断文字和尾部采样不推进游标 |
+| `artifact_read`（可选） | 仅在完整归档成功后提供指针 | 归档以实际窗口为准，不以远端默认 64 KiB 上限为准。无存储、超出归档容量或写入失败时仍可用原 Job 的 `job_output` 读取；远端写入失败同时报告 `ARTIFACT_WRITE_FAILED` |
+
+本地及远端 `job_output` 均返回 JSON。`limit` 请求输出字节数（远端兼容 `tail_bytes`），整页含诊断和 JSON 转义最多 32 KiB，远端还受 `modelVisibleCap` 限制。即使 Job 已完成，只要 `next_offset < total_output_bytes`，仍要从 `next_offset` 继续读取。`output_base_offset > 0` 表示内存模式已淘汰的前缀。
+
+分页按原始字节计数，极小的 `limit` 至少允许一个完整 UTF-8 字符。运行中的日志若恰好停在半个字符处，游标不越过它；此时应等待更多字节或终态，再用相同偏移读取。读取失败不生成看似成功的空报告，终态报告留待重试。
+
 ## 报告投递和消费
 
 ### 从 outbox 到父会话

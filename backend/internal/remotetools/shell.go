@@ -3,7 +3,6 @@ package remotetools
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -27,18 +26,14 @@ const emptyCommandOutputNotice = "Command completed successfully with no output.
 //   - the command string is executed through the platform shell, because that is
 //     what "run this command" means to a model, but the policy checks deny,
 //     allowlist, metachars and destructive classification first;
-//   - the process runs in its own process group so a timeout kills the whole
-//     tree instead of leaving grandchildren behind;
-//   - output is folded to the model-visible window and the truncation is stated
-//     explicitly (a remote call has no artifact store to page from).
+//   - a timeout promotes the same job instead of restarting the command;
+//   - omitted bytes remain accessible through that job or a complete archive.
 type remoteShellTool struct {
 	*toolkit.BaseTool
 	remoteToolBase
 	sandbox *Sandbox
 	shell   runtimeexecutor.Shell
-	// artifacts archives the full capture before folding. Without it a folded
-	// output loses its middle permanently, because a remote call has no local
-	// artifact store to page from (design §D6).
+	// artifacts optionally archives a complete snapshot before folding.
 	artifacts *ArtifactStore
 	// jobs is the single target-side core job runtime shared with job_*.
 	jobs *background.Manager
@@ -204,22 +199,13 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 	}
 
 	duration := time.Since(started)
-	// A settled foreground job is an implementation detail and is forgotten
-	// after its output has been formatted. Promoted jobs and jobs whose outcome
-	// was lost must stay readable: the latter's next_action explicitly asks the
-	// caller to inspect job_output before retrying.
-	keepJob := execution.TimedOut || isUnknownOutcomeStatus(execution.Status)
-	if !keepJob {
-		defer func() {
-			_ = t.jobs.ForgetJob(context.Background(), execution.JobID, owner)
-		}()
-	}
 	capture := execution.Output
 	exitCode := -1
 	if execution.ExitCode != nil {
 		exitCode = *execution.ExitCode
 	}
-	display := capture
+	// Keep diagnostics separate: cursors refer to the raw job, not its header.
+	var header, footer string
 	switch {
 	case execution.TimedOut && strings.EqualFold(execution.Status, "pending"):
 		queue := ""
@@ -240,42 +226,42 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 				queue = fmt.Sprintf(" (%d/%d slots active)", execution.ActiveJobs, execution.MaxConcurrent)
 			}
 		}
-		display = fmt.Sprintf("Command did not start within %s; background job %s%s\n\n%s",
-			timeout, execution.JobID, queue, capture)
+		header = fmt.Sprintf("Command did not start within %s; background job %s%s\n\n",
+			timeout, execution.JobID, queue)
 	case execution.TimedOut:
-		display = fmt.Sprintf("Command still running after %s; moved to background job %s\n\n%s",
-			timeout, execution.JobID, capture)
+		header = fmt.Sprintf("Command still running after %s; moved to background job %s\n\n",
+			timeout, execution.JobID)
 	case execution.Status == "completed" && exitCode != 0:
-		display = fmt.Sprintf("Command failed: exit status %d\n\n%s", exitCode, capture)
+		header = fmt.Sprintf("Command failed: exit status %d\n\n", exitCode)
 	case execution.Status == "orphaned":
-		display = fmt.Sprintf("Command outcome could not be recorded (job %s was orphaned); the output below was captured before the outcome was lost. Verify with job_output before retrying.\n\n%s", execution.JobID, capture)
+		header = fmt.Sprintf("Command outcome could not be recorded (job %s was orphaned); the output below was captured before the outcome was lost. Verify with job_output before retrying.\n\n", execution.JobID)
 	case execution.Status == "interrupted":
-		display = fmt.Sprintf("Command outcome was lost (job %s was interrupted before its result was recorded); verify with job_output before retrying.\n\n%s", execution.JobID, capture)
+		header = fmt.Sprintf("Command outcome was lost (job %s was interrupted before its result was recorded); verify with job_output before retrying.\n\n", execution.JobID)
 	case execution.Status == "failed":
-		display = fmt.Sprintf("Command failed: job status failed\n\n%s", capture)
+		header = "Command failed: job status failed\n\n"
 	case execution.Status == "cancelled":
-		display = fmt.Sprintf("Command cancelled.\n\n%s", capture)
-	case strings.TrimSpace(capture) == "":
-		display = emptyCommandOutputNotice
+		header = "Command cancelled.\n\n"
+	case execution.TotalOutputBytes == 0:
+		header = emptyCommandOutputNotice
 	}
 	if msg := strings.TrimSpace(execution.Message); msg != "" &&
 		(execution.Status == "pending" || execution.Status == "failed" ||
 			execution.Status == "orphaned" || execution.Status == "interrupted") {
-		display = strings.TrimSpace(display) + "\n\n" + msg
+		footer = "\n\n" + msg
 	}
 	if execution.WaitDelayUsed {
 		delay := "the configured wait delay"
 		if execution.WaitDelayMs > 0 {
 			delay = fmt.Sprintf("%dms", execution.WaitDelayMs)
 		}
-		display = strings.TrimSpace(display) + fmt.Sprintf(
+		footer += fmt.Sprintf(
 			"\n\n[runtime] command process exited, but descendants kept the output pipe open; "+
 				"the job was settled after %s and the remaining process tree was terminated. "+
 				"Output produced after that point may be missing. Use job_start (or a service manager) for long-lived processes.",
 			delay)
 	}
 	if execution.TimedOut && execution.NextAction != "" {
-		display = strings.TrimSpace(display) + "\n\nNext: " + execution.NextAction
+		footer += "\n\nNext: " + execution.NextAction
 	}
 	metadata := map[string]interface{}{
 		"command":              command,
@@ -285,7 +271,7 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 		"timed_out":            execution.TimedOut,
 		"exit_code":            exitCode,
 		"output_bytes":         len(capture),
-		"total_output_bytes":   len(capture),
+		"total_output_bytes":   execution.TotalOutputBytes,
 		"total_output_lines":   strings.Count(capture, "\n"),
 		"output_capture_limit": t.captureLimit(),
 		"job_first":            true,
@@ -296,14 +282,6 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 		"shell_type":           string(t.shell.Type),
 	}
 	addCommandDiagnostics(metadata, command)
-	// Expose the job identity only when the job is retained. A fast foreground
-	// call is forgotten on return; advertising its id teaches the model to poll
-	// a record that no longer exists (design §5.4).
-	if keepJob {
-		metadata["job_id"] = execution.JobID
-		metadata["job_status"] = execution.Status
-		metadata["exit_code_known"] = execution.ExitCode != nil
-	}
 	if execution.TimedOut {
 		metadata["next_offset"] = execution.NextOffset
 		metadata["promoted"] = true
@@ -327,7 +305,7 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 		} else {
 			metadata["next_action"] = fmt.Sprintf("job_output job_id=%s offset=%d", execution.JobID, execution.NextOffset)
 		}
-	} else if execution.Status == "completed" && strings.TrimSpace(capture) == "" {
+	} else if execution.Status == "completed" && execution.TotalOutputBytes == 0 {
 		metadata["output_empty"] = true
 	}
 	if execution.WaitDelayUsed {
@@ -336,25 +314,35 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 		metadata["output_truncated_by_wait_delay"] = true
 	}
 
-	body, metadata, failure := t.finalizeShellOutput(capture, display, execution.LogPath, metadata)
-	if failure != nil {
-		return failure, nil
+	body, keepJob, archiveErr := t.finalizeShellOutput(ctx, execution, header, footer, metadata)
+	if keepJob {
+		metadata["job_id"] = execution.JobID
+		metadata["job_status"] = execution.Status
+		metadata["exit_code_known"] = execution.ExitCode != nil
+	} else {
+		_ = t.jobs.ForgetJob(context.Background(), execution.JobID, owner)
 	}
-	if execution.TimedOut {
-		return remoteTextResult(body, metadata), nil
+	if archiveErr != nil {
+		metadata[toolcoreoutput.KeyErrorCode] = toolcore.ErrArtifactWriteFailed
+		next, _ := metadata[toolcoreoutput.KeyNextAction].(string)
+		return &toolkit.ToolResult{
+			Success: false, OutputKind: "text", Content: body, Metadata: metadata,
+			Error: shellFailureError(fmt.Errorf("artifact archive failed: %w", archiveErr), toolcore.ErrArtifactWriteFailed, next),
+		}, nil
 	}
-	if execution.Status == "completed" && exitCode == 0 {
-		if boolMetadata(metadata, toolcoreoutput.KeyIsTruncated) {
-			metadata["next_action"] = "narrow the command output (grep/tail) or raise max-output-bytes"
-		}
+	if execution.TimedOut || (execution.Status == "completed" && exitCode == 0) {
 		return remoteTextResult(body, metadata), nil
 	}
 
+	// A recovery cursor takes priority over generic retry advice on failure.
+	next, _ := metadata[toolcoreoutput.KeyNextAction].(string)
 	if isUnknownOutcomeStatus(execution.Status) {
 		// The command may have completed successfully; only the record of the
 		// outcome was lost. Report that distinctly so callers do not treat a
 		// possibly-successful run as a failure, and point at the job record.
-		next := fmt.Sprintf("the captured output may be complete: check job_output job_id=%s before retrying, then retry only if the work is not done", execution.JobID)
+		if next == "" {
+			next = fmt.Sprintf("the captured output may be complete: check job_output job_id=%s before retrying, then retry only if the work is not done", execution.JobID)
+		}
 		metadata["error_code"] = CodeCommandOutcomeUnknown
 		metadata["exit_code_known"] = false
 		metadata["next_action"] = next
@@ -371,23 +359,29 @@ func (t *remoteShellTool) Execute(ctx context.Context, params map[string]interfa
 	metadata["error_code"] = CodeCommandFailed
 	if execution.Status == "cancelled" {
 		metadata["error_code"] = toolcore.ErrCancelled
-		metadata["next_action"] = "start a new shell call if the command is still needed"
+		if next == "" {
+			next = "start a new shell call if the command is still needed"
+		}
+		metadata["next_action"] = next
 		return &toolkit.ToolResult{
 			Success:    false,
 			OutputKind: "text",
 			Content:    body,
-			Error:      shellFailureError(fmt.Errorf("command cancelled"), toolcore.ErrCancelled, "start a new shell call if the command is still needed"),
+			Error:      shellFailureError(fmt.Errorf("command cancelled"), toolcore.ErrCancelled, next),
 			Metadata:   metadata,
 		}, nil
 	}
-	metadata["next_action"] = "check the command output and the target environment"
+	if next == "" {
+		next = "check the command output and the target environment"
+	}
+	metadata["next_action"] = next
 	return &toolkit.ToolResult{
 		Success:    false,
 		OutputKind: "text",
 		Content:    body,
 		Error: shellFailureError(
 			fmt.Errorf("command failed: %s", execution.Status),
-			CodeCommandFailed, "check the command output and the target environment"),
+			CodeCommandFailed, next),
 		Metadata: metadata,
 	}, nil
 }
@@ -418,70 +412,70 @@ func (t *remoteShellTool) captureLimit() int {
 	return DefaultMaxOutputBytes
 }
 
-// finalizeShellOutput archives the raw capture before folding. The job output
-// may be larger than the model-visible window; archiving first keeps the
-// omitted middle pageable through artifact_read.
-func (t *remoteShellTool) finalizeShellOutput(capture, display, logPath string, metadata map[string]interface{}) (string, map[string]interface{}, *toolkit.ToolResult) {
-	archiveBytes := []byte(capture)
-	if strings.TrimSpace(logPath) != "" {
-		if full, readErr := os.ReadFile(logPath); readErr == nil {
-			archiveBytes = full
-		}
+// Decide retention only after accounting for the actual shell window and
+// the result of archiving. Never fold a job window a second time.
+func (t *remoteShellTool) finalizeShellOutput(ctx context.Context, run shelljob.Execution, header, footer string, meta map[string]any) (string, bool, error) {
+	budget := toolcoreoutput.ResolveCap(ToolShell, 0, 0, t.modelVisibleCap())
+	meta[toolcoreoutput.KeyModelVisibleBudget] = budget
+	meta[toolcoreoutput.KeySkipRenderTruncation] = true
+	keep := run.TimedOut || isUnknownOutcomeStatus(run.Status) || run.PartialOutput()
+	if !run.PartialOutput() && len(header)+len(run.Output)+len(footer) <= budget {
+		meta[toolcoreoutput.KeyIsTruncated] = false
+		return header + run.Output + footer, keep, nil
 	}
-	if len(archiveBytes) > len(capture) {
-		metadata["total_output_bytes"] = len(archiveBytes)
-		metadata["output_truncated"] = true
-	}
-	archiveNotice := ""
-	if len(archiveBytes) > t.modelVisibleCap() && t.artifacts != nil && t.cfg != nil {
-		ref, archiveErr := t.artifacts.PutRef(t.cfg.TargetName, archiveBytes)
-		if archiveErr != nil || ref.IsZero() {
-			if archiveErr == nil {
-				archiveErr = fmt.Errorf("artifact store returned an empty reference")
-			}
-			metadata[toolcoreoutput.KeyErrorCode] = toolcore.ErrArtifactWriteFailed
-			metadata[toolcoreoutput.KeyNextAction] = "reduce the command output or fix the target artifact store"
-			body, _ := t.shapeModelOutput(ToolShell, display, metadata)
-			return body, metadata, &toolkit.ToolResult{
-				Success:    false,
-				OutputKind: "text",
-				Content:    body,
-				Error: shellFailureError(
-					fmt.Errorf("artifact archive failed: %w", archiveErr),
-					toolcore.ErrArtifactWriteFailed,
-					"reduce the command output or fix the target artifact store"),
-				Metadata: metadata,
-			}
-		}
-		metadata[toolcoreoutput.KeyArtifactRef] = ref.String()
-		metadata[toolcoreoutput.KeyArtifactID] = ref.ID
-		metadata["artifact_total_bytes"] = len(archiveBytes)
-		archiveNotice = fmt.Sprintf("\n[full capture archived as %s; page it with artifact_read artifact_id=%s]\n", ref.String(), ref.ID)
-	}
-	shapeBudget := 0
-	if archiveNotice != "" {
-		budget := toolcoreoutput.ResolveCap(ToolShell, 0, 0, t.modelVisibleCap())
-		shapeBudget = budget - len(archiveNotice)
-		if shapeBudget < 256 {
-			shapeBudget = 0
-		}
-	}
-	pageBytes := toolcoreoutput.ShellOutputBudgetBytes - 512
-	if pageBytes < 1024 {
-		pageBytes = 1024
-	}
-	body, shapedMetadata, _, _ := toolcoreoutput.ShapeShellWindowWithArchive(
-		ToolShell, display, metadata, shapeBudget, t.modelVisibleCap(), pageBytes, t.artifacts != nil)
-	metadata = shapedMetadata
-	if archiveNotice != "" {
-		if shapeBudget > 0 {
-			body += archiveNotice
+
+	ref, err := t.archiveShellSnapshot(run)
+	archived := err == nil && !ref.IsZero()
+	keep = keep || !archived
+	meta["output_window_archived"] = archived
+	meta["output_truncated"] = true
+	reader := "job_output job_id=" + run.JobID
+	if archived {
+		meta[toolcoreoutput.KeyArtifactRef] = ref.String()
+		meta[toolcoreoutput.KeyArtifactID] = ref.ID
+		meta["artifact_total_bytes"] = run.TotalOutputBytes
+		archiveReader := "artifact_read artifact_id=" + ref.ID
+		if keep {
+			footer = "\n[" + archiveReader + "]" + footer
 		} else {
-			body = toolcoreoutput.JoinNotice(body, archiveNotice, t.modelVisibleCap())
+			reader = archiveReader
 		}
-		metadata[toolcoreoutput.KeyModelVisibleBudget] = t.modelVisibleCap()
 	}
-	return body, metadata, nil
+	// Leave space for a compact cursor and the verdict even with verbose
+	// diagnostics or a small configured window.
+	extra := max(0, budget-160)
+	header = toolcoreoutput.TrimToBytes(header, extra)
+	footer = toolcoreoutput.TrimToBytes(footer, extra-len(header))
+	window := run.OutputWindow(ctx, shelljob.NewManagerRuntime(t.jobs), budget-len(header)-len(footer), reader)
+	run.ApplyJobWindow(window, meta)
+	if !keep {
+		delete(meta, "job_output_offset")
+	}
+	meta["output_bytes"] = window.HeadBytes + window.TailBytes
+	meta["output_window_bytes"] = budget
+	meta["output_window_total_bytes"] = run.TotalOutputBytes
+	meta["output_window_head_bytes"] = window.HeadBytes
+	meta["output_window_tail_bytes"] = window.TailBytes
+	meta["output_window_omitted_start"] = window.NextOffset
+	meta["output_window_omitted_end"] = run.TotalOutputBytes - int64(window.TailBytes)
+	meta["output_window_omitted_bytes"] = meta["omitted_output_bytes"]
+	return header + window.Body + footer, keep, err
+}
+
+func (t *remoteShellTool) archiveShellSnapshot(run shelljob.Execution) (toolcore.ArtifactRef, error) {
+	// A running job is still appending. An over-limit snapshot already has
+	// a durable reader, so don't load it into memory or fail the command.
+	if t.artifacts == nil || run.TimedOut || run.TotalOutputBytes == 0 ||
+		run.TotalOutputBytes > t.artifacts.maxBytes || run.OutputBaseOffset > 0 {
+		return toolcore.ArtifactRef{}, nil
+	}
+	if !run.PartialOutput() {
+		return t.artifacts.PutRef(targetName(t.cfg), []byte(run.Output))
+	}
+	if run.LogPath == "" {
+		return toolcore.ArtifactRef{}, nil
+	}
+	return t.artifacts.putLogRef(targetName(t.cfg), run.LogPath, run.TotalOutputBytes)
 }
 
 // shellFailureError builds the error a failed shell call reports.

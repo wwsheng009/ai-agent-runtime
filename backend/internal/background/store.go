@@ -357,7 +357,7 @@ func (s *SQLiteStore) UpdateJobCAS(ctx context.Context, job Job, expectedVersion
 		nullIfEmpty(job.Command),
 		nullIfEmpty(job.Cwd),
 		job.Priority,
-		job.CreatedAt.Format(time.RFC3339Nano),
+		job.CreatedAt.UTC().Format(time.RFC3339Nano),
 		formatTimePtr(job.StartedAt),
 		formatTimePtr(job.FinishedAt),
 		job.ExitCode,
@@ -532,7 +532,7 @@ func (s *SQLiteStore) upsertJob(ctx context.Context, job Job) error {
 		nullIfEmpty(job.Command),
 		nullIfEmpty(job.Cwd),
 		job.Priority,
-		job.CreatedAt.Format(time.RFC3339Nano),
+		job.CreatedAt.UTC().Format(time.RFC3339Nano),
 		formatTimePtr(job.StartedAt),
 		formatTimePtr(job.FinishedAt),
 		job.ExitCode,
@@ -738,7 +738,11 @@ func (s *SQLiteStore) ListJobs(ctx context.Context, filter JobFilter) ([]Job, er
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
-	query += " ORDER BY created_at DESC"
+	// Older rows may carry a timezone offset. SQLite compares instants to
+	// millisecond precision. Break ties with the full UTC fractional part:
+	// RFC3339Nano omits trailing zeros, so the final Z must not sort above
+	// a later digit (or a decimal point). Match Manager.ListJobs for ties.
+	query += " ORDER BY julianday(created_at) DESC, rtrim(created_at, 'Z') DESC, id ASC"
 
 	if filter.Limit > 0 {
 		query += " LIMIT ?"

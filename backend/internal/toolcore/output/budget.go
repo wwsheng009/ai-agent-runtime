@@ -48,9 +48,22 @@ const (
 	KeyMetadataRejected     = "remote_metadata_rejected"
 )
 
+// Remote shell and its readers are registered as <prefix>__<tool>. Resolve
+// just these known contracts from the callable name, never from result metadata.
+func windowToolName(tool string) string {
+	name := strings.ToLower(strings.TrimSpace(tool))
+	if i := strings.LastIndex(name, "__"); i > 0 {
+		switch suffix := name[i+2:]; suffix {
+		case "shell", "job_output", "artifact_read":
+			return suffix
+		}
+	}
+	return name
+}
+
 // ToolBudget returns the declared model-visible window for a tool.
 func ToolBudget(tool string) int {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
+	switch windowToolName(tool) {
 	case "view", "read":
 		return ViewOutputBudgetBytes
 	case "view_batch":
@@ -61,7 +74,7 @@ func ToolBudget(tool string) int {
 		return GlobOutputBudgetBytes
 	case "ls", "list_dir":
 		return LsOutputBudgetBytes
-	case "shell", "bash", "execute_shell_command":
+	case "shell", "bash", "execute_shell_command", "job_output":
 		return ShellOutputBudgetBytes
 	case "artifact_read":
 		return ArtifactOutputBudgetBytes
@@ -82,8 +95,8 @@ func ToolBudget(tool string) int {
 // The handler is responsible for keeping each page within the same budget, which
 // is what makes skipping the shaper safe rather than just convenient.
 func IsSelfSizedWindowTool(tool string) bool {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "artifact_read":
+	switch windowToolName(tool) {
+	case "artifact_read", "job_output":
 		return true
 	default:
 		return false

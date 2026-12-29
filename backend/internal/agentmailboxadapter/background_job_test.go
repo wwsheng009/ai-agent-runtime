@@ -1,14 +1,21 @@
 package agentmailboxadapter
 
 import (
+	"context"
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/outputdrain"
+	"github.com/wwsheng009/ai-agent-runtime/internal/shelljob"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
 func TestBackgroundJobReportCreatesTerminalMailboxMessage(t *testing.T) {
@@ -47,6 +54,108 @@ func TestBackgroundJobReportSkipsNonTerminalJob(t *testing.T) {
 	_, ok, err := BackgroundJobReport(background.Job{ID: "job-1", Status: background.StatusRunning}, "")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestBackgroundJobReportSQLiteReplay(t *testing.T) {
+	ctx := toolctx.WithJobMailbox(toolctx.WithSessionID(context.Background(), "parent"), "parent", "turn", "episode")
+	dir := t.TempDir()
+	box, err := agentmailbox.OpenSQLiteStore(filepath.Join(dir, "mail.sqlite"))
+	require.NoError(t, err)
+	defer box.Close()
+	terminal := make(chan background.JobEvent, 1)
+	cfg := background.Config{
+		StorePath: filepath.Join(dir, "jobs.sqlite"), LogDir: filepath.Join(dir, "logs"),
+		EventHandler: func(event background.JobEvent) {
+			if background.IsTerminalStatus(background.JobStatus(event.Type)) {
+				terminal <- event
+			}
+		},
+	}
+	manager := background.NewManager(cfg)
+	t.Cleanup(func() { _ = manager.Close() })
+	run, err := shelljob.Execute(ctx, shelljob.NewManagerRuntime(manager), shelljob.Request{
+		SessionID: "parent", Command: "echo promoted-shell", Workdir: dir, WaitTimeout: time.Nanosecond,
+	})
+	require.NoError(t, err)
+	require.True(t, run.Required)
+	// WaitJob and output_drain can both be visible before the terminal CAS
+	// increments StateVersion. Project at the same barrier as the live host.
+	select {
+	case event := <-terminal:
+		require.Equal(t, run.JobID, event.JobID)
+		require.Equal(t, string(background.StatusCompleted), event.Type)
+	case <-time.After(20 * time.Second):
+		t.Fatal("missing terminal job event")
+	}
+	live, err := manager.GetJob(ctx, run.JobID)
+	require.NoError(t, err)
+	require.NotNil(t, live)
+	require.IsType(t, outputdrain.Ledger{}, live.Metadata["output_drain"])
+	tail, available, err := manager.ReadOutputTail(ctx, run.JobID, agentmailbox.DefaultMaxResultBodyBytes)
+	require.NoError(t, err)
+	require.True(t, available)
+	first, ok, err := BackgroundJobReport(*live, tail)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "promoted-shell", first.ResultBody)
+	require.False(t, first.Partial)
+	require.NoError(t, DeliverBackgroundJobReport(ctx, box, manager, *live))
+	pending, err := box.ListPendingMessages(ctx, time.Now().UTC(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+
+	require.NoError(t, manager.Close())
+	manager = background.NewManager(cfg)
+	rows, err := manager.ListJobs(ctx, background.JobFilter{SessionID: "parent"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.IsType(t, map[string]interface{}{}, rows[0].Metadata["output_drain"])
+	recoveredTail, available, err := manager.ReadOutputTail(ctx, run.JobID, agentmailbox.DefaultMaxResultBodyBytes)
+	require.NoError(t, err)
+	require.True(t, available)
+	replay, ok, err := BackgroundJobReport(rows[0], recoveredTail)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, first.MessageID, replay.MessageID)
+	require.NoError(t, DeliverBackgroundJobReport(ctx, box, manager, rows[0]))
+	require.True(t, agentmailbox.SameMessagePayload(first, replay))
+	pending, err = box.ListPendingMessages(ctx, time.Now().UTC(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+}
+
+func TestBackgroundJobReportTailBoundaries(t *testing.T) {
+	const limit = agentmailbox.DefaultMaxResultBodyBytes
+	finished := time.Now().UTC()
+	for _, tc := range []struct {
+		name, output string
+		absorbed     int
+		partial      bool
+	}{
+		{"blank lines", "", 6, false},
+		{"exact fit", strings.Repeat("x", limit), limit, false},
+		{"trimmed CRLF", strings.Repeat("x", limit-2), limit, false},
+		{"trimmed clipped tail", "done", limit + 1, true},
+		{"oversize UTF8", strings.Repeat("汉", limit) + "判定", 3*limit + 6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := background.Job{ID: "job", SessionID: "s", Status: background.StatusCompleted, FinishedAt: &finished,
+				Metadata: map[string]any{"output_drain": outputdrain.Ledger{Version: 1, AbsorbedBytes: int64(tc.absorbed)}}}
+			msg, ok, err := BackgroundJobReport(job, tc.output)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, tc.partial, msg.Partial)
+			require.LessOrEqual(t, len(msg.ResultBody), limit)
+			require.True(t, utf8.ValidString(msg.ResultBody))
+			require.True(t, strings.HasSuffix(tc.output, msg.ResultBody))
+			raw, err := json.Marshal(job.Metadata)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &job.Metadata))
+			replay, _, err := BackgroundJobReport(job, tc.output)
+			require.NoError(t, err)
+			require.True(t, agentmailbox.SameMessagePayload(msg, replay))
+		})
+	}
 }
 
 func TestBackgroundJobReportMarksTailAsPartial(t *testing.T) {

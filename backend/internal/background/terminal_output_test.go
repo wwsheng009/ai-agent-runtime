@@ -4,10 +4,43 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func BenchmarkOutputBufferSteadyWrites(b *testing.B) {
+	buffer := newOutputBuffer(1 << 20)
+	chunk := make([]byte, 4096)
+	_, _ = buffer.Write(make([]byte, 1<<20))
+	b.SetBytes(int64(len(chunk)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = buffer.Write(chunk)
+	}
+}
+
+func TestTerminalOutputBufferWraparoundPages(t *testing.T) {
+	buffer := newOutputBuffer(37)
+	all := ""
+	for i := 1; i <= 100; i++ {
+		chunk := strings.Repeat(string(rune('a'+i%26)), i%13+1)
+		_, err := buffer.Write([]byte(chunk))
+		require.NoError(t, err)
+		all += chunk
+		start := max(0, len(all)-37)
+		for j := start; j < len(all); j++ {
+			page := buffer.readWindow(int64(j), 7)
+			end := min(j+7, len(all))
+			require.Equal(t, all[j:end], page.Output)
+			require.Equal(t, int64(end), page.NextOffset)
+			require.Equal(t, int64(start), page.OutputBaseOffset)
+			require.Equal(t, int64(len(all)), page.TotalOutputBytes)
+		}
+	}
+}
 
 func TestTerminalOutputBufferWritesAndAbsoluteOffsets(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,7 +76,7 @@ func TestTerminalOutputBufferWritesAndAbsoluteOffsets(t *testing.T) {
 					base = 0
 				}
 				require.Equal(t, int64(base), buffer.baseOffset, "discarded old data and the oversized input prefix both advance the absolute offset")
-				require.Equal(t, string(all[base:]), string(buffer.data))
+				require.Equal(t, len(all)-base, len(buffer.data))
 				require.LessOrEqual(t, len(buffer.data), capacity)
 				output, next := buffer.Read(0, 0)
 				require.Equal(t, string(all[base:]), output)
@@ -128,7 +161,7 @@ func TestTerminalOutputLogReadBoundaries(t *testing.T) {
 			require.NoError(t, err, "a stable EOF is a successful empty read, not io.EOF/io.ErrUnexpectedEOF")
 			require.Equal(t, TaskOutputResult{
 				JobID: "job-log", Status: string(StatusCompleted), ExitCode: &exit,
-				Output: tc.output, NextOffset: tc.next,
+				Output: tc.output, NextOffset: tc.next, TotalOutputBytes: int64(len(tc.content)),
 			}, result)
 		})
 	}
