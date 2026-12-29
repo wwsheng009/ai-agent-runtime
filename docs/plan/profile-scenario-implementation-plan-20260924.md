@@ -1,7 +1,7 @@
 # Profile 场景化上下文裁剪 — 实施方案（Implementation Plan）
 
 > 状态：**实施中**（2026-09-24 制定；同日 Batch 0/1/2/3/5/7/10/11a 已实施并验证，其中 Batch 7 的 server 半程待 V27 定位后接线——见附录 P 执行跟踪表与变更记录）
-> 依据：`docs/plan/profile-scenario-context-pruning-plan-20260924.md`（下称"设计文档"：D1-D29 / Batch 0-14 / R1-R24 / 开放问题 1-22 / 附录 A-E）
+> 依据：`docs/archive/plan/profile-scenario-context-pruning-plan-20260924.md`（下称"设计文档"：D1-D29 / Batch 0-14 / R1-R24 / 开放问题 1-22 / 附录 A-E）
 > 定位：设计文档回答"做什么、为什么"；本方案回答"怎么落地、按什么顺序、谁验收、如何回滚"。设计论证不重复，只引用 §编号。
 > 范围：backend（`internal/profile`、`internal/profileinput`、`internal/skill`、`internal/mcp`、`internal/agentconfig`、`internal/chat`、`internal/api/*`、`cmd/aicli`）+ frontend + docs。
 > 纪律继承：**禁止假开关**（单一权威生效点 + 断言测试）；**不引入第二套语法/方言**；**profile 只能收窄安全基线**。

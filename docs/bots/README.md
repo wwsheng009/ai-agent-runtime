@@ -1,6 +1,6 @@
 # Bots 专题：IM 通道接入（飞书 / QQ / 微信 / Telegram）
 
-> 状态：**方案设计（待评审）** ｜ 日期：2026-10-13 ｜ 参考实现：`E:\projects\ai\codex-server`（`backend/internal/bots`）
+> 状态：**核心连接器与事件订阅已落地（2026-10-13 起稿，持续演进）** ｜ 共享核心位于 `backend/internal/connectors/`、`backend/internal/notify/`；当前使用手册见 [14-event-subscription-usage.md](./14-event-subscription-usage.md)，参考上游：`codex-server` 仓库 `backend/internal/bots`
 
 本目录把「把外部 IM 接到 agent 上」这件事拆成需求、方案、宿主接入与移植路线四份文档，供
 `gateway` / `aicli` / `runtime-server` 三个宿主共同落地。

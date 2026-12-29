@@ -9,7 +9,7 @@
 - 相关文档：
   - `docs/multi-agents/teams/plan/team4-implementation-analysis.md`
   - `docs/plan/runtime-server-aicli-shared-session-mechanism-plan.md`
-  - `docs/plan/aicli-ui-refactor-codex-inspired-plan.md`
+  - `docs/archive/plan/aicli-ui-refactor-codex-inspired-plan.md`
 
 ## 1. 目标
 

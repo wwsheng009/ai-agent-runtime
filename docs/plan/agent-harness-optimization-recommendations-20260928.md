@@ -11,7 +11,7 @@
 本文不替代以下既有方案，而是为它们补充"优先级依据 + 证据索引 + 最小起步"：
 
 - `docs/plan/spawn-agent-team-supervision-timeout-recovery-plan.md`（监督 / 超时 / 恢复主方案；§5.4 progress 埋点清单、§6.5 分级 wake）
-- `docs/plan/tool-execution-failure-cascade-root-cause-analysis-and-fix-plan-20260919.md`
+- `docs/archive/plan/tool-execution-failure-cascade-root-cause-analysis-and-fix-plan-20260919.md`
 - `docs/plan/tool-output-artifact-cascade-audit-and-optimization-plan-20260919.md`
 - `docs/plan/context-preflight-budget-and-compaction-convergence-design-20260921.md`
 - `docs/plan/frontend-deepseek-harness-streaming-render-performance-plan.md`
@@ -185,7 +185,7 @@
 ## 附录 B：相关文档索引
 
 - `docs/plan/spawn-agent-team-supervision-timeout-recovery-plan.md`（监督 / 超时 / 恢复主方案）
-- `docs/plan/tool-execution-failure-cascade-root-cause-analysis-and-fix-plan-20260919.md`
+- `docs/archive/plan/tool-execution-failure-cascade-root-cause-analysis-and-fix-plan-20260919.md`
 - `docs/plan/tool-output-artifact-cascade-audit-and-optimization-plan-20260919.md`
 - `docs/plan/context-preflight-budget-and-compaction-convergence-design-20260921.md`
 - `docs/plan/frontend-deepseek-harness-streaming-render-performance-plan.md`

@@ -197,7 +197,7 @@ gateway: error
 
 ### 6.3 前端 API 客户端
 
-`frontend/src/api/modules/gateway.ts`（对齐现有 `api/modules/*` 风格）：
+`frontend/src/api/runtime/gateway.ts`（对齐现有 `api/runtime/*` 风格，原草案写作 `api/modules/gateway.ts`）：
 `getGatewayStatus` / `connectGateway` / `disconnectGateway` / `reconnectGateway` / `getGatewayConfig` / `updateGatewayConfig`。
 
 ---

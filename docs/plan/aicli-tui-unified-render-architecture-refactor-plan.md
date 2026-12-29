@@ -9,15 +9,15 @@
 
 关联文档（按职责分层）：
 
-- 当前 owned viewport 实施基线：`docs/plan/aicli-tui-p5-owned-viewport-design.md`；
+- 当前 owned viewport 实施基线：`docs/archive/plan/aicli-tui-p5-owned-viewport-design.md`；
 - owned rendering 迁移子计划：`docs/plan/aicli-tui-owned-render-simplification-plan.md`；
 - owned rendering 实施契约：`docs/plan/aicli-tui-owned-render-simplification-implementation-guide.md`；
 - transcript overlay、RendererMode 与 history handoff 的实施子计划：`docs/plan/aicli-tui-transcript-overlay-renderer-mode-plan.md`；
 - owned rendering 评审与 disposition：`docs/analysis/aicli-tui-owned-render-simplification-plan-review.md`；
-- 渲染面/数据面迁移母计划：`docs/plan/aicli-tui-render-data-plane-codex-migration-plan.md`；
+- 渲染面/数据面迁移母计划：`docs/archive/plan/aicli-tui-render-data-plane-codex-migration-plan.md`；
 - ActiveBand/scroll compensation 专项历史：`docs/plan/aicli-activeband-scrollback-compensation-blank-lines-fix-plan.md`；
 - 内容、样式、Markdown、Diff 与结构化渲染 IR：`docs/plan/aicli-ui-ux-rendering-codex-reference-plan.md`；
-- 早期 UI 组件化与交互阶段规划：`docs/plan/aicli-ui-refactor-codex-inspired-plan.md`；
+- 早期 UI 组件化与交互阶段规划：`docs/archive/plan/aicli-ui-refactor-codex-inspired-plan.md`；
 - 2026-07-29 内容渲染实施审查：`docs/plan/aicli-ui-rendering-implementation-review.md`；
 - Phase 0 渲染路径和组件清点：`docs/plan/aicli-ui-rendering-phase0-inventory.md`；
 - 上游事件统一编码器（事件 → 有序带身份模型，本计划 §6 事件/事务/排序规则的输入源）：`docs/plan/aicli-event-stream-rendering-order-unified-encoder-plan.md` 及配套 [render-model-spec](./aicli-event-stream-rendering-order-render-model-spec.md)、[event-encoder-api-design](./aicli-event-stream-rendering-order-event-encoder-api-design.md)、[migration-roadmap](./aicli-event-stream-rendering-order-migration-roadmap.md)。

@@ -156,8 +156,8 @@
 关联文档（按职责分层）：
 
 - 架构契约/终局 Scene 设计（Scene、RenderEvent、BoundaryPolicy、handoff frontier、fullscreen lease、P0–P9 阶段）：`docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`；
-- owned viewport 双缓冲现状（P5.1 SHADOW MODE）：`docs/plan/aicli-tui-p5-owned-viewport-design.md`；
-- 渲染面/数据面迁移母计划：`docs/plan/aicli-tui-render-data-plane-codex-migration-plan.md`；
+- owned viewport 双缓冲现状（P5.1 SHADOW MODE）：`docs/archive/plan/aicli-tui-p5-owned-viewport-design.md`；
+- 渲染面/数据面迁移母计划：`docs/archive/plan/aicli-tui-render-data-plane-codex-migration-plan.md`；
 - 内容渲染 IR、主题、Markdown/Diff 与终端能力：`docs/plan/aicli-ui-ux-rendering-codex-reference-plan.md`；
 - ActiveBand/scroll 补偿专项历史（本文宣布其"补丁式演进"阶段终结）：`docs/plan/aicli-activeband-scrollback-compensation-blank-lines-fix-plan.md`；
 - 内容渲染实施审查与 Phase 0 清点：`docs/plan/aicli-ui-rendering-implementation-review.md`、`docs/plan/aicli-ui-rendering-phase0-inventory.md`。

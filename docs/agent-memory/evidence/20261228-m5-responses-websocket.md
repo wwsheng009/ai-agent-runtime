@@ -29,7 +29,7 @@
 
 ## HANDOFF-04 补验（2026-12-28）
 
-以下计数依次为服务端 Upgrade / 全部 create / POST。命令及内存参数见 `HANDOFF-04.md` §3。
+以下计数依次为服务端 Upgrade / 全部 create / POST。命令及内存参数原记录于阶段交接文件 `HANDOFF-04.md` §3（未入库）。
 
 - W04：`TestResponsesContinuationBoundaries`、`TestCodexOutputEvidence` 等覆盖空后缀、参数/指令/属性变化、迟到工具结果、加密 reasoning 及输出证据冲突。四入口非法工具配对 `tool_output_missing`，均 `0/0/0`。`TestCodexCompactContinuationWindow` 实测 `1/3/0`，压缩回滚后仍续接，提交后全量。
 - W14：`TestResponsesStartupUpgradePolicy` 的 connect/prewarm 两种模式遇到 426，两次采样均为 `1/0/2`；403 或 429 限期内为 `1/0/0`。预热不透传逐轮 metadata，不把预热令牌交给业务，不预发动态指令，断线重拨不再预热。
@@ -76,7 +76,7 @@ go test -p 1 ./internal/llm -run '^TestResponsesIndependentPeer$' -count=3
 
 - `go test -p 1 ./internal/llm/adapter ./internal/llm ./internal/pkg/httpclient -count=1` 全部通过；新增独立端用例后，`go test -p 1 ./internal/llm -count=1` 再次通过。
 - `go test -race -p 1 ./internal/llm -run '^TestResponses(IndependentPeer|MessageBoundary|PingInsideFragmentedCompletion|Startup|IncrementalReuse|FullReuse|NetworkPolicy)' -count=3` 通过。
-- `HANDOFF-04.md` §3 的 adapter、llm、chat、agent 定向竞态命令和 `GOMAXPROCS=1`、`GOMEMLIMIT=600MiB` 下的 `go test -race -p 1 ./cmd/aicli/commands -run '^TestSharedChatCodex' -count=2` 均复测通过。未重跑全仓。
+- 阶段交接记录 `HANDOFF-04.md`（未入库）§3 中的 adapter、llm、chat、agent 定向竞态命令和 `GOMAXPROCS=1`、`GOMEMLIMIT=600MiB` 下的 `go test -race -p 1 ./cmd/aicli/commands -run '^TestSharedChatCodex' -count=2` 均复测通过。未重跑全仓。
 
 ### 本次接续复测（2026-12-28）
 

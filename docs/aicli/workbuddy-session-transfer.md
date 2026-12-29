@@ -103,7 +103,7 @@ WorkBuddy / WorkBuddy AI 使用「SQLite 索引 + 每会话 JSONL 正文」的�
   "parentId": "01a...",
   "sessionId": "e628...",
   "timestamp": 1792235106293,
-  "cwd": "E:/projects/ai/opencode-proxy",
+  "cwd": "/path/to/workspace",
   "providerData": {
     "messageId": "01a...",
     "stepSeq": 1,
@@ -383,7 +383,7 @@ backend/cmd/aicli/commands/transfer_export.go
 验证命令：
 
 ```powershell
-cd E:\projects\ai\ai-agent-runtime\backend
+cd <repo-root>\backend
 go test ./internal/sessionport/workbuddy -count=1
 go test ./cmd/aicli/commands -run 'TestTransfer' -count=1
 ```

@@ -77,7 +77,7 @@
 ## 4. 手工复现（多进程，最小步骤）
 
 ```powershell
-$repoRoot = 'E:\projects\ai\ai-agent-runtime'
+$repoRoot = (Get-Location).Path   # 在仓库根目录执行，或替换为你的仓库路径
 $exe = Join-Path $repoRoot 'backend\.tmp\aicli-debug-e2e.exe'   # 先 go build 产出，或复用已有构建
 
 # 1) 两个独立进程（--pprof 自选随机空闲端口；网格负责发现，脚本不再需要记住端口。

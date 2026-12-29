@@ -159,7 +159,7 @@ aicli --yolo --web-port 9999          # 等价 aicli chat --yolo --web-port 9999
 ## 4. 手工复现（不跑脚本时的最小步骤）
 
 ```powershell
-$repoRoot = 'E:\projects\ai\ai-agent-runtime'
+$repoRoot = (Get-Location).Path   # 在仓库根目录执行，或替换为你的仓库路径
 $exe = Join-Path $repoRoot 'backend\.tmp\aicli-debug-e2e.exe'   # 先 go build 产出，或复用已有构建
 
 # 1) 独立进程启动（后台运行；stdout/stderr 建议重定向，避免污染当前控制台）

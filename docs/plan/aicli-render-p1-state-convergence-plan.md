@@ -46,7 +46,7 @@
 4. 规划续跑组 `PlanIncomplete/PlanStalled/planResume*/planRequest*`（queue :57-92）→ **已删除**
    （2026-10-07；子计划 Stage 2–4：无预算单遍 → 去异步 → 续跑组本体删除，
    提交 `72f7f7f4`/`c2745fb5`/`9651f07b`）。
-   前置子计划：`docs/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`
+   前置子计划：`docs/archive/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`
    （终态四要件、Stage 0–5 分阶段验收、5 个关键耦合处置、冷启动敞口门控；已全部完成）。
 5. `lastPlanned*` memo（:119-182）→ 与 6 态解耦，可用单调 generation 显式失效，后置。
 
@@ -157,7 +157,7 @@ HandoffFrontier（渲染行坐标系，trim 重定基，与 ledger token 不可�
 
 ### 1.8 P1-1 第 4 步实施记录（规划续跑组删除，已完成）
 
-前置子计划 `docs/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`
+前置子计划 `docs/archive/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`
 Stage 0–5 全部完成（2026-10-07）：
 
 - **Stage 1 段级增量装配**（`9d82756c` 等）：per-cell 计划段 + 复用/重定基 +

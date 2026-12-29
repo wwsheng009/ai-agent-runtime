@@ -10,7 +10,7 @@
   - `docs/plan/esc-interrupt-priority-and-loop-robustness-plan-20260918.md`（Esc 语义）
   - **上位规范**：`docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`（Scene / single screen owner / 事务式 frame / fullscreen lease）
   - `docs/plan/aicli-tui-transcript-overlay-renderer-mode-plan.md`（primary/alternate 所有权边界、lease 释放后的 retained-state repaint）
-  - `docs/plan/aicli-tui-p5-owned-viewport-design.md`（只读历史故障样本，禁止作为新实现依据）
+  - `docs/archive/plan/aicli-tui-p5-owned-viewport-design.md`（只读历史故障样本，禁止作为新实现依据）
   - `docs/plan/aicli-terminal-e2e-methodology.md`（L3 进程内 VT e2e 方法，§7.1 引用）
 
 ---

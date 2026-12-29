@@ -8,7 +8,7 @@
 > 关联文档：
 > - `docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`（唯一规范源；§217 明确「不要求应用无限期保留所有已交给 native scrollback 的 display rows」）
 > - `docs/plan/aicli-resume-p16-plan-freeze-attribution-20261008.md`（§4「流式/增量 plan」；P16 门禁 250ms）
-> - `docs/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`（§115 无预算单遍的由来与截断语义教训）
+> - `docs/archive/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`（§115 无预算单遍的由来与截断语义教训）
 > - `docs/architecture/aicli-tui-renderer-architecture-design.md`（§20 native scrollback append-only 单向交付）
 > - `docs/debug/cpu-hotspots-ui-render-and-session-persist-optimization-20260929.md`（长会话全量规划热点）
 >
@@ -657,7 +657,7 @@ pager / resize / 回到冷区
 
 - `docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`（§217 允许卸载已交付行；§274/278 handoff 不变量）
 - `docs/plan/aicli-resume-p16-plan-freeze-attribution-20261008.md`（§4 增量 plan 取舍）
-- `docs/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`（§115-121 无预算单遍与截断语义教训）
+- `docs/archive/plan/aicli-render-p1-1-step4-planning-incremental-plan.md`（§115-121 无预算单遍与截断语义教训）
 - `docs/architecture/aicli-tui-renderer-architecture-design.md`（§20 append-only 单向交付）
 - `docs/debug/cpu-hotspots-ui-render-and-session-persist-optimization-20260929.md`（长会话全量规划热点）
 

@@ -210,7 +210,7 @@
 
 - CommandCode MCP 文档：<https://commandcode.ai/docs/mcp>
 - aicli 关键代码：`backend/cmd/aicli/commands/mcp.go`、`chat_mcp_command.go`、`backend/internal/mcp/{config,admin,registry,manager,transport}`、`backend/internal/foldertrust/configs.go`、`backend/internal/aiclipaths`
-- aicli 关键文档：`docs/aicli/install.md`（§MCP 子命令概览 / 配置解析表）、`docs/mcp/README.md`、`docs/plan/mcp-management-ui-plan.md`
+- aicli 关键文档：`docs/aicli/install.md`（§MCP 子命令概览 / 配置解析表）、`docs/mcp/README.md`、`docs/archive/plan/mcp-management-ui-plan.md`
 
 ---
 

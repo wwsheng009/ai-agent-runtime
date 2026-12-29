@@ -7,7 +7,7 @@
 > 作者：主会话（基于 `E:\projects\ai\codex` 代码走查 + 本仓库现状取证）
 > 关联文档：
 > - `docs/analysis/codex-skill-loading-and-execution-analysis-20260918.md`（Codex 加载/执行机制分析）
-> - `docs/plan/tui-skill-turn-invocation-plan.md`（现状 `/skill` 回合 pin，已实施）
+> - `docs/archive/plan/tui-skill-turn-invocation-plan.md`（现状 `/skill` 回合 pin，已实施）
 > - `docs/plan/skill-model-driven-invocation-plan.md`（模型驱动调用，已实施 P0/P1/P2）
 > - `docs/plan/skills-exposure-implementation-and-test-plan.md`（技能暴露策略，SK-1/SK-2/SK-7）
 > - `docs/skill_runtime/current_architecture.md`、`docs/skill_runtime/aicli_skills_usage.md`

@@ -543,9 +543,9 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 
 **2026-12-26 生命周期与真实 Provider 回归**
 
-在隔离 SQLite 上运行 `scripts/team-goal-driven-live-e2e.go`，模型为 `magpie/opencode-go/deepseek-v4.1-flash`，推理档位为 `high`。Run `trun_d42c1fa675d34a5ab322e3c55b446b57` 在计划应用前启动返回 409，Lead 提案保持草稿版本 1，过期 CAS 返回 409。应用后版本为 2，预检通过，显式 Start 返回 200。分析、独立验证、Lead 综合三项任务全部完成，3 个会话均有角色快照，终态为 `done`，总结为 `ready`，路由和总结回退次数均为 0，耗时 78.741 秒。
+在隔离 SQLite 上运行 `backend/scripts/team-goal-driven-live-e2e.go`，模型为 `magpie/opencode-go/deepseek-v4.1-flash`，推理档位为 `high`。Run `trun_d42c1fa675d34a5ab322e3c55b446b57` 在计划应用前启动返回 409，Lead 提案保持草稿版本 1，过期 CAS 返回 409。应用后版本为 2，预检通过，显式 Start 返回 200。分析、独立验证、Lead 综合三项任务全部完成，3 个会话均有角色快照，终态为 `done`，总结为 `ready`，路由和总结回退次数均为 0，耗时 78.741 秒。
 
-同日使用 `scripts/team-run-live-e2e.go` 验证聊天入口。首次草稿已写入，聊天请求在 8 分钟时超时。诊断复跑发现模型只看到 JSON 键名和大小，随后尝试派子任务查找 Run ID。修复协作结果渲染后，模型可读取 Run 标识、版本和预检信息。脚本明确限定聊天只创建草稿，宿主独立检查预检结果并发起 Start。
+同日使用 `backend/scripts/team-run-live-e2e.go` 验证聊天入口。首次草稿已写入，聊天请求在 8 分钟时超时。诊断复跑发现模型只看到 JSON 键名和大小，随后尝试派子任务查找 Run ID。修复协作结果渲染后，模型可读取 Run 标识、版本和预检信息。脚本明确限定聊天只创建草稿，宿主独立检查预检结果并发起 Start。
 
 复验 Run `trun_d1398ff94c77476dbdbaed835828a9bc` 的聊天和 Start 均返回 HTTP 200，状态依次为 `draft → active → done`。三项任务全部完成，总结为 `ready`。来源会话 `session_20261226150614_6Yp1MHp4` 的父邮箱收到 1 条带摘要的 `completed` 终态报告，引用为 `team_run:trun_d1398ff94c77476dbdbaed835828a9bc`。全程 18.997 秒。此脚本保留本机四档路由配置，隔离运行时未注册配置中的 `mdkj`，三项均以 `provider_unresolved` 回退至父路由 `magpie/opencode-go/deepseek-v4.1-flash/high`。未改用户配置。
 
@@ -591,7 +591,7 @@ Store 生命周期也属于一致性边界：path-backed SQLite store 构造时�
 | 范围 | 结果 |
 | --- | --- |
 | 后端编译与定向测试 | ✅ `GOMAXPROCS=2 go test -p 1 ./internal/... ./cmd/... -run '^$'`；`internal/team`、`internal/toolbroker`、`internal/toolregistry`、`internal/policy`、`internal/api/runtimeapi` Team 定向用例与 `internal/runtimehost` Team/Composer 定向用例均通过 |
-| 后端脚本构建 | ✅ `scripts/team-composer-live-e2e.go`、`team-run-live-e2e.go`、`team-goal-driven-live-e2e.go`、`team-chat-live-e2e.go` 均通过 `go build`；未执行真实 provider E2E |
+| 后端脚本构建 | ✅ `backend/scripts/team-composer-live-e2e.go`、`backend/scripts/team-run-live-e2e.go`、`backend/scripts/team-goal-driven-live-e2e.go`、`backend/scripts/team-chat-live-e2e.go` 均通过 `go build`；未执行真实 provider E2E |
 | 前端验证 | ✅ `npx tsc -b`、`npm run lint:i18n`、`npm run build`；`npm test -- --run src/api/runtime/teams.test.ts src/api/runtime/team-run-plan.test.ts src/components/workspace/runtime-teams` 为 32 个文件 / 181 项通过（已删除独立 Workflow editor/panel 测试） |
 | 浏览器 E2E | ✅ `npx playwright test e2e/runtime-teams.spec.ts`：6 项通过 |
 

@@ -105,7 +105,7 @@
 - 验证：`npx tsc -b --force`、`npm test`、`node scripts/verify-frontend-i18n.ts`、`npm run lint`（如可用）。
 
 ### Batch 5 — 文档与端到端验证（P1）
-- 文档：`docs/mcp/mcp-tool-llm-integration.md`（投影移除、工具级开关、默认直出、§7 验证更新）；`docs/aicli/web-remote-api.md`（新增端点表）；`docs/plan/mcp-management-ui-plan.md` 追加二期注记；`docs/mcp/mcp-tool-llm-integration.md` §3 注意事项更新（allowlist 与禁用工具的关系）。
+- 文档：`docs/mcp/mcp-tool-llm-integration.md`（投影移除、工具级开关、默认直出、§7 验证更新）；`docs/aicli/web-remote-api.md`（新增端点表）；`docs/archive/plan/mcp-management-ui-plan.md` 追加二期注记；`docs/mcp/mcp-tool-llm-integration.md` §3 注意事项更新（allowlist 与禁用工具的关系）。
 - 验证矩阵：
   1) `go test ./internal/mcp/... ./internal/agent/... ./internal/tools/... ./internal/chat/... ./internal/api/skills/... ./cmd/aicli/...`（backend 目录，PowerShell 单引号）；
   2) 手工 e2e（runtime-server）：连接 chrome-devtools → 工具面 41+29=70 直出 → 禁用 `list_pages` → 下一回合 reload 会话工具面 → 请求 artifact 中消失；重新启用后恢复；

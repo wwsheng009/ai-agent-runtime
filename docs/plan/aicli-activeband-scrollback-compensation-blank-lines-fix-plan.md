@@ -11,8 +11,8 @@
 关联方案:
 
 - `docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`（长期 single-owner、Scene、gap/handoff 与 legacy 删除基线）
-- `docs/plan/aicli-tui-p5-owned-viewport-design.md`（当前 owned viewport/P5.6 实施真相）
-- `docs/plan/aicli-tui-render-data-plane-codex-migration-plan.md`
+- `docs/archive/plan/aicli-tui-p5-owned-viewport-design.md`（当前 owned viewport/P5.6 实施真相）
+- `docs/archive/plan/aicli-tui-render-data-plane-codex-migration-plan.md`
 - `docs/plan/aicli-ui-rendering-implementation-review.md`
 
 关联实现:

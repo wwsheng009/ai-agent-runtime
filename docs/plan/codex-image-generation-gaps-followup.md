@@ -1,7 +1,7 @@
 # Codex 图片生成 – 缺口补齐实施方案
 
 状态: **completed**
-前置文档: `docs/plan/codex-image-generation-runtime-server-and-frontend.md`
+前置文档: `docs/archive/plan/codex-image-generation-runtime-server-and-frontend.md`
 相关能力链路: `docs/codex/image-generation-capability-flow.md`
 
 ## 0. 背景

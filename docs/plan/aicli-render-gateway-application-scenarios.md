@@ -2,7 +2,7 @@
 
 > 文档状态：已审查修订（2026-09-01）  
 > 基于代码基线：`main` 2026-09-01（Phase 1-6 已交付）  
-> 关联方案：`docs/plan/aicli-chat-render-intermediate-layer-design-plan.md`  
+> 关联方案：`docs/archive/plan/aicli-chat-render-intermediate-layer-design-plan.md`  
 > 关联架构：`docs/architecture/aicli-chat-unified-renderer-architecture.md`  
 > 主要范围：`backend/cmd/aicli/ui/render/output`、`backend/cmd/aicli/commands`、`backend/cmd/aicli/ui`
 

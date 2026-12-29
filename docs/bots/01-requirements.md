@@ -1,6 +1,6 @@
 # 01 · 需求分析：IM 通道接入
 
-> 上游：[README.md](./README.md) ｜ 参考实现：`E:\projects\ai\codex-server\backend\internal\bots` ｜ 相关：[08-notifications](../gateway/08-notifications.md)、[05-wan-and-mobile](../gateway/05-wan-and-mobile.md)
+> 上游：[README.md](./README.md) ｜ 参考实现：`codex-server` 仓库 `backend/internal/bots` ｜ 相关：[08-notifications](../gateway/08-notifications.md)、[05-wan-and-mobile](../gateway/05-wan-and-mobile.md)
 
 ## 1. 背景与目标
 

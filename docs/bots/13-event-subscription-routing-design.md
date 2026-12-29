@@ -4,7 +4,7 @@
 > [09-multi-instance-binding.md](./09-multi-instance-binding.md) §7.4（发送收口在 poller）/§7.4.1（D5 通知开关）、
 > [10-presence-signals-design.md](./10-presence-signals-design.md)（在场抑制/补推）、
 > [12-notify-consolidation-plan.md](./12-notify-consolidation-plan.md)（S4b 内核迁移切片，本文不重复其内容）。
-> 状态：**方案设计（待评审）** ｜ 日期：2026-10-15 ｜
+> 状态：**S1–S4 已落地（2026-10-15）** ｜ 使用手册见 [14-event-subscription-usage.md](./14-event-subscription-usage.md) ｜
 > 维护约定：本文是「事件订阅模型 + 路由求解 + 内容出站（正文副本）」的**唯一权威**；
 > 12 号继续作为 notify 内核迁移切片的唯一权威；切片完成时回写一行状态与证据。
 

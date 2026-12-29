@@ -2,7 +2,7 @@
 
 > 状态：提案（已评审修订，待实施）
 > 修订记录：2026-10-11 评审后修订——修正「后台作业有沙箱」「可复用 conpty-probe/winconsole/consolehost」两处事实错误；补齐审批缓存、跨实例路由、重启语义、槽位/offset 权威、流式复用 `toolprotocol` 等未决项；`detach` 收敛移出 P0。
-> 关联文档：`docs/background-job-lifecycle.md`、`docs/plan/background-jobs-p0-plan-20260928.md`
+> 关联文档：`docs/background-job-lifecycle.md`、`docs/archive/plan/background-jobs-p0-plan-20260928.md`
 > 对标实现：`codex-rs/core/src/unified_exec/*`、`codex-rs/core/src/tools/handlers/shell_spec.rs`、`codex-rs/app-server-protocol/src/protocol/v2/thread.rs`
 > 涉及面：`backend/internal/background`、`internal/toolbroker`、`internal/toolkit/tools`、`internal/policy`、`internal/api/runtimeapi`、`internal/chat`、`internal/runtimeobserve`、`frontend` jobs 面板
 > 难度：expert（跨系统一致性 + 平台差异 + 权限/监督口径 + 前端契约）
@@ -415,7 +415,7 @@ type terminalSession struct {
 - 事件：`backend/internal/chat/events.go`（`EventJobOutput`）、`internal/runtimeobserve/known_types.go`
 - REST：`backend/internal/api/runtimeapi/background_handlers.go`
 - 监督：`backend/internal/supervision/background_job.go`
-- 既有方案：`docs/background-job-lifecycle.md`、`docs/plan/background-jobs-p0-plan-20260928.md`
+- 既有方案：`docs/background-job-lifecycle.md`、`docs/archive/plan/background-jobs-p0-plan-20260928.md`
 
 ## 附 B：Codex 参考锚点
 

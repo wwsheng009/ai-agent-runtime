@@ -308,8 +308,8 @@ hooks → rules → grants → readonly_auto → mode → ask / headless_deny
 ## 8. 最小验收命令
 
 ```powershell
-# 从 backend 目录
-cd E:\projects\ai\ai-agent-runtime\backend
+# 从仓库根目录进入 backend 目录
+cd <repo-root>\backend
 
 # unit：agentdef chat / spawn wiring
 go test ./cmd/aicli/commands -count=1 -run "TestResolveChatProfileState_Agent|TestResolveChatProfileState_Unknown"

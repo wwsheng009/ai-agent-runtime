@@ -2,7 +2,7 @@
 
 > 状态：待实施（评审已通过设计稿）
 > 设计依据：`docs/plan/background-jobs-interactive-terminal-codex-alignment-plan-20261011.md`（已评审修订）
-> 关联文档：`docs/background-job-lifecycle.md`、`docs/plan/background-jobs-p0-plan-20260928.md`
+> 关联文档：`docs/background-job-lifecycle.md`、`docs/archive/plan/background-jobs-p0-plan-20260928.md`
 > 范围：`backend/internal/background`、`internal/toolbroker`、`internal/toolkit/tools`、`internal/policy`、`internal/api/runtimeapi`、`internal/chat`、`internal/events`、`internal/runtimeobserve`、`internal/toolprotocol`、`internal/pty`（新增）、`frontend` jobs 面板
 > 难度：expert（跨系统一致性 + 平台差异 + 权限/审批 + 监督口径 + 前端契约）
 > 交付方式：P0（纯增量，可独立上线）→ P1（PTY + 复用）→ P2（对齐与收敛）；每阶段可单独评审、单独回滚。
@@ -332,7 +332,7 @@ cd ../frontend && npx tsc -b && npm run test && npm run lint:i18n
 ## 附 B：设计稿锚点
 
 - 设计稿：`docs/plan/background-jobs-interactive-terminal-codex-alignment-plan-20261011.md`（§3.1 原语 / §3.2 工具 / §3.3 流式 / §3.5 PTY / §3.8 审批 / §3.11 路由与重启 / §3.12 工具边界）。
-- 既有实施记录：`docs/plan/background-jobs-p0-plan-20260928.md`、`docs/background-job-lifecycle.md`。
+- 既有实施记录：`docs/archive/plan/background-jobs-p0-plan-20260928.md`、`docs/background-job-lifecycle.md`。
 
 ---
 

@@ -47,7 +47,7 @@
 
 ### 2.1 L1 Owner 登录与认证加固
 
-借鉴 `ai-gateway` 的认证加固（`docs/plan/auth-security-hardening-plan-20260612.md`），
+借鉴外部 `ai-gateway` 仓库的认证加固方案（`ai-gateway` 仓库内 `docs/plan/auth-security-hardening-plan-20260612.md`），
 owner 登录按"**先观察、再挑战、后阻断**"的**分级风控**处理，兼顾安全与体验。
 
 | 项 | 设计 |

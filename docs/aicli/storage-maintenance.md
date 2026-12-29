@@ -261,7 +261,7 @@ Copy-Item "$runtime\session_runtime.sqlite" "$runtime\session_runtime.sqlite.bak
 #    命令不会替你结束其它进程。
 
 # 2. 构建新版本
-cd E:\projects\ai\ai-agent-runtime\backend
+cd <repo-root>\backend
 go build -o ..\dist\aicli.exe .\cmd\aicli
 
 # 3. 预演会话级清理

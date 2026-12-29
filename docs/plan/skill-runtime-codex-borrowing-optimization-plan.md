@@ -4,7 +4,7 @@
 日期: 2026-09-18
 关联文档:
 - `docs/analysis/codex-skill-loading-and-execution-analysis-20260918.md`（Codex 侧取证：逐条 `文件:行号`）
-- `docs/plan/codex-skills-compatibility-analysis.md`（既有：加载/解析/发现/API 对照分析）
+- `docs/archive/plan/codex-skills-compatibility-analysis.md`（既有：加载/解析/发现/API 对照分析）
 - `docs/plan/skill-model-driven-invocation-plan.md`（既有：模型驱动执行 P0-P2 已实施，P1b 待实施）
 - `docs/skill_runtime/skill_loading_and_interaction_20260918.md`（本仓库现状与实测口径）
 
@@ -129,7 +129,7 @@ Codex 的核心不是"执行 skill"，而是**三层暴露 + 按需加载**：
 
 **背景**：Codex 自身 `policy.products` **只解析未强制**（源码 TODO），我们也同样只解析。若产品线多，建议我们先行：在**选择/注入**处按 product 过滤，并定义同名技能优先级 `repo > user > system`。
 
-**现状核实（2026-09-18）**：`deduplicateSkillsByName` 在本仓库**已不存在**（`docs/plan/codex-skills-compatibility-analysis.md` 的相关描述已过时）。实际语义分两层：
+**现状核实（2026-09-18）**：`deduplicateSkillsByName` 在本仓库**已不存在**（`docs/archive/plan/codex-skills-compatibility-analysis.md` 的相关描述已过时）。实际语义分两层：
 - **discovery 层已有 scope 优先级**：`codex_discovery.go:159-172` `codexScopeRank`（repo=0 > user=1 > system=2 > admin=3 > unknown=4），并在 `:144-155` 按 rank 排序；
 - **Registry 层是"按路径共存 + name 索引偏好 legacy"**：`registry.go:74-124` 以 `skillIdentityPath` 为主键；同名不同路径时 Codex 技能只在 name 未被占用时占位（`:108-118`），legacy 优先；两个非 Codex 同名注册会被**静默忽略**（`:92-96` `return nil`，无告警）。
 → SK-6 需要对齐的是"**两层同名的口径一致性**"，而不是新增一个不存在的去重函数。

@@ -1,6 +1,6 @@
 # aicli-gateway（外网会话网关）设计方案
 
-> 文档状态：设计草案（2026-10-11）
+> 文档状态：核心方案已落地（2026-10-11 起稿；实际实现状态、运行方式与连接控制落点见 [14-implementation-record.md](./14-implementation-record.md)、[13-connection-control-tasks.md](./13-connection-control-tasks.md) 与 [19-remote-access-token.md](./19-remote-access-token.md)）
 > 适用基线：`aicli`（TUI + 微前端 + 回环控制面）、`runtime-server`（HTTP API + Web 控制台）、`internal/mesh`（单机多进程网格）
 > 目标：为「本机优先」的 AI Agent Runtime 提供一个可部署在公网、面向**多会话管理**的接入网关（hub），
 > 让用户从任意浏览器 / 移动端反向访问自己电脑上的会话，而**无需在本地开放入站端口**。

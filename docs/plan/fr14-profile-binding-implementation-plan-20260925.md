@@ -3,7 +3,7 @@
 > 日期：2026-09-25  
 > 状态：**第一阶段已实施并验证**（2026-09-25：只读发现 + 显式应用落地；自动默认激活 / 多工作区自动解析 / 默认开启策略仍后置，见 §8 实施状态与偏差记录）  
 > 范围：FR-14 / Q12 的第一阶段  
-> 关联：`docs/plan/profile-scenario-implementation-plan-20260924.md`、`docs/plan/profile-scenario-context-pruning-plan-20260924.md`
+> 关联：`docs/plan/profile-scenario-implementation-plan-20260924.md`、`docs/archive/plan/profile-scenario-context-pruning-plan-20260924.md`
 
 ## 1. 决策与范围冻结
 

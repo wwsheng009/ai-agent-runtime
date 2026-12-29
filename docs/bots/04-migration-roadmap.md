@@ -4,7 +4,7 @@
 
 ## 1. 从 codex-server 的移植映射
 
-参考仓库：`E:\projects\ai\codex-server\backend\internal\bots`（下称源实现）。
+参考仓库：`codex-server` 仓库的 `backend/internal/bots`（下称源实现）。
 
 | 源实现 | 处置 | 说明 |
 |--------|------|------|

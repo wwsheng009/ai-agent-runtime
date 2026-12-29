@@ -7,7 +7,7 @@
 - 涉及层次：提示层 / 工具面授权层 / 失败账本层 / 存储数据层 / 注册表语义层
 - 相关文档：
   - `docs/plan/tool-output-artifact-cascade-audit-and-optimization-plan-20260919.md`
-  - `docs/plan/subagent-tool-surface-optimization-findings-plan-20260927.md`
+  - `docs/archive/plan/subagent-tool-surface-optimization-findings-plan-20260927.md`
   - `docs/tools/unified-tool-registry-plan.md`
   - `docs/tools/tool-policy-wildcards.md`
 

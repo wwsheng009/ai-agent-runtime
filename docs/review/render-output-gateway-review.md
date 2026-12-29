@@ -1,6 +1,6 @@
 # Render Output 中间层实施审查报告
 
-> 审查依据：`docs/plan/aicli-chat-render-intermediate-layer-design-plan.md`  
+> 审查依据：`docs/archive/plan/aicli-chat-render-intermediate-layer-design-plan.md`  
 > 审查范围：`backend/cmd/aicli/ui/render/output/` + 集成点（`terminal_session.go`, `terminal_session_presenter.go`, `chat_setup.go`, `chat_ui_actor.go`, `chat_interaction.go`, `fixed_bottom_surface.go`, `terminal_output.go`, `terminal.go`）  
 > 审查日期：2026-09-01  
 > 基线提交：`035d40a`（HEAD）  

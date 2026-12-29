@@ -3,7 +3,7 @@
 状态: **draft**
 作者上下文: 用户希望参考 `C:\Users\vince\.codex\skills\.system\imagegen\scripts\image_gen.py` 的调用方式，在本项目里新增对 OpenAI 兼容 `POST /v1/images/generations` 端点的调用支持。
 相关方案:
-- `docs/plan/codex-image-generation-runtime-server-and-frontend.md`（前置）
+- `docs/archive/plan/codex-image-generation-runtime-server-and-frontend.md`（前置）
 - `docs/plan/codex-image-generation-gaps-followup.md`（前置，已完成）
 - `docs/codex/image-generation-capability-flow.md`（背景）
 

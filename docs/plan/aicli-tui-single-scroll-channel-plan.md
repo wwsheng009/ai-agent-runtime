@@ -11,7 +11,7 @@
 关联文档：
 
 - 长期架构母计划：`docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`（本文的 handoff 不变量与"history window 多职责"结论沿用其定义，本文是其在"滚动通道与屏幕/历史边界"方向的专项细化）；
-- owned viewport 当前实施真相：`docs/plan/aicli-tui-p5-owned-viewport-design.md`；
+- owned viewport 当前实施真相：`docs/archive/plan/aicli-tui-p5-owned-viewport-design.md`；
 - ActiveBand/scroll compensation 专项历史：`docs/plan/aicli-activeband-scrollback-compensation-blank-lines-fix-plan.md`；
 - 渲染引擎模块设计：`docs/plan/aicli-tui-render-engine-module-design.md`。
 - primary/alternate RendererMode、transcript pager 与 history handoff 实施：`docs/plan/aicli-tui-transcript-overlay-renderer-mode-plan.md`。
