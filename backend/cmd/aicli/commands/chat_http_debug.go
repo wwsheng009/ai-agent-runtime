@@ -11,6 +11,30 @@ import (
 
 const aicliRuntimeHTTPDebugBodyLimit = 32768
 
+// Freeze the destinations before the input loop can rotate the session.
+// The startup goroutine must never read the live session or log a prompt.
+func newCodexStartupReporter(session *ChatSession) runtimellm.HTTPDebugReporter {
+	capture := session.runtimeHTTPCapture
+	dir, log := currentRuntimeHTTPArtifactDir(session), currentDebugLogFile(session)
+	if capture == nil || dir == "" {
+		return nil
+	}
+	return func(event runtimellm.HTTPDebugEvent) {
+		if event.Phase != "transport" || !event.TransportPrewarm {
+			return
+		}
+		path, err := writeRuntimeHTTPArtifactInDir(capture, dir, event)
+		if err != nil {
+			aicliDiagf("[runtime HTTP artifact 写入失败] %v\n", err)
+		}
+		if path != "" && log != "" {
+			if err := appendChatDebugInfo(log, formatRuntimeHTTPDebugEvent(event)); err != nil {
+				aicliDiagf("[调试日志写入失败] %v\n", err)
+			}
+		}
+	}
+}
+
 func newRuntimeHTTPDebugReporter(session *ChatSession) runtimellm.HTTPDebugReporter {
 	if session == nil {
 		return nil
@@ -102,6 +126,9 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 		meta = append(meta, "attempt="+attempt)
 	}
 	if event.Phase == "transport" {
+		if event.TransportPrewarm {
+			meta = append(meta, "transport_prewarm=true")
+		}
 		// One searchable line per milestone even without --debug-http.
 		// Never include request metadata or body previews in this path.
 		if id := firstNonEmptyChatValue(event.ProviderRequestID, event.LLMRequestID, event.StreamID); id != "" {

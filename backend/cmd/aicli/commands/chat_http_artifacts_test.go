@@ -212,6 +212,7 @@ func TestBuildRuntimeHTTPArtifactEnvelopePersistsWebSocketLifecycle(t *testing.T
 		TransportFrameCount: 3,
 		TransportReadBytes:  256,
 		TransportVerified:   true,
+		TransportPrewarm:    true,
 	})
 	if envelope.Transport != "websocket" ||
 		envelope.TransportEvent != "completed" ||
@@ -220,7 +221,7 @@ func TestBuildRuntimeHTTPArtifactEnvelopePersistsWebSocketLifecycle(t *testing.T
 		envelope.TransportFrameBytes != 64 ||
 		envelope.TransportFrameCount != 3 ||
 		envelope.TransportReadBytes != 256 ||
-		!envelope.TransportVerified {
+		!envelope.TransportVerified || !envelope.TransportPrewarm {
 		t.Fatalf("unexpected WebSocket artifact metadata: %+v", envelope)
 	}
 }

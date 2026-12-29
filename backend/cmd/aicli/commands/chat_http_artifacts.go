@@ -34,6 +34,7 @@ type runtimeHTTPArtifactEnvelope struct {
 	TransportFrameCount      int                    `json:"transport_frame_count,omitempty"`
 	TransportReadBytes       int                    `json:"transport_read_bytes,omitempty"`
 	TransportVerified        bool                   `json:"transport_verified,omitempty"`
+	TransportPrewarm         bool                   `json:"transport_prewarm,omitempty"`
 	Provider                 string                 `json:"provider,omitempty"`
 	Protocol                 string                 `json:"protocol,omitempty"`
 	Model                    string                 `json:"model,omitempty"`
@@ -81,7 +82,11 @@ func writeRuntimeHTTPArtifact(session *ChatSession, event runtimellm.HTTPDebugEv
 		return "", nil
 	}
 	session.runtimeHTTPCapture.SetArtifactDir(dir)
-	path, sequence := session.runtimeHTTPCapture.NextArtifactPath(event.Phase, event.Source)
+	return writeRuntimeHTTPArtifactInDir(session.runtimeHTTPCapture, dir, event)
+}
+
+func writeRuntimeHTTPArtifactInDir(capture *chatRuntimeHTTPCapture, dir string, event runtimellm.HTTPDebugEvent) (string, error) {
+	path, sequence := capture.NextArtifactPath(dir, event.Phase, event.Source)
 	if path == "" {
 		return "", nil
 	}
@@ -97,7 +102,7 @@ func writeRuntimeHTTPArtifact(session *ChatSession, event runtimellm.HTTPDebugEv
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		return "", fmt.Errorf("写入 runtime HTTP artifact 失败: %w", err)
 	}
-	session.runtimeHTTPCapture.RecordArtifactPath(event.Phase, path)
+	capture.RecordArtifactPath(event.Phase, path)
 	if err := pruneRuntimeHTTPArtifacts(dir, runtimeHTTPArtifactMaxFiles, runtimeHTTPArtifactMaxBytes); err != nil {
 		return path, fmt.Errorf("清理 runtime HTTP artifact 失败: %w", err)
 	}
@@ -118,6 +123,7 @@ func buildRuntimeHTTPArtifactEnvelope(sequence int, event runtimellm.HTTPDebugEv
 		TransportFrameCount: event.TransportFrameCount,
 		TransportReadBytes:  event.TransportReadBytes,
 		TransportVerified:   event.TransportVerified,
+		TransportPrewarm:    event.TransportPrewarm,
 		Provider:            strings.TrimSpace(event.Provider),
 		Protocol:            strings.TrimSpace(event.Protocol),
 		Model:               strings.TrimSpace(event.Model),

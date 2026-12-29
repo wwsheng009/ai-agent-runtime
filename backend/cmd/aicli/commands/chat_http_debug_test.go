@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 )
 
@@ -80,6 +81,7 @@ func TestFormatRuntimeHTTPDebugEvent_IncludesWebSocketVerification(t *testing.T)
 		TransportFrameCount: 3,
 		TransportReadBytes:  512,
 		TransportVerified:   true,
+		TransportPrewarm:    true,
 		Protocol:            "codex",
 		Model:               "gpt-6.1-sol",
 	})
@@ -91,11 +93,88 @@ func TestFormatRuntimeHTTPDebugEvent_IncludesWebSocketVerification(t *testing.T)
 		"transport_frame_count=3",
 		"transport_read_bytes=512",
 		"transport_verified=true",
+		"transport_prewarm=true",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("expected %q in output:\n%s", want, output)
 		}
 	}
+}
+
+func TestRuntimeHTTPStartupReporterRoutesWriteFailures(t *testing.T) {
+	previous := chatDiagnosticSink.Swap(nil)
+	t.Cleanup(func() { chatDiagnosticSink.Store(previous) })
+	logger := NewChatLogger("probe", "codex", "test", true, "https://example.com")
+	require.NoError(t, logger.SetLogDir(t.TempDir()))
+	session := &ChatSession{Logger: logger, runtimeHTTPCapture: &chatRuntimeHTTPCapture{}}
+	report := newCodexStartupReporter(session)
+	emit := func() {
+		report(runtimellm.HTTPDebugEvent{Phase: "transport", TransportPrewarm: true, TransportEvent: "attempt"})
+	}
+
+	// A file in place of the artifact directory also fails on Windows and as root.
+	dir := logger.RuntimeHTTPArtifactDir()
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	require.Contains(t, captureStderr(t, emit), "[runtime HTTP artifact 写入失败]")
+
+	coord := newTestChatInteractionCoordinator(t, session)
+	session.Interaction = coord
+	session.Surface = ui.NewFixedBottomSurface(ui.NewTerminal())
+	session.Surface.EnableForTest(160, 12)
+	coord.SetSurface(session.Surface)
+	checkNotice := func(want string) {
+		t.Helper()
+		stderr := captureStderr(t, func() {
+			emit()
+			coord.waitUIActorIdle()
+		})
+		require.Empty(t, stderr)
+		require.Contains(t, chatDynamicStatusRowText(coord, 160), want)
+	}
+	checkNotice("[runtime HTTP artifact 写入失败]")
+
+	// Let artifact creation succeed, then fail the separate debug log append.
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.Remove(logger.DebugLogPath()))
+	require.NoError(t, os.Mkdir(logger.DebugLogPath(), 0o700))
+	checkNotice("[调试日志写入失败]")
+}
+
+func TestRuntimeHTTPStartupReporterIsBoundToOriginalSession(t *testing.T) {
+	logger := NewChatLogger("probe", "codex", "test", true, "https://example.com")
+	require.NoError(t, logger.SetLogDir(t.TempDir()))
+	capture := &chatRuntimeHTTPCapture{}
+	session := &ChatSession{Logger: logger, runtimeHTTPCapture: capture}
+	report := newCodexStartupReporter(session)
+	event := runtimellm.HTTPDebugEvent{
+		Phase: "transport", Transport: "websocket", TransportPrewarm: true,
+		TransportEvent: "attempt",
+	}
+	report(runtimellm.HTTPDebugEvent{Phase: "request", RequestBody: "private-prompt"})
+	report(event)
+	oldDir, oldLog := logger.RuntimeHTTPArtifactDir(), logger.DebugLogPath()
+	paths, err := filepath.Glob(filepath.Join(oldDir, "*.json"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	before, err := os.ReadFile(oldLog)
+	require.NoError(t, err)
+	require.Contains(t, string(before), "transport_prewarm=true")
+	require.NotContains(t, string(before), "private-prompt")
+
+	require.NoError(t, logger.RotateSessionWithID("session_20261229000001_newprobe"))
+	newDir := currentRuntimeHTTPArtifactDir(session)
+	require.NotEqual(t, oldDir, newDir)
+	capture.SetArtifactDir(newDir)
+	event.TransportEvent = "completed"
+	report(event)
+	require.Equal(t, newDir, capture.Snapshot().ArtifactDir)
+	paths, err = filepath.Glob(filepath.Join(newDir, "*.json"))
+	require.NoError(t, err)
+	require.Empty(t, paths)
+	after, err := os.ReadFile(oldLog)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestRuntimeHTTPDebugReporterPersistsTransportWithoutVerboseHTTP(t *testing.T) {

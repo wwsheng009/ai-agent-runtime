@@ -48,6 +48,10 @@ func (c *chatRuntimeHTTPCapture) SetArtifactDir(dir string) {
 	dir = strings.TrimSpace(dir)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setArtifactDirLocked(dir)
+}
+
+func (c *chatRuntimeHTTPCapture) setArtifactDirLocked(dir string) {
 	if c.artifactDir == dir {
 		return
 	}
@@ -112,13 +116,18 @@ func (c *chatRuntimeHTTPCapture) Record(event runtimellm.HTTPDebugEvent) {
 	}
 }
 
-func (c *chatRuntimeHTTPCapture) NextArtifactPath(phase, source string) (string, int) {
+func (c *chatRuntimeHTTPCapture) NextArtifactPath(dir, phase, source string) (string, int) {
 	if c == nil {
 		return "", 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if strings.TrimSpace(c.artifactDir) == "" {
+	// Defer the directory scan until the first actual startup event. A late
+	// event from a previous conversation cannot rotate the directory back.
+	if c.artifactDir == "" {
+		c.setArtifactDirLocked(dir)
+	}
+	if dir == "" || c.artifactDir != dir {
 		return "", 0
 	}
 

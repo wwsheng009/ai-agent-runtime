@@ -32,6 +32,7 @@ type HTTPDebugEvent struct {
 	TransportFrameCount int                    `json:"transport_frame_count,omitempty"`
 	TransportReadBytes  int                    `json:"transport_read_bytes,omitempty"`
 	TransportVerified   bool                   `json:"transport_verified,omitempty"`
+	TransportPrewarm    bool                   `json:"transport_prewarm,omitempty"`
 	Provider            string                 `json:"provider,omitempty"`
 	Protocol            string                 `json:"protocol,omitempty"`
 	Model               string                 `json:"model,omitempty"`

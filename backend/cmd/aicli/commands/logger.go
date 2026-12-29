@@ -525,6 +525,10 @@ func (cl *ChatLogger) WriteDebugInfo(logDir, debugInfo string) error {
 	if debugLogPath == "" {
 		return fmt.Errorf("调试日志路径为空")
 	}
+	return appendChatDebugInfo(debugLogPath, debugInfo)
+}
+
+func appendChatDebugInfo(debugLogPath, debugInfo string) error {
 	// 创建会话分区目录
 	if err := os.MkdirAll(filepath.Dir(debugLogPath), 0755); err != nil {
 		return fmt.Errorf("创建会话目录失败: %w", err)
