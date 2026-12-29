@@ -5262,10 +5262,11 @@ func (a *SessionActor) persistPreparedSession(ctx context.Context, session *Sess
 			return
 		}
 		if session != liveSession {
-			// The persist hook may have handed the store a metadata clone.
-			// Consume the one-shot transcript on its owner as well.
+			// An ordinary checkpoint can append canonical rows on the hook's
+			// clone. The shorter builder window cannot tell the next compaction
+			// how many rows this actor has already committed.
+			liveSession.CanonicalMessageCount = session.CanonicalMessageCount
 			if liveSession.HistoryReplaced {
-				liveSession.CanonicalMessageCount = session.CanonicalMessageCount
 				liveSession.ClearHistoryReplaced()
 			}
 			if roots, ok := session.GetContext(AllowedRootsContextKey); ok {
@@ -5516,12 +5517,14 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 				reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if loaded, loadErr := a.sessionStore.Load(reloadCtx, session.ID); loadErr == nil && loaded != nil {
 					session.ReplaceHistory(loaded.GetMessages())
+					session.CanonicalMessageCount = loaded.CanonicalMessageCount
 				}
 				cancel()
 			}
 			return fmt.Errorf("%w: %w", errMailboxTranscriptCommit, err)
 		}
 		session.ReplaceHistory(snapshot.GetMessages())
+		session.CanonicalMessageCount = snapshot.CanonicalMessageCount
 		return nil
 	}
 	// Context ledger wiring (2026-10-11 incident): the loop reports one

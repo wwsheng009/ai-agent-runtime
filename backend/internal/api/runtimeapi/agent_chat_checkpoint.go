@@ -36,8 +36,8 @@ func sessionStoreWriteContext(r *http.Request) (context.Context, context.CancelF
 // inPlace=true 用于 turn 收尾（与既有语义一致：就地更新请求持有的 session 对象，
 // 后续 result/done 帧继续使用同一份权威历史）；
 // inPlace=false 用于中途 checkpoint——此时仍在写的会话对象（agent 循环可能还持有
-// 它、后续 step 还要读它）不能被就地改写，改为按 durable 转录克隆一份快照落库；
-// 存储层的 canonical 前缀比对会在下一次写入时把这些快照行增量续上。
+// 它、后续 step 还要读它）的历史不能被就地改写，改为按 durable 转录克隆一份快照落库；
+// 仅在成功后同步 canonical 行数，否则下一次压缩会把自己的追加误判为并发写入。
 func (h *Handler) persistAgentChatTurnHistory(
 	r *http.Request,
 	session *chat.Session,
@@ -60,7 +60,13 @@ func (h *Handler) persistAgentChatTurnHistory(
 	target.ReplaceHistory(durable)
 	ctx, cancel := sessionStoreWriteContext(r)
 	defer cancel()
-	return h.writeAgentChatHistory(ctx, target)
+	if err := h.writeAgentChatHistory(ctx, target); err != nil {
+		return err
+	}
+	if !inPlace {
+		session.CanonicalMessageCount = target.CanonicalMessageCount
+	}
+	return nil
 }
 
 func (h *Handler) writeAgentChatHistory(ctx context.Context, target *chat.Session) error {

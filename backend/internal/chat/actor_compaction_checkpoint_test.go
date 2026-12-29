@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
@@ -46,10 +47,13 @@ func (*checkpointEcho) CallTool(any, string, string, map[string]any) (any, error
 	return "same evidence", nil
 }
 
-func newCompactionRun(t *testing.T) (*SessionActor, *compactCheckpointProvider, *Session, *SQLiteSessionStorage) {
+func newCompactionRun(t *testing.T, prefix ...types.Message) (*SessionActor, *compactCheckpointProvider, *Session, *SQLiteSessionStorage) {
 	t.Helper()
 	store := newTestSQLiteSessionStorage(t, nil)
 	session := NewSession("checkpoint")
+	for _, msg := range prefix {
+		session.AddMessage(msg)
+	}
 	session.AddMessage(*types.NewUserMessage("initial task"))
 	session.AddMessage(*types.NewAssistantMessage("raw answer not for replay"))
 	session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().Record("test", "m"))
@@ -79,6 +83,47 @@ func newCompactionRun(t *testing.T) (*SessionActor, *compactCheckpointProvider, 
 		},
 	}
 	return actor, p, session, store
+}
+
+func TestActorCompactionAfterClonedHistoryCheckpoint(t *testing.T) {
+	// The CLI seed remains in canonical history, but the loop strips it
+	// from every builder checkpoint. Projection length cannot track appends.
+	a, p, session, store := newCompactionRun(t, *types.NewSystemMessage("seed"))
+	ctx := t.Context()
+	a.checkpointInterval = time.Nanosecond
+	cfg := a.historyCheckpointLoopConfig(nil, nil, session)
+	result, err := agent.NewReActLoop(a.agent, a.llmRuntime, cfg).RunWithSession(ctx, "Continue", session)
+	require.NoError(t, err)
+	require.Equal(t, "answer 1", result.Output)
+	require.Len(t, p.requests, 3)
+	loaded, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, loaded.RequestProgress().Get("test", "m").Generation)
+	require.True(t, types.IsCompactionMessage(loaded.History[0]))
+	require.Equal(t, []string{"system:seed", "user:initial task", "assistant:raw answer not for replay",
+		"user:Continue", "assistant:inspect", "tool:same evidence", "assistant:answer 1"}, rawCanonicalContents(t, store, session.ID))
+	require.Equal(t, loaded.CanonicalMessageCount, session.CanonicalMessageCount)
+}
+
+func TestActorMailboxCheckpointAdvancesCompactionSourceOnlyToOwnCommit(t *testing.T) {
+	a, _, session, store := newCompactionRun(t, *types.NewSystemMessage("seed"))
+	ctx := t.Context()
+	cfg := a.historyCheckpointLoopConfig(nil, nil, session)
+	reminder := agent.NewSystemReminderMessage(agent.SystemReminder{Kind: "child_mailbox", Body: "report", Durable: true})
+	reminder.Metadata.Set("mailbox_seq", "1")
+	messages := append(session.GetMessages()[1:], *reminder)
+	require.NoError(t, cfg.CommitDurableTranscript(ctx, messages))
+	require.Equal(t, 4, session.CanonicalMessageCount)
+	require.Len(t, session.GetMessages(), 3)
+
+	require.NoError(t, store.AddMessage(ctx, session.ID, *types.NewUserMessage("external append")))
+	summary := types.NewUserMessage("summary")
+	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+	snapshot := session.CompactionSnapshot(agent.CompactionCheckpoint{
+		Before: session.GetMessages(), History: []types.Message{*summary}, Epoch: 1,
+	})
+	require.Equal(t, 4, snapshot.CanonicalMessageCount)
+	require.Equal(t, 5, canonicalRowCount(t, store, session.ID))
 }
 
 func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {

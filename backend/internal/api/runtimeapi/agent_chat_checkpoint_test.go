@@ -107,8 +107,12 @@ func TestAgentChatHistoryCompactionSurvivesFinalWrite(t *testing.T) {
 			c := newAgentChatHistoryCheckpointer(h.handler, nil, h.session, live, prefix, "turn-1")
 			cfg := agent.DefaultLoopReActConfig()
 			c.bind(cfg)
-			cfg.OnHistoryCheckpoint(h.ctx, exec.GetMessages())
 			exec.AddMessage(*types.NewUserMessage("third"))
+			// The ordinary checkpoint advances canonical history on a clone.
+			// Compaction also has to flush the still-uncommitted fourth row.
+			cfg.OnHistoryCheckpoint(h.ctx, exec.GetMessages())
+			require.Len(t, h.storedMessages(t), 3)
+			require.Equal(t, 3, h.session.CanonicalMessageCount)
 			exec.AddMessage(*types.NewAssistantMessage("fourth"))
 			summary := types.NewUserMessage("condensed")
 			summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
