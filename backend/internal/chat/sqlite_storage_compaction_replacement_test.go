@@ -12,6 +12,56 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func TestCompactionCheckpointWindowFences(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+	s := NewSession("window-fences")
+	s.AddMessage(*types.NewUserMessage("original"))
+	require.NoError(t, store.Save(ctx, s))
+	load := func() *Session {
+		fresh, err := store.Load(ctx, s.ID)
+		require.NoError(t, err)
+		return fresh
+	}
+	candidate := func(from *Session) *Session {
+		summary := types.NewUserMessage("summary")
+		summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
+		cp := from.Clone()
+		cp.ApplyCompactHistory([]types.Message{*summary, *from.LastMessage()})
+		return cp
+	}
+	// The replacement has two rows. It must not mask an independent append
+	// growing the canonical history to the exact same length.
+	old := candidate(load())
+	require.NoError(t, store.AddMessage(ctx, s.ID, *types.NewAssistantMessage("concurrent")))
+	require.ErrorContains(t, store.Update(ctx, old), "stale")
+	require.Equal(t, "concurrent", load().LastMessage().Content)
+	for i := 1; i <= 3; i++ {
+		current := load()
+		before := candidate(current)
+		current.SetContext(historyguard.RequestProgressKey, current.RequestProgress().Record("A", "one").Record("B", "two"))
+		require.NoError(t, store.Update(ctx, current))
+		require.ErrorContains(t, store.Update(ctx, before), "stale")
+		late := current.DirectReplySnapshot("B", "two", current.GetMessages(), *types.NewAssistantMessage("late"))
+		winner, loser := candidate(current), candidate(current)
+		require.NoError(t, store.Update(ctx, winner))
+		require.ErrorContains(t, store.Update(ctx, loser), "stale")
+		require.ErrorContains(t, store.Update(ctx, late), "stale")
+		fresh := load()
+		require.Equal(t, i, fresh.RequestProgress().WindowID)
+		require.Equal(t, i, RequestSession(ctx, fresh).Epoch)
+		require.Empty(t, fresh.RequestProgress().Models)
+		require.Equal(t, 1, fresh.RequestProgress().RetainedTurns)
+		require.Len(t, fresh.History, 2)
+		require.Equal(t, 1+i, canonicalRowCount(t, store, s.ID))
+		input := types.NewUserMessage("next")
+		types.EnsureMessageIdentity(input, "")
+		next := fresh.DirectReplySnapshot("B", "two", append(fresh.GetMessages(), *input), *input)
+		require.NoError(t, store.Update(ctx, next))
+		require.Equal(t, 1, load().RequestProgress().Get("B", "two").UserRequests)
+	}
+}
+
 func TestCompactionCheckpointNextInputAfterLongToolTurn(t *testing.T) {
 	ctx := t.Context()
 	store := newTestSQLiteSessionStorage(t, nil)
@@ -37,7 +87,7 @@ func TestCompactionCheckpointNextInputAfterLongToolTurn(t *testing.T) {
 	summary := types.NewUserMessage("progress so far")
 	summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
 	summary.Metadata.Set("replacement_tail_message_id", types.MessageID(*s.LastMessage()))
-	progress = progress.Reset("test", "model")
+	progress = progress.NextWindow()
 	s = s.CompactionSnapshot(agent.CompactionCheckpoint{
 		Before: s.GetMessages(), Epoch: 1, Progress: progress,
 		History: append([]types.Message{*summary, s.History[0]}, s.History[len(s.History)-11:]...),
@@ -85,8 +135,10 @@ func TestCompactionCheckpointDoesNotAppendRewrittenReplayToTranscript(t *testing
 	// becomes a text reference. No projection row matches canonical text.
 	replay := *s.History[0].Clone()
 	replay.Content = "attachment reference"
+	window := []types.Message{*summary, replay}
 	cp := s.CompactionSnapshot(agent.CompactionCheckpoint{
-		Before: s.GetMessages(), History: []types.Message{*summary, replay}, Epoch: 1,
+		Before: s.GetMessages(), History: window, Epoch: 1,
+		Progress: s.RequestProgress().Replaced(window),
 	})
 	require.NoError(t, store.Update(ctx, cp))
 	require.Nil(t, cp.compactionTranscript)
@@ -147,7 +199,7 @@ func TestCompactionCheckpointFullSyncDoesNotReplayOmittedToolBatches(t *testing.
 			}
 			snapshot := session.CompactionSnapshot(agent.CompactionCheckpoint{
 				Before: session.GetMessages(), History: window, Epoch: 1,
-				Progress: session.RequestProgress().Reset("provider", "model"),
+				Progress: session.RequestProgress().Replaced(window),
 			})
 			require.NoError(t, store.Update(ctx, snapshot))
 

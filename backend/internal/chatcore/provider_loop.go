@@ -45,6 +45,27 @@ type ToolExecutor interface {
 type HistoryCompactor func(ctx context.Context, history []types.Message) ([]types.Message, bool, error)
 
 type compactReasonKey struct{}
+type compactInputsKey struct{}
+
+// HistoryInputs exposes the send boundary's ledger to the host compactor.
+// The session copy may not yet include a newly appended in-memory prompt.
+func HistoryInputs(ctx context.Context) historyguard.InputConsumption {
+	inputs, _ := ctx.Value(compactInputsKey{}).(historyguard.InputConsumption)
+	return inputs
+}
+
+type commitKey struct{}
+type CommitHistory func(context.Context) (historyguard.RequestProgress, error)
+
+// StageHistoryCommit defers a host write until after the final token check.
+// Direct compactor callers without a loop must validate and commit themselves.
+func StageHistoryCommit(ctx context.Context, commit CommitHistory) bool {
+	slot, ok := ctx.Value(commitKey{}).(*CommitHistory)
+	if ok {
+		*slot = commit
+	}
+	return ok
+}
 
 // HistoryCompactionReason reports the trigger selected by the current
 // preflight. Do not infer it later from the already-reset request count.
@@ -66,6 +87,7 @@ type ToolResult struct {
 type ToolLoopRequest struct {
 	Session                              llm.SessionContext `json:"-"`
 	Prompt                               string
+	SubmittedMessage                     *types.Message // optional identified input, not duplicated in History
 	ExplicitImagePaths                   []string
 	ImageArtifactDir                     string // session-local directory for persisting image copies
 	History                              []types.Message
@@ -110,15 +132,17 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 	}
 
 	history := cloneMessages(req.History)
-	// Goal continuations have instructions in history but no submitted prompt.
-	source := historyguard.RequestFromAssistant
-	if req.Prompt != "" {
-		source = historyguard.RequestFromUser
-		msg, err := llm.NewUserPromptMessageWithImages(req.Prompt, req.ExplicitImagePaths)
-		if err != nil {
-			return nil, fmt.Errorf("resolving image attachments: %w", err)
+	if req.SubmittedMessage != nil || req.Prompt != "" {
+		msg := req.SubmittedMessage.Clone()
+		if msg == nil {
+			var err error
+			msg, err = llm.NewUserPromptMessageWithImages(req.Prompt, req.ExplicitImagePaths)
+			if err != nil {
+				return nil, fmt.Errorf("resolving image attachments: %w", err)
+			}
 		}
 		if msg != nil {
+			types.EnsureMessageIdentity(msg, "")
 			if req.ImageArtifactDir != "" {
 				if persistErr := llm.PersistLocalInputImages(msg, req.ImageArtifactDir); persistErr != nil {
 					emitChatEvent(req.EventSink, ChatEvent{
@@ -128,6 +152,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 				}
 			}
 			history = append(history, *msg)
+			req.RequestProgress = req.RequestProgress.AdmitInputs(*msg)
 		}
 		for _, warning := range llm.ValidateLocalInputImagePaths(req.ExplicitImagePaths) {
 			emitChatEvent(req.EventSink, ChatEvent{
@@ -150,7 +175,9 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 	var codexTurn llm.CodexTurnState
 	providerCtx := codexTurn.WithContext(ctx)
 	for {
-		preflightHistory, preflightErr := enforceToolLoopPromptPreflight(ctx, history, req)
+		var commit CommitHistory
+		preflightCtx := context.WithValue(ctx, compactInputsKey{}, req.RequestProgress.Inputs)
+		preflightHistory, preflightErr := enforceToolLoopPromptPreflight(context.WithValue(preflightCtx, commitKey{}, &commit), history, req)
 		if preflightErr != nil {
 			return nil, preflightErr
 		}
@@ -159,10 +186,27 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			promptHistory = preflightHistory.PromptHistory
 		}
 		if len(preflightHistory.CanonicalHistory) > 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := req.RequestProgress.Inputs.ValidateReplacement(history, preflightHistory.CanonicalHistory); err != nil {
+				return nil, err
+			}
 			history = preflightHistory.CanonicalHistory
-			saveProgress(req.RequestProgress.Reset(req.ResolvedProvider, req.ResolvedModel))
+			next := req.RequestProgress.Replaced(history)
+			if commit != nil {
+				progress, err := commit(ctx)
+				if err != nil {
+					return nil, err
+				}
+				req.RequestProgress = progress.Merge(next)
+			} else {
+				saveProgress(next)
+			}
+			req.Session = req.Session.AtEpoch(req.Session.Epoch + 1)
 		}
 
+		binding := req.RequestProgress.BindRequest(req.ResolvedProvider, req.ResolvedModel, promptHistory)
 		turn, err := req.Provider.Complete(providerCtx, ProviderTurnRequest{
 			Session:   req.Session,
 			Messages:  cloneMessages(promptHistory),
@@ -177,12 +221,9 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		if turn == nil || turn.Message == nil {
 			return nil, fmt.Errorf("provider returned no message")
 		}
-		item := req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel)
-		saveProgress(req.RequestProgress.With(item.Next(source)))
-		source = historyguard.RequestFromAssistant
-
 		assistantMessage := cloneMessage(turn.Message)
 		history = append(history, *assistantMessage)
+		saveProgress(req.RequestProgress.CommitRequest(binding))
 
 		if len(assistantMessage.ToolCalls) == 0 {
 			response.Output = assistantMessage.Content
@@ -248,8 +289,8 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			toolMessage := types.NewToolMessage(call.ID, renderToolMessage(call, toolResult))
 			toolMessage.Metadata = types.NewMetadata()
 			toolMessage.Metadata["tool_name"] = call.Name
-			for key, value := range toolResult.Metadata {
-				toolMessage.Metadata[key] = cloneInterfaceValue(value)
+			for key, value := range types.CloneJSONMap(toolResult.Metadata) {
+				toolMessage.Metadata[key] = value
 			}
 			history = append(history, *toolMessage)
 
@@ -282,14 +323,8 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 		PromptHistory: cloneMessages(history),
 	}
 	limit := req.ModelCapabilityAutoCompactRoundLimit
-	roundLimitReached := false
-	if limit > 0 && req.HistoryCompactor != nil {
-		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {
-			roundLimitReached = req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel).Count >= limit
-		} else {
-			roundLimitReached = historyguard.CountUserTurnsSinceCompaction(history) >= limit
-		}
-	}
+	item := req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel)
+	roundLimitReached := req.HistoryCompactor != nil && req.RequestProgress.LimitReached(history, item, req.ModelCapabilityAutoCompactRoundMode, limit)
 	if roundLimitReached {
 		reason := "user_turn_limit"
 		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {
@@ -321,7 +356,7 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 		return result, nil
 	}
 
-	if req.HistoryCompactor != nil {
+	if req.HistoryCompactor != nil && !roundLimitReached {
 		if compacted, changed, err := req.HistoryCompactor(ctx, history); err == nil && changed && len(compacted) > 0 {
 			currentTokens := req.CountTokens(compacted)
 			if currentTokens <= req.ActiveTurnMaxTokens {
@@ -523,30 +558,7 @@ func looksEmptyToolContent(content interface{}) bool {
 }
 
 func cloneMessage(message *types.Message) *types.Message {
-	if message == nil {
-		return nil
-	}
-
-	cloned := &types.Message{
-		Role:       message.Role,
-		Content:    message.Content,
-		ToolCallID: message.ToolCallID,
-		Metadata:   message.Metadata.Clone(),
-	}
-	if len(message.ToolCalls) > 0 {
-		cloned.ToolCalls = make([]types.ToolCall, len(message.ToolCalls))
-		for index, call := range message.ToolCalls {
-			cloned.ToolCalls[index] = types.ToolCall{
-				ID:       call.ID,
-				Type:     call.Type,
-				Name:     call.Name,
-				Args:     cloneInterfaceMap(call.Args),
-				RawInput: call.RawInput,
-			}
-		}
-	}
-
-	return cloned
+	return message.Clone()
 }
 
 func cloneMessages(input []types.Message) []types.Message {
@@ -581,16 +593,8 @@ func cloneToolDefinitions(input []types.ToolDefinition) []types.ToolDefinition {
 }
 
 func cloneToolParameterMap(input map[string]interface{}) map[string]interface{} {
-	if input == nil {
-		return nil
-	}
-
-	cloned := make(map[string]interface{}, len(input))
-	for key, value := range input {
-		cloned[key] = cloneToolParameterValue(value)
-	}
-	normalizeToolParameterObjectSchema(cloned)
-
+	cloned := types.CloneJSONMap(input)
+	normalizeToolParameterValue(cloned)
 	return cloned
 }
 
@@ -608,47 +612,26 @@ func normalizeToolParameterObjectSchema(schema map[string]interface{}) {
 	}
 }
 
-func cloneToolParameterValue(value interface{}) interface{} {
+func normalizeToolParameterValue(value any) {
 	switch typed := value.(type) {
 	case map[string]interface{}:
-		return cloneToolParameterMap(typed)
-	case []interface{}:
-		cloned := make([]interface{}, len(typed))
-		for index, item := range typed {
-			cloned[index] = cloneToolParameterValue(item)
+		normalizeToolParameterObjectSchema(typed)
+		for _, item := range typed {
+			normalizeToolParameterValue(item)
 		}
-		return cloned
-	default:
-		return typed
+	case []interface{}:
+		for _, item := range typed {
+			normalizeToolParameterValue(item)
+		}
+	case []map[string]any:
+		for _, item := range typed {
+			normalizeToolParameterValue(item)
+		}
 	}
 }
 
 func cloneInterfaceMap(input map[string]interface{}) map[string]interface{} {
-	if len(input) == 0 {
-		return nil
-	}
-
-	cloned := make(map[string]interface{}, len(input))
-	for key, value := range input {
-		cloned[key] = cloneInterfaceValue(value)
-	}
-
-	return cloned
-}
-
-func cloneInterfaceValue(value interface{}) interface{} {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		return cloneInterfaceMap(typed)
-	case []interface{}:
-		cloned := make([]interface{}, len(typed))
-		for index, item := range typed {
-			cloned[index] = cloneInterfaceValue(item)
-		}
-		return cloned
-	default:
-		return typed
-	}
+	return types.CloneJSONMap(input)
 }
 
 func cloneUsage(input *types.TokenUsage) *types.TokenUsage {

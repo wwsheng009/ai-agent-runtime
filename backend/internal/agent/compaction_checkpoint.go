@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
+	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -15,38 +17,51 @@ var errCommitCompaction = errors.New("persist compacted prompt history")
 // (possibly throttled) save from the model window to load on the next turn.
 // The host must commit both views before the loop publishes the new epoch.
 type CompactionCheckpoint struct {
-	Before   []types.Message
-	History  []types.Message
-	Epoch    int
-	Progress historyguard.RequestProgress
+	Before        []types.Message
+	History       []types.Message
+	Epoch         int
+	Progress      historyguard.RequestProgress
+	RefreshIntent *contextmgr.MemoryRefreshRequest
+	LedgerIntent  *contextmgr.CompactionLedgerIntent
 }
 
 // Recovery and proactive compaction must cross the same commit boundary.
 // Keep the old progress and provider anchor if the write was rejected.
-func (loop *ReActLoop) installCompaction(ctx context.Context, session HistorySession, replacement []types.Message, epoch int, payload map[string]any) error {
+func (loop *ReActLoop) installCompaction(ctx context.Context, session HistorySession, result *compactruntime.Result, epoch int, payload map[string]any) error {
 	if session != nil {
-		if err := loop.commitCompaction(ctx, session, replacement, epoch); err != nil {
+		if err := loop.commitCompaction(ctx, session, result, epoch); err != nil {
 			return fmt.Errorf("%w: %w", errCommitCompaction, err)
 		}
 	}
 	payload["prompt_only"] = session == nil
 	payload["durable_history_replaced"] = session != nil
-	loop.updateRequestProgress(true)
+	if session != nil {
+		loop.requestProgress.AddEventSnapshot(payload, loop.requestTarget.Provider, loop.requestTarget.Model)
+		loop.requestWindow.AddEventSnapshot(payload)
+	}
 	loop.clearContextLedger()
 	return nil
 }
 
-func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySession, replacement []types.Message, epoch int) error {
+func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySession, result *compactruntime.Result, epoch int) error {
+	replacement := result.ReplacementHistory
 	before := session.GetMessages()
 	identifyCompactReplay(before, replacement, loop.turnID)
 	history := stripSystemMessages(DurableMessagesForPersist(replacement))
 	if len(history) == 0 {
 		return errors.New("empty compacted session history")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := loop.requestProgress.Inputs.ValidateReplacement(before, history); err != nil {
+		return err
+	}
+	progress := loop.requestProgress.Replaced(history)
 	if commit := loop.config.CommitCompaction; commit != nil {
 		if err := commit(ctx, CompactionCheckpoint{
 			Before: before, History: history, Epoch: epoch,
-			Progress: loop.requestProgress.With(loop.requestTarget.Reset()),
+			Progress: progress, RefreshIntent: result.RefreshIntent, LedgerIntent: result.LedgerIntent,
 		}); err != nil {
 			return err
 		}
@@ -55,7 +70,9 @@ func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySess
 		marker.MarkHistoryReplaced()
 	}
 	session.ReplaceHistory(history)
+	loop.requestWindow = historyguard.IndexWindow(history)
 	setSessionPromptCacheEpoch(session, epoch)
+	loop.publishRequestProgress(progress)
 	return nil
 }
 

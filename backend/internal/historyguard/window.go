@@ -62,3 +62,17 @@ func SelectProgress(w ConversationWindow, item RequestCount, mode string, limit 
 	return Progress{WindowID: item.Generation, Unit: "turn", Limit: limit,
 		Left: w.Users, Right: w.Assistants, Total: w.Users + w.Assistants, SplitKnown: true}
 }
+
+// LimitReached uses committed values only. The TUI may independently project
+// a pending call through SelectProgress; that call never gates another send.
+func (p RequestProgress) LimitReached(history []types.Message, item RequestCount, mode string, limit int) bool {
+	if limit <= 0 || item.Generation != p.WindowID {
+		return false
+	}
+	var window ConversationWindow
+	if !CountsRequests(mode) {
+		window = IndexWindow(history)
+	}
+	progress := SelectProgress(window, item, mode, limit)
+	return progress.Total >= limit && (progress.Unit == "req" || progress.Total > p.RetainedTurns)
+}

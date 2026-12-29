@@ -281,8 +281,10 @@ func TestProfileCommandOffRestoresBaseline(t *testing.T) {
 		t.Fatalf("switch to coding: %v", err)
 	}
 	session.ContextWindowTokenCount = 2048
-	session.stableSharedToolSessionID = currentRuntimeSessionID(session)
-	session.stableSharedToolSelection = &aicliFunctionSelection{Mode: "fixture"}
+	stableSharedFunctionSelection(session, session)
+	if len(session.sharedPrefixes.entries) == 0 {
+		t.Fatal("expected warm route")
+	}
 
 	text, _ := chatProfileCommandText(session, "/profile off")
 	if !strings.Contains(text, "无 profile 基线") {
@@ -298,7 +300,7 @@ func TestProfileCommandOffRestoresBaseline(t *testing.T) {
 	if session.ContextWindowTokenCount != 0 {
 		t.Fatalf("off 必须重置 token 计数，got %d", session.ContextWindowTokenCount)
 	}
-	if session.stableSharedToolSelection != nil {
+	if len(session.sharedPrefixes.entries) != 0 {
 		t.Fatal("off 必须清空稳定工具面缓存")
 	}
 	if len(session.ProfileSkillSelection.Allowlist) != 0 || len(session.ProfileMCPSelection.UseServers) != 0 {

@@ -189,9 +189,9 @@ type LoopReActConfig struct {
 // ReActLoop ReAct 循环（Reasoning + Acting）
 type ReActLoop struct {
 	requestProgress   historyguard.RequestProgress
+	requestWindow     historyguard.ConversationWindow
 	progressWriter    historySessionContextWriter
 	requestTarget     historyguard.RequestCount
-	requestSource     historyguard.RequestSource
 	roundLimit        int
 	roundByRequest    bool
 	agent             *Agent
@@ -282,6 +282,9 @@ type ReActLoop struct {
 	// currentPromptCacheEpoch 暴露运行中的本地 epoch（run 内推进实时可见），
 	// 供 spawn 派发生成 parent_prompt_cache_key；run 外为 nil。
 	currentPromptCacheEpoch func() int
+	// Prompt-only rewrites may be reused by later steps of this run, never
+	// by a subsequent turn, another route or a committed replacement.
+	promptProjection promptProjectionCache
 	// stopHookContinued marks that this run already continued because a Stop
 	// hook blocked finishing. Codex exposes this as stop_hook_active so a hook
 	// can avoid blocking forever.
@@ -724,10 +727,26 @@ func applySessionRunOptions(options *loopRunOptions, overrides *SessionRunOption
 // 中途增量落库（见 LoopReActConfig.OnHistoryCheckpoint）。回调刻意不返回错误：
 // 中途落库失败不能改变 turn 结果，失败由实现方自行记录。
 func (loop *ReActLoop) notifyHistoryCheckpoint(ctx context.Context, messages []types.Message) {
-	if loop == nil || loop.config == nil || loop.config.OnHistoryCheckpoint == nil {
+	if loop == nil || loop.config == nil {
 		return
 	}
-	loop.config.OnHistoryCheckpoint(ctx, messages)
+	if loop.config.OnHistoryCheckpoint != nil {
+		loop.config.OnHistoryCheckpoint(ctx, messages)
+	}
+	// Transport completion is not an assistant row. Publish the split only
+	// after the session builder accepted the action (including tool-only rows).
+	if loop.roundLimit > 0 && loop.requestProgress.SessionID != "" {
+		previous := loop.requestWindow
+		w := historyguard.IndexWindow(messages)
+		loop.requestWindow = w
+		if previous.Users != w.Users || previous.Assistants != w.Assistants {
+			target := loop.requestTarget
+			payload := map[string]any{"provider": target.Provider, "model": target.Model}
+			loop.requestProgress.AddEventSnapshot(payload, target.Provider, target.Model)
+			w.AddEventSnapshot(payload)
+			loop.emitRuntimeEvent("context.window.updated", loop.requestProgress.SessionID, "", payload)
+		}
+	}
 }
 
 func (loop *ReActLoop) durableTranscriptCommit() DurableTranscriptCommit {
@@ -753,16 +772,23 @@ func (loop *ReActLoop) injectLiveUserInput(
 	if len(inputs) == 0 {
 		return nil
 	}
+	previous := loop.requestProgress
+	var submitted []types.Message
 	for _, input := range inputs {
 		message := types.NewUserMessage(input)
 		if message == nil {
 			continue
 		}
 		identity.GrantMessage(message)
+		submitted = append(submitted, *message)
 		builder.Add(*message)
 		promptBuilder.Add(*message)
 	}
+	// The history checkpoint must see the admitted IDs, including when the
+	// provider fails and the next run is a continuation with no new prompt.
+	loop.publishRequestProgress(previous.AdmitInputs(submitted...))
 	if err := persistBuilderHistory(builder, persist); err != nil {
+		loop.publishRequestProgress(previous)
 		if batch.Restore != nil {
 			batch.Restore()
 		}
@@ -857,17 +883,10 @@ func (loop *ReActLoop) initRequestProgress(session HistorySession) {
 	loop.roundByRequest = historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode)
 }
 
-func (loop *ReActLoop) updateRequestProgress(compacted bool) {
-	if compacted {
-		loop.requestTarget = loop.requestTarget.Reset()
-	} else {
-		loop.requestTarget = loop.requestTarget.Next(loop.requestSource)
-		// Retries before the first success keep their source. Neither a tool
-		// continuation nor a mid-turn checkpoint starts another user request.
-		loop.requestSource = historyguard.RequestFromAssistant
-	}
+func (loop *ReActLoop) publishRequestProgress(progress historyguard.RequestProgress) {
+	loop.requestProgress = progress
+	loop.requestTarget = progress.Get(loop.requestTarget.Provider, loop.requestTarget.Model)
 	if loop.progressWriter != nil {
-		loop.requestProgress = loop.requestProgress.With(loop.requestTarget)
 		loop.progressWriter.SetContext(historyguard.RequestProgressKey, loop.requestProgress)
 	}
 }
@@ -895,10 +914,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.requestSession = llm.SessionForTurn(options.SessionID, loop.turnID, stored, options.Delegation)
 	defer func() { loop.requestSession = llm.SessionContext{} }()
 	loop.initRequestProgress(options.ProgressSession)
-	loop.requestSource = historyguard.RequestFromAssistant
-	if options.SubmittedPrompt {
-		loop.requestSource = historyguard.RequestFromUser
-	}
 	defer func() { loop.progressWriter = nil }()
 	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
@@ -1074,6 +1089,16 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// P1 §4.5/§4.12：session-scope 抽象指令（如常驻 catalog）从持久历史与回合
 	// 消息中提取，重定位到 leading 稳定 system 前缀之后；turn-scope 片段保持
 	// 尾部原有顺序。无 session 指令时与旧装配逐字节等价。
+	identity := NewBuilderIdentity(loop.turnID)
+	if n := len(options.History); options.SubmittedPrompt && !options.IncludePrompt && n > 0 {
+		// The host pre-wrote this submission. Give legacy rows an identity on
+		// our copy before splitting the durable and model views.
+		options.History = slices.Clone(options.History)
+		row := options.History[n-1].Clone()
+		identity.GrantMessage(row)
+		options.History[n-1] = *row
+		loop.publishRequestProgress(loop.requestProgress.AdmitInputs(*row))
+	}
 	history := composeInitialHistory(options.History, turnMessages, loop.agent.config.SystemPrompt)
 	// Migrate legacy pending calls and supervision records in the model view
 	// only. Keep the full durable transcript for identity alignment and audit.
@@ -1083,12 +1108,13 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		appendedTurn = loop.turnID
 	}
 	promptHistory = interruptedToolPromptHistory(promptHistory, appendedTurn)
-	identity := NewBuilderIdentity(loop.turnID)
 	builder := NewMessageBuilderWithIdentity(history, identity)
 	if options.IncludePrompt {
 		userMessage := types.NewUserMessage(prompt)
-		// Only the durable copy gets local IDs. Fork and retry prompts must
-		// keep the same provider prefix across runs.
+		if options.SubmittedPrompt {
+			identity.GrantMessage(userMessage)
+			loop.publishRequestProgress(loop.requestProgress.AdmitInputs(*userMessage))
+		}
 		builder.Add(*userMessage)
 		promptHistory = append(promptHistory, *userMessage)
 	}
@@ -1111,6 +1137,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// Request-only reductions stay separate. A semantic checkpoint rebases
 	// both builders; the store retains the original transcript for audit.
 	promptBuilder := NewMessageBuilder(promptHistory)
+	if loop.roundLimit > 0 {
+		loop.requestWindow = historyguard.IndexWindow(builder.Messages())
+	}
 	// Bound each inline image attachment to a fraction of the turn prompt
 	// budget. Without this, one large screenshot can exceed the send gate on
 	// its own and no compaction can bring the prompt back under budget
@@ -1160,10 +1189,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		return nil, err
 	}
 	remainingBudget := options.BudgetTokens
-	// A prompt-cache key is stable while the prompt history only grows by
-	// appending.  Any explicit history replacement (active-turn or semantic
-	// compaction) starts a new cache epoch so the provider never associates a
-	// rewritten prefix with the previous generation.
+	// Only committed history rewrites and durable invalidations advance the
+	// shared epoch. A shortened prompt has its own run-local cache key.
+	loop.promptProjection = promptProjectionCache{}
 	promptCacheEpoch := options.PromptCacheEpoch
 	if promptCacheEpoch < 0 {
 		promptCacheEpoch = 0
@@ -1172,15 +1200,8 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// run 内推进（压缩/前缀重写）实时可见；run 结束清空避免跨 run 读到陈旧值。
 	loop.currentPromptCacheEpoch = func() int { return promptCacheEpoch }
 	defer func() { loop.currentPromptCacheEpoch = nil }()
-	// The durable prompt-cache generation must never regress. Run-local advances
-	// (pre-turn / mid-turn compaction, prefix-rewrite epoch breaks) are persisted
-	// through the same session context the run resumed from; without this they
-	// were visible only in request metadata, so the next run restarted at the
-	// stale value and reused a "session#prompt-cache-epoch-N" key for *different*
-	// prefix bytes (observed: a turn at generation 3 followed by a turn issuing
-	// #prompt-cache-epoch-1 again with a rewritten prefix). Best-effort: a failed
-	// write only costs a future cache miss, so it is recorded on the agent
-	// instead of aborting the run.
+	// Compaction commits its epoch with the checkpoint. Other durable
+	// invalidations (e.g. memory revocation) are persisted here.
 	persistPromptCacheEpoch := func(epoch int) {
 		if options.PersistPromptCacheEpoch == nil || epoch <= 0 {
 			return
@@ -1325,10 +1346,15 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		if loop.config.Verbose {
 			fmt.Printf("[Step %d] Starting ReAct iteration\n", step)
 		}
+		// Drain steering first: all submissions must be visible to the same
+		// preflight and are consumed by just one successful request.
+		if err := loop.injectLiveUserInput(currentCtx, identity, builder, promptBuilder, options.PersistHistory); err != nil {
+			return nil, err
+		}
 		// Check at the next logical request, including continuations that skip
 		// the post-tool token check (mailbox, hooks, recovery, etc.).
-		requestLimitReached := loop.roundByRequest && loop.roundLimit > 0 && loop.requestTarget.Count >= loop.roundLimit
-		if step == 1 || requestLimitReached {
+		requestLimitReached := loop.roundByRequest && loop.requestProgress.LimitReached(nil, loop.requestTarget, "request", loop.roundLimit)
+		if step == 1 || requestLimitReached || (!loop.roundByRequest && loop.roundLimit > 0) {
 			phase := compactruntime.PhasePreTurn
 			if step > 1 {
 				phase = compactruntime.PhaseMidTurn
@@ -1371,14 +1397,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			}
 		}
 
-		// Interactive hosts may move already queued user input into the active
-		// run. Consume it after the pre-turn compaction (so compaction cannot
-		// discard it) and before the next model request. Each item remains a
-		// distinct user message, which preserves FIFO boundaries and makes the
-		// steering visible in the durable transcript.
-		if err := loop.injectLiveUserInput(currentCtx, identity, builder, promptBuilder, options.PersistHistory); err != nil {
-			return nil, err
-		}
 		mailboxSeq, mailboxErr := loop.injectMailbox(currentCtx, sessionID, identity, builder, promptBuilder, options.PersistHistory)
 		if mailboxErr != nil {
 			return result, mailboxErr
@@ -2903,14 +2921,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		memoryMetrics["skip_reason"] = reason
 	}
 	if err != nil {
-		if boolValue(preflightMetadata["prompt_cache_epoch_break"]) {
-			if action.Metadata == nil {
-				action.Metadata = map[string]interface{}{}
-			}
-			action.Metadata["prompt_cache_epoch"] = promptCacheEpoch + 1
-		}
-		// Preserve the action metadata on prompt-preflight failures so the outer
-		// loop can carry the cache epoch across its recovery/compaction retry.
+		// No projection was sent. Recovery must compact the source epoch.
 		return "", action, nil, err
 	}
 	if boolValue(preflightMetadata["prompt_cache_epoch_break"]) || promptHistoryPrefixChanged(history, managedHistory) {
@@ -2923,19 +2934,16 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// reuses it so the anchor identity compares like with like; the raw frozen
 	// snapshot does not contain the overlays.
 	action.toolFingerprint = ToolDefinitionsFingerprint(availableTools)
+	requestProvider := loop.requestProvider()
+	requestModel := loop.requestModel()
 	requestCacheEpoch := promptCacheEpoch
-	if promptPrefixRewritten {
-		requestCacheEpoch++
-	}
-	requestCacheKey := promptCacheKeyForEpoch(sessionID, requestCacheEpoch)
+	requestCacheKey := loop.promptProjection.key(promptCacheKeyForEpoch(sessionID, requestCacheEpoch), requestProvider, requestModel, promptPrefixRewritten)
 	if action.Metadata == nil {
 		action.Metadata = map[string]interface{}{}
 	}
 	action.Metadata["prompt_cache_epoch"] = requestCacheEpoch
 	action.Metadata["prompt_cache_key"] = requestCacheKey
 
-	requestProvider := loop.requestProvider()
-	requestModel := loop.requestModel()
 	logicalTurnID := traceID
 	llmRequestID := "llm_req_" + uuid.NewString()
 	turnID := TurnIDFromContext(ctx)
@@ -3385,12 +3393,12 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	// Both count modes show the current request in the TUI. Its ordinal is
 	// provisional: only a successful response advances the durable counter.
+	binding := loop.requestProgress.BindRequest(loop.requestTarget.Provider, loop.requestTarget.Model, req.Messages)
 	if loop.roundLimit > 0 {
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
-		requestPayload["compact_request_generation"] = loop.requestTarget.Generation
-		requestPayload["compact_request_source"] = string(loop.requestSource)
-		requestPayload["compact_user_requests"] = loop.requestTarget.UserRequests
-		requestPayload["compact_assistant_requests"] = loop.requestTarget.AssistantRequests
+		requestPayload["compact_request_source"] = string(binding.Source())
+		loop.requestProgress.AddEventSnapshot(requestPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
+		loop.requestWindow.AddEventSnapshot(requestPayload)
 	}
 	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
 	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
@@ -3534,6 +3542,11 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			"error_code":      failureDiagnostic.ErrorCode,
 			"retryable":       failureDiagnostic.Retryable,
 			"next_action":     failureDiagnostic.NextAction,
+		}
+		if loop.roundLimit > 0 {
+			// Retire only this provisional request, on its original window.
+			// The committed snapshot has not advanced on failure.
+			loop.requestProgress.AddEventSnapshot(finishedPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
 		}
 		if streamID := strings.TrimSpace(stringValue(req.Metadata["stream_id"])); streamID != "" {
 			finishedPayload["stream_id"] = streamID
@@ -3794,12 +3807,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	// Exactly one success per logical llm_request_id, independent of tool
 	// count, transport retries, or whether the provider returned token usage.
-	loop.updateRequestProgress(false)
+	loop.publishRequestProgress(loop.requestProgress.CommitRequest(binding))
 	if loop.roundLimit > 0 {
-		finishedPayload["compact_request_count"] = loop.requestTarget.Count
-		finishedPayload["compact_request_generation"] = loop.requestTarget.Generation
-		finishedPayload["compact_user_requests"] = loop.requestTarget.UserRequests
-		finishedPayload["compact_assistant_requests"] = loop.requestTarget.AssistantRequests
+		loop.requestProgress.AddEventSnapshot(finishedPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
 	}
 	loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 
@@ -6827,16 +6837,30 @@ func promptHistoryPrefixChanged(source, managed []types.Message) bool {
 	return promptMessageFingerprint(source) != promptMessageFingerprint(prefix)
 }
 
+type promptProjectionCache struct {
+	base, provider, model, temporary string
+}
+
+func (c *promptProjectionCache) key(base, provider, model string, rewritten bool) string {
+	if base == "" {
+		return ""
+	}
+	if rewritten {
+		// Never borrow epoch N+1: a future durable commit owns that key.
+		*c = promptProjectionCache{base, provider, model, "projection_" + uuid.NewString()}
+	}
+	if c.base == base && c.provider == provider && c.model == model {
+		return c.temporary
+	}
+	return base
+}
+
 // promptCacheKeyForEpoch keeps the common append-only path compatible with the
 // caller's session key, while making every rewritten prompt history an explicit
 // cache generation. Empty sessions retain the empty key so providers can apply
 // their own default cache policy.
 func promptCacheKeyForEpoch(sessionID string, epoch int) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || epoch <= 0 {
-		return sessionID
-	}
-	return fmt.Sprintf("%s#prompt-cache-epoch-%d", sessionID, epoch)
+	return llm.PromptCacheKeyForEpoch(sessionID, epoch)
 }
 
 func promptCacheEpochFromAction(action *AgentAction) (int, bool) {
@@ -7883,6 +7907,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	}
 
 	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
+		Inputs:                loop.requestProgress.Inputs,
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
 		TriggerReason:         "prompt_preflight_recovery",
 		SessionID:             sessionID,
@@ -7970,16 +7996,19 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		completedPayload["checkpoint_ids"] = append([]string(nil), result.CheckpointIDs...)
 		completedPayload["checkpoint_id"] = result.CheckpointIDs[len(result.CheckpointIDs)-1]
 	}
-	if result.MemoryRefresh != nil {
-		completedPayload["memory_refresh"] = result.MemoryRefresh
-		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
-	}
-	if err := loop.installCompaction(ctx, session, result.ReplacementHistory, promptCacheEpoch+1, completedPayload); err != nil {
+	if err := loop.installCompaction(ctx, session, result, promptCacheEpoch+1, completedPayload); err != nil {
 		failed := cloneInterfaceMap(startedPayload)
 		failed["reason"] = "checkpoint_persist_failed"
 		failed["mode"] = result.Mode
 		loop.emitRuntimeEvent("session_compact_failed", sessionID, "", failed)
 		return nil, false, err
+	}
+	if session != nil {
+		result.PublishCommitted()
+	}
+	if result.MemoryRefresh != nil {
+		completedPayload["memory_refresh"] = result.MemoryRefresh
+		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
 	loop.emitRuntimeEvent("session_compact_completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
@@ -8009,9 +8038,9 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	// The observed usage parameter is only an eligibility input; the raw
 	// estimate is not allowed to gate the trigger (2026-10-11 incident).
 	promptTokens, projection := loop.projectPromptTokens(history, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
-	turnLimitReached := phase == compactruntime.PhasePreTurn && budget.ModelCapabilityAutoCompactRoundLimit > 0 &&
+	turnLimitReached := reason != "context_limit" &&
 		!historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) &&
-		historyguard.CountUserTurnsSinceCompaction(history) >= budget.ModelCapabilityAutoCompactRoundLimit
+		loop.requestProgress.LimitReached(history, loop.requestTarget, "turn", budget.ModelCapabilityAutoCompactRoundLimit)
 	roundLimitReached := turnLimitReached || requestLimitReached
 	if (!roundLimitReached && promptTokens <= inputBudget) || !activeTurnSemanticCompactionEligible(budget, observedUsage) {
 		return nil, nil, false, nil
@@ -8076,6 +8105,8 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	compactTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
 	compactRequest := compactruntime.Request{
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
+		Inputs:                loop.requestProgress.Inputs,
+		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
 		TriggerReason:         reason,
 		SessionID:             sessionID,
 		TaskID:                taskID,
@@ -8158,16 +8189,19 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 			completedPayload["usage_input_total_tokens"] = result.Usage.InputTotalTokens
 		}
 	}
-	if result.MemoryRefresh != nil {
-		completedPayload["memory_refresh"] = result.MemoryRefresh
-		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
-	}
-	if err := loop.installCompaction(ctx, session, result.ReplacementHistory, promptCacheEpoch+1, completedPayload); err != nil {
+	if err := loop.installCompaction(ctx, session, result, promptCacheEpoch+1, completedPayload); err != nil {
 		failed := cloneInterfaceMap(startedPayload)
 		failed["reason"] = "checkpoint_persist_failed"
 		failed["mode"] = result.Mode
 		loop.emitRuntimeEvent(eventPrefix+".failed", sessionID, "", failed)
 		return nil, nil, false, err
+	}
+	if session != nil {
+		result.PublishCommitted()
+	}
+	if result.MemoryRefresh != nil {
+		completedPayload["memory_refresh"] = result.MemoryRefresh
+		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
 	loop.emitRuntimeEvent(eventPrefix+".completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)

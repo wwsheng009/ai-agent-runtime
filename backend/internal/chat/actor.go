@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -682,6 +683,7 @@ type SubmitPromptOption struct {
 	// Web multi-message replay contract: the request history is authoritative
 	// and the prompt is appended as the new user turn under the same lease.
 	ReplaceHistory []runtimetypes.Message
+	PromptPrefix   []runtimetypes.Message
 	// TurnPinnedTools 是本回合一次性工具叠加通道（skill tools-pin 已废除，
 	// /skill 不再填充；通道保留给未来经评审的回合级注入需求），
 	// 在稳定工具面冻结之后附加，不写回会话级稳定工具面。
@@ -722,6 +724,7 @@ func (a *SessionActor) SubmitPrompt(ctx context.Context, prompt string, runMeta 
 		RouteOverride:      opt.RouteOverride.Clone(),
 		TurnSystemMessages: cloneRuntimeMessages(opt.TurnSystemMessages),
 		ReplaceHistory:     cloneRuntimeMessages(opt.ReplaceHistory),
+		PromptPrefix:       cloneRuntimeMessages(opt.PromptPrefix),
 		TurnPinnedTools:    cloneRuntimeToolDefinitions(opt.TurnPinnedTools),
 		TriggerTurnAuto:    opt.TriggerTurnAuto,
 		TurnIDSelected:     opt.TurnIDSelected,
@@ -911,6 +914,7 @@ func (a *SessionActor) SubmitBackgroundPromptWithReceipt(ctx, runCtx context.Con
 		RouteOverride:      opt.RouteOverride.Clone(),
 		TurnSystemMessages: cloneRuntimeMessages(opt.TurnSystemMessages),
 		ReplaceHistory:     cloneRuntimeMessages(opt.ReplaceHistory),
+		PromptPrefix:       cloneRuntimeMessages(opt.PromptPrefix),
 		TurnPinnedTools:    cloneRuntimeToolDefinitions(opt.TurnPinnedTools),
 		TriggerTurnAuto:    opt.TriggerTurnAuto,
 		mailboxInstruction: opt.mailboxInstruction,
@@ -1775,6 +1779,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	historyReplaced := false
 	if len(cmd.ReplaceHistory) > 0 {
 		session.ReplaceHistory(cmd.ReplaceHistory)
+		session.advanceWindow(cmd.ReplaceHistory)
 		historyReplaced = true
 	}
 	// Plan-review feedback recorded while plan mode is active is user input for
@@ -1803,10 +1808,15 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 			})
 		}
 	}
+	inputStart := len(session.History)
+	for _, input := range cmd.PromptPrefix {
+		StampMessageTurnID(&input, turnID)
+		session.AddMessage(input)
+	}
 	// An unanswered user row can already belong to a finalized turn. Re-keying
 	// it would change the projection but not its append-only canonical row.
 	last := session.LastMessage()
-	appendPrompt := shouldAppendUserPromptMessage(last, preparedPrompt)
+	appendPrompt := len(cmd.PromptPrefix) > 0 || shouldAppendUserPromptMessage(last, preparedPrompt)
 	resend := !appendPrompt && last != nil && prior.IsCurrentOrFinalizedTurn(runtimetypes.TurnID(*last))
 	promptIdentityRepaired := false
 	if cmd.TurnIDSelected != nil && !appendPrompt && !resend {
@@ -1819,8 +1829,27 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		// 与事件流的 id 空间分裂，前端按 turn 匹配实时占位与历史投影必然落空。
 		StampMessageTurnID(preparedPrompt, turnID)
 		session.AddMessage(*preparedPrompt)
+	} else if last != nil {
+		inputStart-- // CLI pre-write
 	}
-	if appendPrompt || resend || historyReplaced || promptIdentityRepaired || cmd.mailboxInstruction != nil {
+	// Admission owns the identity, including a CLI pre-write. Persist it
+	// before pre-turn compaction or a process restart can separate the two.
+	admitted := false
+	var appendedIDs []string
+	if inputs := session.History[inputStart:]; len(inputs) > 0 {
+		progress := session.RequestProgress()
+		next := progress.AdmitInputs(inputs...)
+		if appendPrompt {
+			for _, input := range inputs {
+				appendedIDs = append(appendedIDs, runtimetypes.MessageID(input))
+			}
+		}
+		admitted = len(next.Inputs) != len(progress.Inputs)
+		if admitted {
+			session.SetContext(historyguard.RequestProgressKey, next)
+		}
+	}
+	if admitted || appendPrompt || resend || historyReplaced || promptIdentityRepaired || cmd.mailboxInstruction != nil {
 		if err := a.persistSession(runCtx, session); err != nil {
 			a.releaseSessionRun(run)
 			acceptanceErr = err
@@ -1880,7 +1909,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	runCtx = a.withSessionTitle(runCtx, session, cmd, turnID, prompt)
 	// Keep a resend just like a CLI pre-write: even a step-one failure needs
 	// its own canonical row for the terminal capture receipt.
-	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendPrompt, run)
+	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendedIDs, run)
 }
 
 func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
@@ -1983,7 +2012,7 @@ func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
 	if cmd.mailbox != nil {
 		a.mailboxBudget.record(cmd.mailbox)
 	}
-	a.startSessionRun(runCtx, session, "", true, turnID, cmd.RunMeta, runRouteOverrideFromRunMeta(cmd.RunMeta), nil, reply, false, run)
+	a.startSessionRun(runCtx, session, "", true, turnID, cmd.RunMeta, runRouteOverrideFromRunMeta(cmd.RunMeta), nil, reply, nil, run)
 }
 
 func (a *SessionActor) handleApproveTool(cmd ApproveTool) {
@@ -2755,7 +2784,10 @@ func (a *SessionActor) applyConversationSnapshot(ctx context.Context, messages [
 	if err != nil {
 		return err
 	}
-	replaceSessionHistoryAndAdvancePromptCacheEpoch(session, messages)
+	session.ReplaceHistory(messages)
+	if len(messages) > 0 {
+		session.advanceWindow(messages)
+	}
 	session.MarkHistoryTruncated()
 	session.SetHeadOffset(0)
 	if err := a.persistSession(ctx, session); err != nil {
@@ -2790,7 +2822,10 @@ func (a *SessionActor) applyConversationPrefix(ctx context.Context, targetCount 
 	for i := 0; i < targetCount; i++ {
 		cloned[i] = *session.History[i].Clone()
 	}
-	replaceSessionHistoryAndAdvancePromptCacheEpoch(session, cloned)
+	session.ReplaceHistory(cloned)
+	if len(cloned) > 0 {
+		session.advanceWindow(cloned)
+	}
 	session.MarkHistoryTruncated()
 	session.SetHeadOffset(0)
 	if err := a.persistSession(ctx, session); err != nil {
@@ -3266,20 +3301,37 @@ func shouldRollbackFailedPrompt(execErr error, result *agent.Result, resume bool
 	return strings.TrimSpace(result.Output) == "" && len(result.Observations) == 0
 }
 
-func (a *SessionActor) rollbackLastUserPrompt(ctx context.Context, session *Session, prompt string) error {
-	if a == nil || session == nil {
+func (a *SessionActor) rollbackLastUserPrompt(ctx context.Context, session *Session, ids []string) error {
+	if a == nil || session == nil || len(ids) == 0 {
 		return nil
 	}
 	history := session.GetMessages()
-	if len(history) == 0 {
+	start := len(history) - len(ids)
+	if start < 0 {
 		return nil
 	}
-	last := history[len(history)-1]
-	if last.Role != "user" || last.Content != prompt {
-		return nil
+	p := session.RequestProgress()
+	// Only withdraw this exact, still-unconsumed submission. A later
+	// same-text input must not be mistaken for the failed one.
+	for i, msg := range history[start:] {
+		if runtimetypes.MessageID(msg) != ids[i] || !p.Inputs.Pending(msg) {
+			return nil
+		}
 	}
-	replaceSessionHistoryAndAdvancePromptCacheEpoch(session, history[:len(history)-1])
-	return a.persistSession(ctx, session)
+	next := session.CloneForMetadataUpdate()
+	replaceSessionHistoryAndAdvancePromptCacheEpoch(next, history[:start])
+	p.Inputs = maps.Clone(p.Inputs)
+	for _, id := range ids {
+		delete(p.Inputs, id)
+	}
+	next.SetContext(historyguard.RequestProgressKey, p)
+	next.MarkHistoryTruncatedAt(history[start], false, len(history)+256)
+	next.withdrawPrompt = true
+	if err := a.persistSession(ctx, next); err != nil {
+		return err
+	}
+	*session = *next
+	return nil
 }
 
 func countRuntimeChatContextTokens(llmRuntime *llm.LLMRuntime, messages []runtimetypes.Message) int {
@@ -3583,6 +3635,8 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		Provider:              compactProvider,
 		Model:                 compactModel,
 		History:               history,
+		Inputs:                session.RequestProgress().Inputs,
+		PendingInput:          true,
 		KeepRecentMessages:    keepRecent,
 		Phase:                 compactruntime.PhasePreTurn,
 		CountTokens:           a.llmRuntime.CountMessagesTokens,
@@ -3596,11 +3650,8 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	// Prefer the durable pre-turn checkpoint. The loop also checks before
 	// each model call for resumed runs and continuations within one turn.
 	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok && spec.AutoCompactRoundLimit > 0 {
-		if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
-			compactRequest.Force = session.RequestProgress().Get(provider, model).Count >= spec.AutoCompactRoundLimit
-		} else {
-			compactRequest.Force = historyguard.CountUserTurnsSinceCompaction(history) >= spec.AutoCompactRoundLimit
-		}
+		progress := session.RequestProgress()
+		compactRequest.Force = progress.LimitReached(history, progress.Get(provider, model), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
 		if compactRequest.Force {
 			compactRequest.TriggerReason = "user_turn_limit"
 			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
@@ -3668,16 +3719,14 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	// without the flag the store may treat it as a stale window and rebuild
 	// the projection from the append-only canonical transcript, resurrecting
 	// pre-compaction messages on the next Load (2026-10-13 incident).
-	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
+	undoHistory := session.ApplyCompactResult(result.ReplacementHistory, result)
 	// Explicit session compaction rewrites an already-cacheable prefix outside
 	// ReActLoop. Advance the same durable generation that RunWithSession reads
 	// before the replacement history can be persisted.
 	// Compact rewrites history in place; record parent/root lineage + generation
 	// as diagnostics without changing the user-visible title.
 	session.ApplyCompactTitleLineage(session.ID, rootTitleHint)
-	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
-		undoProgress()
 		undoHistory()
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()
@@ -3690,6 +3739,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		return nil
 	}
 
+	result.PublishCommitted()
+	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
+	historyguard.IndexWindow(session.visibleHistory()).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)
@@ -3834,6 +3886,7 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	}
 
 	manager := a.agent.GetContextManager()
+	RecoverCompactLedger(ctx, a.sessionStore, session, manager)
 	keepRecent := 0
 	cfg := a.agent.GetConfig()
 	if manager != nil {
@@ -3855,6 +3908,7 @@ func (a *SessionActor) runCompactWithTriggerReason(
 		Mode:                  requestedMode,
 		Force:                 true,
 		History:               session.GetMessages(),
+		Inputs:                session.RequestProgress().Inputs,
 		KeepRecentMessages:    keepRecent,
 		Phase:                 compactruntime.PhasePreTurn,
 		CountTokens:           a.llmRuntime.CountMessagesTokens,
@@ -3909,15 +3963,13 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	rootTitleHint := session.CompactRootTitleCandidate()
 	titleSnapshot := snapshotSessionTitleState(session)
 	// See the auto-compaction path above: persist the replacement verbatim.
-	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
+	undoHistory := session.ApplyCompactResult(result.ReplacementHistory, result)
 	// Keep explicit actor-side compaction on the same durable cache-generation
 	// lane as automatic ReAct session recovery.
 	// Compact rewrites history in place; record parent/root lineage + generation
 	// as diagnostics without changing the user-visible title.
 	session.ApplyCompactTitleLineage(session.ID, rootTitleHint)
-	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
-		undoProgress()
 		undoHistory()
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()
@@ -3930,6 +3982,9 @@ func (a *SessionActor) runCompactWithTriggerReason(
 		return nil, status, persistErr
 	}
 
+	result.PublishCommitted()
+	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
+	historyguard.IndexWindow(session.visibleHistory()).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)
@@ -4119,7 +4174,7 @@ func normalizedMetadataKeys(keys []string) []string {
 	return normalized
 }
 
-func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, prompt string, resume bool, turnID string, runMeta *team.RunMeta, routeOverride *RunRouteOverride, injection *turnInjection, reply chan SubmitResult, appendedPrompt bool, run *sessionRunControl) {
+func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, prompt string, resume bool, turnID string, runMeta *team.RunMeta, routeOverride *RunRouteOverride, injection *turnInjection, reply chan SubmitResult, appendedIDs []string, run *sessionRunControl) {
 	// Terminal synthesis must not execute instructions embedded in task
 	// reports. Restrict both the original lead and the independent retry,
 	// including a resumed turn, without changing the lead's next request.
@@ -4297,6 +4352,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			return
 		}
 	}
+	RecoverCompactLedger(runCtx, a.sessionStore, session, a.agent.GetContextManager())
 	// Re-apply plan mode after prepareRun so durable plan_mode context and
 	// session permission mode stay enforced for this turn.
 	a.applyDurablePlanModeToRun(runCtx, session)
@@ -4559,8 +4615,8 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		logicalEpisodeID := strings.TrimSpace(run.episodeID)
 		if a.sessionRunOwned(run) {
 			finalizeCtx := withSessionRunControl(context.Background(), run)
-			if !approvalDetached && shouldRollbackFailedPrompt(execErr, result, resume, appendedPrompt) {
-				if rollbackErr := a.rollbackLastUserPrompt(finalizeCtx, session, prompt); rollbackErr != nil &&
+			if !approvalDetached && shouldRollbackFailedPrompt(execErr, result, resume, len(appendedIDs) > 0) {
+				if rollbackErr := a.rollbackLastUserPrompt(finalizeCtx, session, appendedIDs); rollbackErr != nil &&
 					!errors.Is(rollbackErr, errSessionRunSuperseded) && execErr == nil {
 					execErr = rollbackErr
 				}
@@ -5269,7 +5325,7 @@ func (a *SessionActor) persistPreparedSession(ctx context.Context, session *Sess
 			// An ordinary checkpoint can append canonical rows on the hook's
 			// clone. The shorter builder window cannot tell the next compaction
 			// how many rows this actor has already committed.
-			liveSession.CanonicalMessageCount = session.CanonicalMessageCount
+			liveSession.AdoptHistoryCommit(session)
 			if liveSession.HistoryReplaced {
 				liveSession.ClearHistoryReplaced()
 			}
@@ -5496,7 +5552,7 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 			if err := a.persistSession(ctx, snapshot); err != nil {
 				return err
 			}
-			session.CanonicalMessageCount = snapshot.CanonicalMessageCount
+			session.AdoptHistoryCommit(snapshot)
 			session.HeadOffset = 0
 			return nil
 		}
@@ -5521,14 +5577,14 @@ func (a *SessionActor) historyCheckpointLoopConfig(routeOverride *RunRouteOverri
 				reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if loaded, loadErr := a.sessionStore.Load(reloadCtx, session.ID); loadErr == nil && loaded != nil {
 					session.ReplaceHistory(loaded.GetMessages())
-					session.CanonicalMessageCount = loaded.CanonicalMessageCount
+					session.AdoptHistoryCommit(loaded)
 				}
 				cancel()
 			}
 			return fmt.Errorf("%w: %w", errMailboxTranscriptCommit, err)
 		}
 		session.ReplaceHistory(snapshot.GetMessages())
-		session.CanonicalMessageCount = snapshot.CanonicalMessageCount
+		session.AdoptHistoryCommit(snapshot)
 		return nil
 	}
 	// Context ledger wiring (2026-10-11 incident): the loop reports one
@@ -6282,7 +6338,7 @@ func (a *SessionActor) startPendingBatchRecoveryRun(ctx context.Context, session
 			a.finishPendingBatchRecovery(session, turnID, context.Canceled, run)
 			return
 		}
-		a.startSessionRun(withSessionRunControl(context.Background(), run), session, "", true, turnID, runMeta, runRouteOverrideFromRunMeta(runMeta), nil, nil, false, run)
+		a.startSessionRun(withSessionRunControl(context.Background(), run), session, "", true, turnID, runMeta, runRouteOverrideFromRunMeta(runMeta), nil, nil, nil, run)
 	}()
 }
 

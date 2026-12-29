@@ -41,6 +41,7 @@ type agentChatActorRun struct {
 	RouteAttempted        bool
 	RouteCandidates       []*skill.RouteResult
 	ReplaceHistory        []runtimetypes.Message
+	PromptPrefix          []runtimetypes.Message
 }
 
 // runAgentChatViaSessionActor is the Web adapter for the durable actor core.
@@ -253,6 +254,7 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 		RouteOverride:      routeOverride,
 		TurnSystemMessages: turnSystemMessages,
 		ReplaceHistory:     run.ReplaceHistory,
+		PromptPrefix:       run.PromptPrefix,
 		TurnIDSelected:     bindTurn,
 	})
 	// SubmitPrompt may return on cancellation while its command is still

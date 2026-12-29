@@ -3966,10 +3966,16 @@ func (b *chatRuntimeEventBridge) eventLogFilePath() string {
 	if b.eventLogPathOverride != "" {
 		return b.eventLogPathOverride
 	}
-	if b.session == nil || b.session.Logger == nil {
+	if b.session == nil {
 		return ""
 	}
-	logger := b.session.Logger
+	return chatRuntimeEventLogPath(b.session.Logger)
+}
+
+func chatRuntimeEventLogPath(logger *ChatLogger) string {
+	if logger == nil {
+		return ""
+	}
 	dir := logger.RuntimeEventsDir()
 	if dir == "" {
 		return ""
@@ -7514,9 +7520,19 @@ func (b *chatRuntimeEventBridge) applyLLMRequestStatus(event runtimeevents.Event
 	if b == nil || b.session == nil || !b.isPrimarySessionEvent(event) {
 		return
 	}
+	if _, versioned := event.Payload["window_id"]; versioned {
+		progress := chatRequestProgress(b.session)
+		window := firstPositivePayloadInt(event.Payload, "window_id")
+		if window < progress.WindowID || (window == progress.WindowID &&
+			firstPositivePayloadInt(event.Payload, "window_revision") < progress.Revision) {
+			return // a late usage report cannot restore a pre-compact anchor
+		}
+	}
 	switch event.Type {
+	case "context.window.updated":
+		applyChatRequestProgress(b.session, event)
 	case runtimechat.EventLLMRequestStarted, "llm.request.started":
-		applyChatRequestProgress(b.session, event.SessionID, event.Payload)
+		applyChatRequestProgress(b.session, event)
 		if messageCount := firstPositivePayloadInt(event.Payload, "message_count"); messageCount > 0 {
 			applyChatStatusMessageCount(b.session, messageCount, true)
 		}
@@ -7524,7 +7540,7 @@ func (b *chatRuntimeEventBridge) applyLLMRequestStatus(event runtimeevents.Event
 		windowTokens := firstPositivePayloadInt(event.Payload, "context_window_tokens", "max_context_tokens", "model_capability_max_context_tokens", "provider_context_limit")
 		applyChatTurnContextTokens(b.session, promptTokens, windowTokens, true)
 	case runtimechat.EventLLMRequestFinished, "llm.request.finished":
-		applyChatRequestProgress(b.session, event.SessionID, event.Payload)
+		applyChatRequestProgress(b.session, event)
 		windowTokens := firstPositivePayloadInt(event.Payload, "context_window_tokens", "max_context_tokens", "model_capability_max_context_tokens", "provider_context_limit")
 		applyChatTurnContextTokens(b.session, 0, windowTokens, true)
 		cacheReadTokens := firstPositivePayloadInt(event.Payload, "usage_cache_read_tokens", "usage_cached_tokens", "cached_tokens", "cache_read_input_tokens")
@@ -7565,7 +7581,17 @@ func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.E
 		return
 	}
 	switch event.Type {
-	case runtimechat.EventSessionCompactCompleted:
+	case "context.mid_turn_compact.completed", "context.pre_turn_compact.completed", runtimechat.EventSessionCompactCompleted:
+		if payloadBoolValue(event.Payload, "prompt_only") {
+			return
+		}
+		if _, ok := event.Payload["window_id"]; ok {
+			window := firstPositivePayloadInt(event.Payload, "window_id")
+			current := chatRequestProgress(b.session)
+			if window < current.WindowID || (window == current.WindowID && current.Revision > 0) {
+				return // Do not reset a newer request's provider usage anchor.
+			}
+		}
 		contextTokens := firstPositivePayloadInt(event.Payload, "token_after", "context_prompt_tokens", "prompt_tokens_after")
 		windowTokens := firstPositivePayloadInt(event.Payload, "max_context_tokens", "context_window_tokens")
 		b.session.TurnContextTokenCount = 0
@@ -7575,13 +7601,18 @@ func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.E
 		// pre-compaction provider anchor) from the store, so token_after and the
 		// anchor invalidation must land AFTER it: otherwise
 		// restoreChatContextTokenUsage restores the stale anchor value.
-		if err := syncRuntimeSessionBackIntoCLI(b.session); err != nil {
-			logpkg.Debugf("failed to sync session after compact completed: %v", err)
+		if event.Type == runtimechat.EventSessionCompactCompleted {
+			// The actor owns the write. Never echo a stale UI snapshot into
+			// storage while its next business request is already in flight.
+			if err := restoreRuntimeSessionIntoCLI(b.session); err != nil {
+				logpkg.Debugf("failed to sync session after compact completed: %v", err)
+			}
+			refreshChatTitleMetadata(b.session)
 		}
-		refreshChatTitleMetadata(b.session)
+		applyChatRequestProgress(b.session, event)
+		clearChatRuntimeSessionContextAnchor(b.session)
 		if contextTokens > 0 {
 			applyChatContextTokensReset(b.session, contextTokens, windowTokens, true)
-			clearChatRuntimeSessionContextAnchor(b.session)
 		} else if b.session.Interaction != nil {
 			b.session.Interaction.RefreshStatus("")
 		}

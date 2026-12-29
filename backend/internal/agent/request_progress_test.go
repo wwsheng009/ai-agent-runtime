@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,8 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("progress")}
 	bus := events.NewBus()
 	a.SetEventBus(bus)
-	var started, finished []events.Event
+	var started, finished, updates []events.Event
+	bus.Subscribe("context.window.updated", func(event events.Event) { updates = append(updates, event) })
 	bus.Subscribe("llm.request.started", func(event events.Event) { started = append(started, event) })
 	bus.Subscribe("llm.request.finished", func(event events.Event) { finished = append(finished, event) })
 	loop := NewReActLoop(a, runtime, &LoopReActConfig{EnableToolCalls: true})
@@ -50,8 +52,13 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, started, 4)
 	require.Len(t, finished, 4)
+	require.NotEmpty(t, updates)
+	require.Equal(t, 2, updates[len(updates)-1].Payload["window_users"])
+	require.Equal(t, 4, updates[len(updates)-1].Payload["window_assistants"])
 	users, assistants := 0, 0
 	for i := range started {
+		require.Equal(t, []int{1, 1, 2, 2}[i], started[i].Payload["window_users"])
+		require.Equal(t, i, started[i].Payload["window_assistants"])
 		source := []string{"user", "assistant", "user", "assistant"}[i]
 		require.Equal(t, source, started[i].Payload["compact_request_source"])
 		require.Equal(t, users, started[i].Payload["compact_user_requests"])
@@ -66,6 +73,8 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 		require.NotEmpty(t, started[i].Payload["llm_request_id"])
 		require.Equal(t, started[i].Payload["llm_request_id"], finished[i].Payload["llm_request_id"])
 		require.Equal(t, i+1, started[i].Payload["compact_request_number"])
+		require.Equal(t, i, started[i].Payload["window_revision"])
+		require.Equal(t, i+1, finished[i].Payload["window_revision"])
 		require.Equal(t, i+1, finished[i].Payload["compact_request_count"])
 		require.Equal(t, 0, started[i].Payload["compact_request_generation"])
 		require.Equal(t, 0, finished[i].Payload["compact_request_generation"])
@@ -96,6 +105,15 @@ func TestRequestProgressReActResumeAndMidTurn(t *testing.T) {
 	a := NewAgentWithLLM(&Config{Name: "test", Provider: p, Model: m, DefaultMaxTokens: 256},
 		&MockSequenceMCPManager{output: "evidence"}, runtime)
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("progress")}
+	bus := events.NewBus()
+	a.SetEventBus(bus)
+	var started, finished events.Event
+	bus.Subscribe("llm.request.started", func(e events.Event) { started = e })
+	bus.Subscribe("llm.request.finished", func(e events.Event) { finished = e })
+	var checkpoints []events.Event
+	for _, kind := range []string{"context.mid_turn_compact.completed", "context.pre_turn_compact.completed"} {
+		bus.Subscribe(kind, func(e events.Event) { checkpoints = append(checkpoints, e) })
+	}
 	run := func(prompt, want string, users, assistants, generation int) {
 		t.Helper()
 		// A new loop must recover counters from the session, not loop state.
@@ -110,6 +128,16 @@ func TestRequestProgressReActResumeAndMidTurn(t *testing.T) {
 		require.Equal(t, users, item.UserRequests)
 		require.Equal(t, assistants, item.AssistantRequests)
 		require.Equal(t, generation, item.Generation)
+		require.True(t, item.HasBreakdown())
+		require.Len(t, checkpoints, generation)
+		if generation > 0 {
+			checkpoint := checkpoints[generation-1].Payload
+			require.Equal(t, checkpoint["retained_turns"], checkpoint["window_users"].(int)+checkpoint["window_assistants"].(int))
+			for _, e := range []events.Event{checkpoints[generation-1], started, finished} {
+				require.Equal(t, generation, e.Payload["compact_request_generation"])
+				require.Equal(t, generation, e.Payload["window_id"])
+			}
+		}
 	}
 	run("First question", "First answer.", 1, 0, 0)
 	run("Investigate the failure", "Second answer.", 0, 1, 1)
@@ -122,4 +150,64 @@ func TestRequestProgressReActResumeAndMidTurn(t *testing.T) {
 	}
 	require.Contains(t, joinedMessageContents(provider.requests[3].Messages), "inspected the log")
 	require.Contains(t, joinedMessageContents(provider.requests[6].Messages), "Finish")
+}
+
+func TestRequestProgressFailedPromptRecoveredOnContinue(t *testing.T) {
+	const p, m = "test-provider", "test-model"
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: p, DefaultModel: m, MaxRetries: 0})
+	provider := &RetrySequenceLLMProvider{name: p, errs: []error{errors.New("HTTP 400: invalid request")}}
+	require.NoError(t, rt.RegisterProvider(p, provider))
+	a := NewAgentWithLLM(&Config{Name: "test", Provider: p, Model: m, DefaultMaxTokens: 256}, nil, rt)
+	session := &testContextHistorySession{testHistorySession: newTestHistorySession("progress")}
+	snapshot := func() historyguard.RequestProgress {
+		raw, _ := session.GetContext(historyguard.RequestProgressKey)
+		return historyguard.DecodeRequestProgress(session.id, raw)
+	}
+	_, err := NewReActLoop(a, rt, &LoopReActConfig{}).RunWithSession(t.Context(), "retry me", session)
+	require.Error(t, err)
+	row := session.GetMessages()[0]
+	require.True(t, snapshot().Inputs.Pending(row))
+	require.Zero(t, snapshot().Get(p, m).Count)
+	for i := range 2 {
+		_, err := NewReActLoop(a, rt, &LoopReActConfig{}).ContinueWithSession(t.Context(), session)
+		require.NoError(t, err)
+		require.True(t, snapshot().Inputs[types.MessageID(row)])
+		require.Equal(t, 1, snapshot().Get(p, m).UserRequests)
+		require.Equal(t, i, snapshot().Get(p, m).AssistantRequests)
+		require.Equal(t, 1, historyguard.IndexWindow(session.GetMessages()).Users)
+	}
+}
+
+func TestRequestProgressLiveBatchAtToolBoundary(t *testing.T) {
+	const p, m = "test-provider", "test-model"
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: p, DefaultModel: m})
+	provider := &SequenceLLMProvider{name: p, defaultModel: m,
+		responses: []*llm.LLMResponse{
+			{Model: m, ToolCalls: []types.ToolCall{{ID: "read-1", Name: "read_logs", Args: map[string]any{"path": "test.log"}}}},
+			{Model: m, Content: "done"},
+		}}
+	require.NoError(t, rt.RegisterProvider(p, provider))
+	a := NewAgentWithLLM(&Config{Name: "test", Provider: p, Model: m, DefaultMaxTokens: 256},
+		&MockSequenceMCPManager{output: "ok"}, rt)
+	session := &testContextHistorySession{testHistorySession: newTestHistorySession("progress")}
+	injected := false
+	loop := NewReActLoop(a, rt, &LoopReActConfig{EnableToolCalls: true, LiveUserInputSource: func() LiveUserInputBatch {
+		if len(provider.requests) != 1 || injected {
+			return LiveUserInputBatch{}
+		}
+		injected = true
+		return LiveUserInputBatch{Inputs: []string{"same", "same"}}
+	}})
+	_, err := loop.RunWithSession(t.Context(), "read", session)
+	require.NoError(t, err)
+	require.True(t, injected)
+	raw, _ := session.GetContext(historyguard.RequestProgressKey)
+	progress := historyguard.DecodeRequestProgress(session.id, raw)
+	require.Equal(t, 2, progress.Get(p, m).UserRequests)
+	require.Zero(t, progress.Get(p, m).AssistantRequests)
+	require.Len(t, progress.Inputs, 3)
+	for _, consumed := range progress.Inputs {
+		require.True(t, consumed)
+	}
+	require.Equal(t, 3, historyguard.IndexWindow(session.GetMessages()).Users)
 }

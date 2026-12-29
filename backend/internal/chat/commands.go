@@ -32,6 +32,8 @@ type SubmitPrompt struct {
 	TurnSystemMessages []runtimetypes.Message
 	// ReplaceHistory replaces the durable history before the prompt is appended.
 	ReplaceHistory []runtimetypes.Message
+	// PromptPrefix holds other user submissions in this same request.
+	PromptPrefix []runtimetypes.Message
 	// TurnPinnedTools 是本回合一次性工具叠加通道（skill tools-pin 已废除，
 	// /skill 不再填充；通道保留给未来经评审的回合级注入需求），只影响本次
 	// run，不写回会话级稳定工具面。

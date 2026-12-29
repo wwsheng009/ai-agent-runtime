@@ -47,11 +47,60 @@ func TestRequestProgressToolLoop(t *testing.T) {
 		require.Equal(t, 1, snapshots[0].Count)
 		require.Equal(t, 1, snapshots[0].UserRequests)
 		require.Zero(t, snapshots[1].Count)
-		require.True(t, snapshots[1].HasBreakdown())
+		require.Zero(t, snapshots[1].UserRequests)
+		require.Zero(t, snapshots[1].AssistantRequests)
 		require.Equal(t, 1, snapshots[2].Count)
 		require.Zero(t, snapshots[2].UserRequests)
 		require.Equal(t, 1, snapshots[2].AssistantRequests)
+		require.True(t, snapshots[2].HasBreakdown())
 		require.Equal(t, 1, snapshots[2].Generation)
 		require.Equal(t, "summary", provider.requests[1].Messages[0].Content)
 	}
+}
+
+func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
+	history := []types.Message{*types.NewUserMessage("one"), *types.NewUserMessage("two")}
+	for range 76 {
+		history = append(history, *types.NewAssistantMessage("progress"))
+	}
+	provider := &fakeProviderTurnExecutor{responses: []*ProviderTurnResponse{
+		{Message: &types.Message{Role: "assistant", ToolCalls: []types.ToolCall{
+			{ID: "left", Name: "read"}, {ID: "right", Name: "read"},
+		}}},
+		{Message: types.NewAssistantMessage("done")},
+	}}
+	tools := &fakeToolExecutor{results: map[string]ToolResult{"read": {Content: "ok"}}}
+	var progress historyguard.RequestProgress
+	commits := 0
+	out, err := ExecuteToolLoop(t.Context(), ToolLoopRequest{
+		History: history, Prompt: "three", Provider: provider, ToolExecutor: tools,
+		ResolvedProvider: "p", ResolvedModel: "m", ModelCapabilityAutoCompactRoundLimit: 80,
+		OnRequestProgress: func(p historyguard.RequestProgress) { progress = p },
+		HistoryCompactor: func(ctx context.Context, h []types.Message) ([]types.Message, bool, error) {
+			require.Equal(t, "user_turn_limit", HistoryCompactionReason(ctx))
+			require.Len(t, provider.requests, 1)
+			require.Len(t, tools.calls, 2)
+			require.Len(t, h, 82)
+			require.Equal(t, "left", h[80].ToolCallID)
+			require.Equal(t, "right", h[81].ToolCallID)
+			w := historyguard.IndexWindow(h)
+			require.Equal(t, 3, w.Users)
+			require.Equal(t, 77, w.Assistants)
+			next := append([]types.Message{{Role: "user", Metadata: types.Metadata{"context_stage": "compaction"}}}, h[78:]...)
+			require.True(t, StageHistoryCommit(ctx, func(context.Context) (historyguard.RequestProgress, error) {
+				commits++
+				return progress.Replaced(next), nil
+			}))
+			return next, true, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, commits)
+	require.Len(t, provider.requests, 2)
+	require.Equal(t, 1, progress.WindowID)
+	require.Equal(t, 2, progress.RetainedTurns)
+	item := progress.Get("p", "m")
+	require.Equal(t, 1, item.AssistantRequests)
+	require.Zero(t, item.UserRequests)
+	require.Equal(t, 3, historyguard.SelectProgress(historyguard.IndexWindow(out.History), item, "turn", 80).Total)
 }

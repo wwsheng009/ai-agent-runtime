@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,7 +41,9 @@ import (
 // v3: sessions 清理谓词索引（expires_at,id）/（updated_at,id）。没有索引时
 // Cleanup 退化为全表扫描 + 临时 B 树排序，在 WASM SQLite 上会长时间占满
 // 单连接；更糟的是“选得出、删不掉”的脏行会让循环无限重扫（见 Cleanup 注释）。
-const sqliteSessionSchemaVersion = 7
+// v8: persist compact refresh intents with the replacement projection.
+// v9: independently retry checkpoint and fact delivery after a crash.
+const sqliteSessionSchemaVersion = 9
 
 // sqliteSessionSelectColumns is the metadata projection used by session reads.
 // last_activity_at is derived from the newest canonical message instead of
@@ -623,6 +626,28 @@ func (s *SQLiteSessionStorage) migrateSchema(ctx context.Context) error {
 			session_id TEXT PRIMARY KEY,
 			revision INTEGER NOT NULL DEFAULT 1
 		);
+	CREATE TABLE IF NOT EXISTS session_compact_refresh_outbox (
+		operation_id TEXT PRIMARY KEY,
+		project_key TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		session_generation INTEGER NOT NULL,
+		phase TEXT NOT NULL,
+		reason TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_compact_refresh_destination
+		ON session_compact_refresh_outbox(project_key, user_id);
+	CREATE INDEX IF NOT EXISTS idx_compact_refresh_session
+		ON session_compact_refresh_outbox(session_id);
+	CREATE TABLE IF NOT EXISTS session_compact_ledger_outbox (
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		session_generation INTEGER NOT NULL,
+		user_id TEXT NOT NULL,
+		operation_id TEXT NOT NULL,
+		destination TEXT NOT NULL,
+		payload BLOB NOT NULL,
+		PRIMARY KEY (session_id, session_generation, operation_id)
+	);
 	CREATE TABLE IF NOT EXISTS session_turn_capture_receipts (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -908,6 +933,14 @@ func (s *SQLiteSessionStorage) SaveWithTurnCapture(ctx context.Context, session 
 	return s.save(ctx, session, &receipt)
 }
 
+// Keep storage-owned versions and one-shot flags private until COMMIT.
+// History is read-only; unlike Clone this does not copy the transcript.
+func stageSQLiteWrite(live *Session) *Session {
+	staged := *live
+	staged.Metadata.Context = maps.Clone(live.Metadata.Context)
+	return &staged
+}
+
 func (s *SQLiteSessionStorage) save(ctx context.Context, session *Session, receipt *TurnCaptureReceipt) (TurnCaptureReceipt, error) {
 	if session == nil {
 		return TurnCaptureReceipt{}, ErrInvalidSession
@@ -942,6 +975,8 @@ func (s *SQLiteSessionStorage) save(ctx context.Context, session *Session, recei
 	if err != nil {
 		return TurnCaptureReceipt{}, fmt.Errorf("begin save session: %w", err)
 	}
+	live := session
+	session = stageSQLiteWrite(live)
 	committed := false
 	var storedProjection []types.Message
 	defer func() {
@@ -969,6 +1004,9 @@ func (s *SQLiteSessionStorage) save(ctx context.Context, session *Session, recei
 			return TurnCaptureReceipt{}, err
 		}
 	}
+	if err := insertCompactIntentsTx(ctx, tx, session); err != nil {
+		return TurnCaptureReceipt{}, err
+	}
 	if receipt != nil {
 		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, session.ID, *receipt)
 		if err != nil {
@@ -980,7 +1018,9 @@ func (s *SQLiteSessionStorage) save(ctx context.Context, session *Session, recei
 		return TurnCaptureReceipt{}, fmt.Errorf("commit save session: %w", err)
 	}
 	committed = true
+	s.bindCommittedIntents(session)
 	applyStoredPromptProjection(session, storedProjection)
+	*live = *session
 	if receipt == nil {
 		return TurnCaptureReceipt{}, nil
 	}
@@ -1017,6 +1057,8 @@ func (s *SQLiteSessionStorage) update(ctx context.Context, session *Session, rec
 	if err != nil {
 		return TurnCaptureReceipt{}, fmt.Errorf("begin update session: %w", err)
 	}
+	live := session
+	session = stageSQLiteWrite(live)
 	committed := false
 	var storedProjection []types.Message
 	defer func() {
@@ -1040,6 +1082,9 @@ func (s *SQLiteSessionStorage) update(ctx context.Context, session *Session, rec
 	if err := s.updateSessionTx(ctx, tx, session, &storedProjection); err != nil {
 		return TurnCaptureReceipt{}, err
 	}
+	if err := insertCompactIntentsTx(ctx, tx, session); err != nil {
+		return TurnCaptureReceipt{}, err
+	}
 	if receipt != nil {
 		committedReceipt, err := s.insertTurnCaptureReceiptTx(ctx, tx, session.ID, *receipt)
 		if err != nil {
@@ -1051,7 +1096,9 @@ func (s *SQLiteSessionStorage) update(ctx context.Context, session *Session, rec
 		return TurnCaptureReceipt{}, fmt.Errorf("commit update session: %w", err)
 	}
 	committed = true
+	s.bindCommittedIntents(session)
 	applyStoredPromptProjection(session, storedProjection)
+	*live = *session
 	if receipt == nil {
 		return TurnCaptureReceipt{}, nil
 	}
@@ -1072,7 +1119,35 @@ func canonicalWriteSource(session *Session) *Session {
 	return &source
 }
 
+// The host may filter or rebuild a candidate after preflight. Check the final
+// batch against the pre-replacement transcript, including on the first Save.
+func validateCompactInputs(session *Session, incoming historyguard.RequestProgress) error {
+	source := session.writeSource
+	if !session.HistoryReplaced || source == nil || len(source.inputs) == 0 {
+		return nil
+	}
+	if err := source.inputs.ValidateReplacement(session.compactionTranscript, session.visibleHistory()); err != nil {
+		return err
+	}
+	for id, done := range source.inputs {
+		consumed, known := incoming.Inputs[id]
+		if !done && (!known || consumed) {
+			return fmt.Errorf("compaction cannot consume pending input")
+		}
+		if done && known && !consumed {
+			return fmt.Errorf("compaction cannot rearm consumed input")
+		}
+	}
+	return nil
+}
+
 func (s *SQLiteSessionStorage) createSessionTx(ctx context.Context, tx *sql.Tx, session *Session, storedProjection *[]types.Message) error {
+	if session.HistoryReplaced {
+		if err := validateCompactInputs(session, session.RequestProgress()); err != nil {
+			return err
+		}
+	}
+	session.Metadata.HistoryRevision, session.Metadata.HistoryFloor = 1, 0
 	if err := s.upsertSessionMetadataTx(ctx, tx, session, 0); err != nil {
 		return err
 	}
@@ -1102,10 +1177,68 @@ func (s *SQLiteSessionStorage) createSessionTx(ctx context.Context, tx *sql.Tx, 
 
 func (s *SQLiteSessionStorage) updateSessionTx(ctx context.Context, tx *sql.Tx, session *Session, storedProjection *[]types.Message) error {
 	promptEncoder := newPromptPayloadEncoder()
-	count, err := canonicalMessageCountTx(ctx, tx, session.ID)
+	stored, err := loadSQLiteSessionMetadataTx(ctx, tx, session.ID)
 	if err != nil {
 		return err
 	}
+	count := stored.CanonicalMessageCount
+	saved, incoming := stored.RequestProgress(), session.RequestProgress()
+	version := stored.Metadata.HistoryRevision
+	rewriting := session.HistoryReplaced || session.HistoryTruncated || incoming.WindowID > saved.WindowID
+	// Zero is a real version for a legacy row, never a wildcard.
+	if session.Metadata.HistoryRevision < stored.Metadata.HistoryFloor ||
+		(rewriting && session.Metadata.HistoryRevision != version) ||
+		(session.SessionGeneration > 0 && session.SessionGeneration != stored.SessionGeneration) {
+		return fmt.Errorf("stale session source: reload session history")
+	}
+	session.SessionGeneration = stored.SessionGeneration
+	if source := session.writeSource; source != nil {
+		// Check the source, never the candidate: pending transcript rows and
+		// a growing retained tail can both inflate CanonicalMessageCount.
+		// A throttled checkpoint may be ahead of storage, never behind it.
+		if source.window != saved.WindowID || source.revision < saved.Revision ||
+			source.historyRevision != version ||
+			source.epoch < contextIntValue(stored.Metadata.Context, agent.PromptCacheEpochSessionContextKey) {
+			return fmt.Errorf("stale session source: reload session window")
+		}
+		// A previously written row may have been admitted without appending
+		// a row or completing a request. Neither count alone detects this.
+		for id, done := range saved.Inputs {
+			if local, known := source.inputs[id]; !known || (done && !local) {
+				return fmt.Errorf("stale session source: reload input consumption")
+			}
+		}
+		if err := validateCompactInputs(session, incoming); err != nil {
+			return err
+		}
+	}
+	if session.HistoryReplaced && session.compactionTranscript != nil {
+		// A competing replacement, clear or append invalidates this candidate.
+		// Check before writing even one pending transcript row.
+		if incoming.WindowID != saved.WindowID+1 {
+			return fmt.Errorf("stale compaction source: reload session window")
+		}
+	} else if saved.WindowID > incoming.WindowID {
+		if count == 0 || session.HistoryTruncated || session.HistoryReplaced {
+			return fmt.Errorf("stale session window: reload before writing")
+		}
+		// A display sync may carry additional user rows. Preserve the stored
+		// window; the bounded projection logic below appends only new rows.
+		session.SetContext(historyguard.RequestProgressKey, saved)
+		session.SetContext(agent.PromptCacheEpochSessionContextKey, contextIntValue(stored.Metadata.Context, agent.PromptCacheEpochSessionContextKey))
+	} else if saved.WindowID == incoming.WindowID {
+		if session.withdrawPrompt {
+			// A failed send withdraws one admission, not the entire window.
+			if session.HistoryTruncateAnchor == nil || saved.Inputs[types.MessageID(*session.HistoryTruncateAnchor)] {
+				return fmt.Errorf("cannot withdraw a consumed input")
+			}
+		} else if session.HistoryTruncated {
+			session.advanceWindow(session.visibleHistory())
+		} else if merged := saved.Merge(incoming); merged.Revision > 0 || merged.WindowID > 0 || len(merged.Inputs) > 0 {
+			session.SetContext(historyguard.RequestProgressKey, merged)
+		}
+	}
+	projectionRewritten := false
 	if session.HistoryLoaded {
 		// A deliberate rewind (backtrack / checkpoint restore) hands over a
 		// shorter history and marks it as truncated. Delete the canonical rows
@@ -1269,6 +1402,7 @@ WHERE session_id = ?
 						}
 					}
 				}
+				projectionRewritten = true
 				projection, err := s.buildPromptProjection(source)
 				if err != nil {
 					return err
@@ -1277,6 +1411,22 @@ WHERE session_id = ?
 					return err
 				}
 				*storedProjection = encodedMessages(projection)
+			}
+		}
+	}
+	current := session.RequestProgress()
+	if count != stored.CanonicalMessageCount || rewriting || projectionRewritten || current.Revision != saved.Revision ||
+		!maps.Equal(current.Inputs, saved.Inputs) || session.HeadOffset != stored.HeadOffset ||
+		contextIntValue(session.Metadata.Context, agent.PromptCacheEpochSessionContextKey) != contextIntValue(stored.Metadata.Context, agent.PromptCacheEpochSessionContextKey) {
+		version++
+	}
+	session.Metadata.HistoryRevision = version
+	session.Metadata.HistoryFloor = stored.Metadata.HistoryFloor
+	if session.HistoryTruncated || (current.WindowID > saved.WindowID && !session.HistoryReplaced) {
+		session.Metadata.HistoryFloor = version
+		if !session.withdrawPrompt {
+			if err := discardCompactIntentsTx(ctx, tx, session.ID); err != nil {
+				return err
 			}
 		}
 	}
@@ -1301,6 +1451,7 @@ WHERE session_id = ?
 	// the same in-memory session (e.g. an exit sync holding a stale window) can
 	// never truncate canonical rows again.
 	session.HistoryTruncated = false
+	session.withdrawPrompt = false
 	session.HistoryTruncateAnchor = nil
 	session.HistoryTruncateKeepAnchor = false
 	session.HistoryTruncateSearchLimit = 0
@@ -1335,15 +1486,8 @@ func preserveCompactionWindowTx(ctx context.Context, tx *sql.Tx, session *Sessio
 		// A UI snapshot may have observed the checkpoint but missed later
 		// replies. Counters advance independently per provider/model; never
 		// add overlapping snapshots or erase a newer count on another model.
-		progress := session.RequestProgress()
-		for _, saved := range stored.RequestProgress().Models {
-			current := progress.Get(saved.Provider, saved.Model)
-			if saved.Generation > current.Generation ||
-				(saved.Generation == current.Generation && saved.Count > current.Count) {
-				progress = progress.With(saved)
-			}
-		}
-		if len(progress.Models) > 0 {
+		progress := stored.RequestProgress().Merge(session.RequestProgress())
+		if len(progress.Models) > 0 || progress.WindowID > 0 || len(progress.Inputs) > 0 {
 			session.SetContext(historyguard.RequestProgressKey, progress)
 		}
 	}
@@ -2207,6 +2351,7 @@ func (s *SQLiteSessionStorage) upsertSessionMetadataTx(ctx context.Context, tx *
 	default:
 		return fmt.Errorf("read session generation: %w", err)
 	}
+	session.SessionGeneration = sessionGeneration
 	metadataJSON, err := json.Marshal(session.Metadata)
 	if err != nil {
 		return fmt.Errorf("encode session metadata: %w", err)
@@ -2291,11 +2436,21 @@ func (s *SQLiteSessionStorage) Load(ctx context.Context, sessionID string) (*Ses
 	if sessionID == "" {
 		return nil, ErrInvalidSession
 	}
-	session, err := s.LoadMetadata(ctx, sessionID)
+	// Pin metadata, prompt and the optional canonical repairs to one WAL
+	// snapshot. Never borrow a second connection while holding this read tx.
+	tx, err := sqliteutil.BeginReadTx(ctx, s.readPoolHandle())
+	if err != nil {
+		return nil, fmt.Errorf("begin session snapshot: %w", err)
+	}
+	defer tx.Rollback()
+	session, err := loadSQLiteSessionMetadataTx(ctx, tx, sessionID)
+	if err == sql.ErrNoRows {
+		return nil, ErrSessionNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
-	history, err := s.loadPromptMessages(ctx, sessionID)
+	history, err := readPromptMessages(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -2304,12 +2459,12 @@ func (s *SQLiteSessionStorage) Load(ctx context.Context, sessionID string) (*Ses
 	// Rebuild the model-visible history from the canonical transcript so those
 	// sessions regain the request messages the cap silently dropped. Sessions
 	// with a real compaction checkpoint are left untouched.
-	if healed, healErr := s.healLegacyTruncatedProjection(ctx, session, history); healErr != nil {
+	if healed, healErr := s.healLegacyTruncatedProjection(ctx, tx, session, history); healErr != nil {
 		logpkg.Debugf("[session-history] legacy projection self-heal skipped: session=%s err=%v", sessionID, healErr)
 	} else if healed != nil {
 		history = healed
 	}
-	if healed, healErr := s.healCompactedToolProjection(ctx, s.readPoolHandle(), sessionID, history); healErr != nil {
+	if healed, healErr := s.healCompactedToolProjection(ctx, tx, sessionID, history); healErr != nil {
 		logpkg.Debugf("[session-history] tool projection repair skipped: session=%s err=%v", sessionID, healErr)
 	} else {
 		history = healed
@@ -2401,18 +2556,25 @@ func scanSQLiteSession(row rowScanner) (*Session, error) {
 }
 
 func (s *SQLiteSessionStorage) loadPromptMessages(ctx context.Context, sessionID string) ([]types.Message, error) {
+	return readPromptMessages(ctx, s.readPoolHandle(), sessionID)
+}
+
+func readPromptMessages(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, sessionID string) ([]types.Message, error) {
 	// 只读：走读池（不受并发写阻塞）。
 	//
 	// 先取行数只为预分配 history 的容量：大会话下 append 增长会把整个
 	// []types.Message 反复复制（2,146 行 ≈ 每个 Message 结构体 100+ 字节）。
 	// COUNT(*) 走 (session_id, position) 主键前缀，成本可忽略。
 	var rowCount int
-	if err := s.readPoolHandle().QueryRowContext(ctx, `
+	if err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM session_prompt_messages WHERE session_id = ?
 	`, sessionID).Scan(&rowCount); err != nil {
 		return nil, fmt.Errorf("count prompt projection: %w", err)
 	}
-	rows, err := s.readPoolHandle().QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT payload_json FROM session_prompt_messages
 		WHERE session_id = ? ORDER BY position ASC
 	`, sessionID)
@@ -2456,7 +2618,7 @@ func (s *SQLiteSessionStorage) loadPromptMessages(ctx context.Context, sessionID
 // compaction result: rebuild it from canonical. The healed projection is
 // persisted on the next write through the normal identity-aligned rebuild
 // path. Returns nil when no heal is needed.
-func (s *SQLiteSessionStorage) healLegacyTruncatedProjection(ctx context.Context, session *Session, projection []types.Message) ([]types.Message, error) {
+func (s *SQLiteSessionStorage) healLegacyTruncatedProjection(ctx context.Context, tx *sql.Tx, session *Session, projection []types.Message) ([]types.Message, error) {
 	if session == nil || len(projection) == 0 {
 		return nil, nil
 	}
@@ -2482,7 +2644,7 @@ func (s *SQLiteSessionStorage) healLegacyTruncatedProjection(ctx context.Context
 			return nil, nil
 		}
 	}
-	canonical, err := s.loadCanonicalMessagesReadOnly(ctx, session.ID)
+	canonical, err := s.loadCanonicalMessagesTx(ctx, tx, session.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -3324,6 +3486,7 @@ func (s *SQLiteSessionStorage) AddMessageWithLimit(ctx context.Context, sessionI
 		return err
 	}
 	session.AddMessage(message)
+	session.Metadata.HistoryRevision++
 	session.CanonicalMessageCount = count
 	session.Metadata.TotalTurns = count
 	_ = maxHistory // Fixed history caps are removed; only compaction may shrink history.
@@ -4151,6 +4314,9 @@ func (s *SQLiteSessionStorage) CompleteSessionPurgeWithGenerations(
 			ErrSessionPurgeGenerationMismatch, sessionID, sessionGeneration, storedSessionGeneration,
 			purgeGeneration, storedSessionPurgeGeneration, sessionState)
 	}
+	if err := discardCompactIntentsTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_turn_capture_receipts WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("delete session capture receipts: %w", err)
 	}
@@ -4278,13 +4444,20 @@ func (s *SQLiteSessionStorage) ClearMessages(ctx context.Context, sessionID stri
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("clear canonical session messages: %w", err)
 	}
+	if err := discardCompactIntentsTx(ctx, tx, sessionID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_prompt_messages WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("clear prompt projection: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE sessions SET message_count = 0, head_offset = 0, summary = '', updated_at = ?
-		WHERE id = ?
-	`, time.Now().UTC().Format(time.RFC3339Nano), sessionID); err != nil {
+	session, err := loadSQLiteSessionMetadataTx(ctx, tx, sessionID)
+	if err != nil {
+		return err
+	}
+	session.ClearHistory()
+	session.Metadata.HistoryRevision++
+	session.Metadata.HistoryFloor = session.Metadata.HistoryRevision
+	if err := s.upsertSessionMetadataTx(ctx, tx, session, 0); err != nil {
 		return fmt.Errorf("update cleared session metadata: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

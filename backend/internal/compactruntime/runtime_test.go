@@ -18,6 +18,7 @@ import (
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -53,6 +54,10 @@ type compactMemoryRefreshRecorder struct {
 	calls   int
 	request contextmgr.MemoryRefreshRequest
 	cancel  context.CancelFunc
+}
+
+func (*compactMemoryRefreshRecorder) CompactRefreshProject() (string, bool) {
+	return "project-test", true
 }
 
 type compactRevisionProjectMemory struct {
@@ -255,6 +260,14 @@ func TestMaybeCompactTriggersMemoryRefreshBarrier(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
+	require.Zero(t, refresher.calls)
+	require.NotNil(t, result.RefreshIntent)
+	require.NotEmpty(t, result.OperationID)
+	require.Equal(t, result.OperationID, result.RefreshIntent.OperationID)
+	require.Equal(t, "project-test", result.RefreshIntent.ProjectKey)
+	result.PublishCommitted()
+	result.PublishCommitted()
+	require.Equal(t, *result.RefreshIntent, refresher.request)
 	require.NotNil(t, result.MemoryRefresh)
 	require.Equal(t, 1, refresher.calls)
 	require.Equal(t, "session-compact-refresh", refresher.request.SessionID)
@@ -279,10 +292,14 @@ func TestMaybeCompactCancellation(t *testing.T) {
 		defer cancel()
 		refresh := &compactMemoryRefreshRecorder{cancel: cancel}
 		result, status, err := New(runtime, &contextmgr.Manager{MemoryRefresh: refresh}).MaybeCompact(ctx, request)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Zero(t, refresh.calls)
+		result.PublishCommitted()
 		require.Equal(t, 1, refresh.calls)
 		require.Equal(t, ModeNative, status.Mode)
-		require.ErrorIs(t, err, context.Canceled)
-		require.Nil(t, result)
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.NotEmpty(t, result.ReplacementHistory)
 	})
 	t.Run("provider_canceled", func(t *testing.T) {
 		canceled := fmt.Errorf("provider stopped: %w", context.Canceled)
@@ -1718,12 +1735,32 @@ func TestMaybeCompactReusesSummaryCheckpointWithoutSecondLLMCall(t *testing.T) {
 	require.NotNil(t, first)
 	require.Len(t, first.CheckpointIDs, 1)
 	require.Equal(t, 1, provider.streamCount)
+	rows, err := store.ListCheckpoints(t.Context(), request.SessionID, 10, 0)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	first.PublishCommitted()
+	first.PublishCommitted()
 
 	second, _, err := compactor.MaybeCompact(context.Background(), request)
 	require.NoError(t, err)
 	require.NotNil(t, second)
 	require.Len(t, second.CheckpointIDs, 1)
+	require.Equal(t, first.CheckpointIDs, second.CheckpointIDs)
 	require.Equal(t, 1, provider.streamCount)
+	for _, change := range []func(*Request){
+		func(r *Request) { r.Phase = PhaseMidTurn },
+		func(r *Request) { r.Session.Epoch++ },
+		func(r *Request) { r.Tools = []types.ToolDefinition{{Name: "new_tool"}} },
+		func(r *Request) { r.KeepRecentMessages++ },
+	} {
+		changed := request
+		change(&changed)
+		third, _, err := compactor.MaybeCompact(t.Context(), changed)
+		require.NoError(t, err)
+		require.NotNil(t, third)
+		require.NotEqual(t, first.CheckpointIDs, third.CheckpointIDs)
+	}
+	require.Equal(t, 5, provider.streamCount)
 }
 
 func TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange(t *testing.T) {
@@ -1762,6 +1799,7 @@ func TestMaybeCompactCheckpointInvalidatedByMemoryRevisionChange(t *testing.T) {
 	require.Len(t, first.CheckpointIDs, 1)
 	require.Equal(t, 1, provider.streamCount)
 
+	first.PublishCommitted()
 	projectMemory.revision = 4
 	second, _, err := compactor.MaybeCompact(context.Background(), request)
 	require.NoError(t, err)
@@ -1929,7 +1967,7 @@ func TestMaybeCompactFallsBackWhenModelPrefersUnsupportedNative(t *testing.T) {
 	require.Equal(t, 1, provider.streamCount)
 	require.Equal(t, 4, provider.lastRequest.Session.Epoch)
 	require.Equal(t, "turn-n", provider.lastRequest.Session.TurnID)
-	require.Equal(t, "session-compact-remote-skip", provider.lastRequest.Metadata["prompt_cache_key"])
+	require.Equal(t, "session-compact-remote-skip#prompt-cache-epoch-4", provider.lastRequest.Metadata["prompt_cache_key"])
 	require.Equal(t, llm.CompactionContext{Trigger: "automatic", Reason: "request_round_limit", Phase: PhasePreTurn, Implementation: ModeSummary}, provider.lastRequest.Session.Compaction)
 }
 
@@ -2198,6 +2236,76 @@ func TestMaybeCompactSummaryRequestUsesOriginalMessagesAndCompactPrompt(t *testi
 		require.NotContains(t, message.Content, "Summarize this earlier conversation history for continued execution:")
 		require.NotContains(t, message.Content, "[1] role=")
 	}
+}
+
+func TestMaybeCompactIsolatesPendingBatchAcrossInstructions(t *testing.T) {
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+	provider := &compactTestProvider{name: "p"}
+	require.NoError(t, rt.RegisterProvider("p", provider))
+	compactor := New(rt, nil)
+	pending := []types.Message{
+		*types.NewUserMessage("pending-one"),
+		{Role: "user", Content: "pending-note", Metadata: types.Metadata{"system_reminder": true}},
+		*types.NewUserMessage("pending-two"),
+		{Role: "system", Content: "pending-instruction"},
+	}
+	types.EnsureHistoryMessageIdentities(pending)
+	req := Request{
+		SessionID: "batch", Provider: "p", Model: "m", Force: true, Mode: ModeSummary,
+		History: append(compactTestHistory(), pending...), KeepRecentMessages: 1, PendingInput: true,
+	}
+	result, status, err := compactor.MaybeCompact(t.Context(), req)
+	require.NoError(t, err)
+	require.NotNil(t, result, status.Reason)
+	require.NotNil(t, provider.lastRequest)
+	for _, message := range provider.lastRequest.Messages {
+		require.NotContains(t, message.Content, "pending-")
+	}
+	next := result.ReplacementHistory
+	require.Len(t, next, len(pending)+2) // original system + summary + entire batch
+	require.Equal(t, pending, next[2:])
+
+	provider.lastRequest = nil
+	req.History = pending
+	result, status, err = compactor.MaybeCompact(t.Context(), req)
+	require.NoError(t, err)
+	require.Nil(t, result)
+	require.Equal(t, "no_consumed_prefix", status.Reason)
+	require.Nil(t, provider.lastRequest)
+}
+
+func TestMaybeCompactProtectsRestoredInputBeforeClosedTools(t *testing.T) {
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+	provider := &compactTestProvider{name: "p"}
+	require.NoError(t, rt.RegisterProvider("p", provider))
+	tail := []types.Message{
+		*types.NewUserMessage("unsent before tools"),
+		{Role: "assistant", ToolCalls: []types.ToolCall{{ID: "call", Name: "read"}}},
+		*types.NewToolMessage("call", "result"),
+		*types.NewUserMessage("unsent after tools"),
+	}
+	types.EnsureHistoryMessageIdentities(tail)
+	req := Request{
+		Provider: "p", Model: "m", Mode: ModeSummary, Force: true, KeepRecentMessages: 1,
+		History: append(compactTestHistory(), tail...),
+		Inputs:  historyguard.RequestProgress{}.AdmitInputs(tail[0], tail[3]).Inputs,
+	}
+	compactor := New(rt, nil)
+	result, status, err := compactor.MaybeCompact(t.Context(), req)
+	require.NoError(t, err)
+	require.NotNil(t, result, status.Reason)
+	require.NotNil(t, provider.lastRequest)
+	for _, msg := range provider.lastRequest.Messages {
+		require.NotContains(t, msg.Content, "unsent")
+	}
+	require.Equal(t, tail, result.ReplacementHistory[2:])
+	provider.lastRequest = nil
+	req.History = req.History[:len(req.History)-1]
+	result, status, err = compactor.MaybeCompact(t.Context(), req)
+	require.ErrorContains(t, err, "pending input missing")
+	require.Equal(t, "invalid_pending_input", status.Reason)
+	require.Nil(t, result)
+	require.Nil(t, provider.lastRequest)
 }
 
 func TestMaybeCompactUsesReasoningFallbackWhenContentIsEmpty(t *testing.T) {

@@ -44,6 +44,9 @@ type aicliFunctionCatalog struct {
 	toolPolicy    *runtimepolicy.ToolExecutionPolicy
 	entries       map[string]*aicliCatalogEntry
 	entryOrder    []string
+	// Identity only: snapshots must not keep the registry or executable
+	// functions alive. Re-registration invalidates even an identical schema.
+	surfaceVersion *byte
 	// workspaceRootResolver lazily resolves the session workspace root used to
 	// anchor relative path arguments for the static tool policy. It stays nil
 	// for catalogs without a session (unit tests, embedders).
@@ -92,6 +95,7 @@ func ensureFunctionCatalog(session *ChatSession) *aicliFunctionCatalog {
 	}
 	if catalog.toolPolicy == nil && session.ToolPolicy != nil {
 		catalog.toolPolicy = session.ToolPolicy
+		catalog.surfaceVersion = nil
 	}
 	if catalog.workspaceRootResolver == nil {
 		catalog.workspaceRootResolver = func() string {
@@ -143,6 +147,7 @@ func (c *aicliFunctionCatalog) SetSkillsBinding(binding *skillsRuntimeBinding) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.skillsBinding = binding
+	c.surfaceVersion = nil
 }
 
 func (c *aicliFunctionCatalog) SetToolPolicy(policy *runtimepolicy.ToolExecutionPolicy) {
@@ -152,6 +157,7 @@ func (c *aicliFunctionCatalog) SetToolPolicy(policy *runtimepolicy.ToolExecution
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.toolPolicy = policy
+	c.surfaceVersion = nil
 }
 
 func (c *aicliFunctionCatalog) SkillsBinding() *skillsRuntimeBinding {
@@ -230,6 +236,7 @@ func (c *aicliFunctionCatalog) registerFunction(fn functions.Function, descripto
 		sort.Strings(c.entryOrder)
 	}
 	c.registry.Register(fn)
+	c.surfaceVersion = nil
 	c.entries[name] = &aicliCatalogEntry{
 		name:       name,
 		fn:         fn,
@@ -272,6 +279,7 @@ func (c *aicliFunctionCatalog) PruneSkillFunctionsExcept(keep map[string]struct{
 	if len(removed) == 0 {
 		return nil
 	}
+	c.surfaceVersion = nil
 	if len(c.entryOrder) > 0 {
 		drop := make(map[string]struct{}, len(removed))
 		for _, name := range removed {
@@ -306,6 +314,7 @@ func (c *aicliFunctionCatalog) RemoveFunction(name string) bool {
 		return false
 	}
 	delete(c.entries, name)
+	c.surfaceVersion = nil
 	if c.registry != nil {
 		c.registry.Unregister(name)
 	}
@@ -524,6 +533,7 @@ func (c *aicliFunctionCatalog) syncFromRegistryLocked() {
 			continue
 		}
 		_, isSkill := fn.(*SkillFunction)
+		c.surfaceVersion = nil
 		descriptor := buildGenericFunctionDescriptor(fn)
 		if skillFn, ok := fn.(*SkillFunction); ok {
 			descriptor = buildSkillFunctionDescriptor(skillFn)
@@ -639,30 +649,42 @@ func (c *aicliFunctionCatalog) SelectRequestFunctions(session *ChatSession, prom
 }
 
 func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession) *aicliFunctionSelection {
+	selection, _ := c.stableSessionSurface(session)
+	return projectMutationFunctions(selection)
+}
+
+// Re-evaluate visibility before any cache lookup. Only the expensive schema
+// projection after filtering can be reused, never the authorization decision.
+func (c *aicliFunctionCatalog) stableSessionSurface(session *ChatSession) (*aicliFunctionSelection, *byte) {
 	if session == nil || c == nil {
-		return nil
+		return nil, nil
 	}
 	c.mu.Lock()
 	c.syncFromRegistryLocked()
 	if c.registry == nil {
 		c.mu.Unlock()
-		return nil
+		return nil, nil
 	}
+	if c.surfaceVersion == nil {
+		c.surfaceVersion = new(byte)
+	}
+	version := c.surfaceVersion
 	binding := c.skillsBinding
 	toolPolicy := c.toolPolicy
-	shared := c.sharedCapabilityCatalogLocked()
 	// 锁内只做条目/函数引用快照；mention 隐藏判定可能读盘解析技能，
 	// 必须在锁外执行。
-	entries := make(map[string]*aicliCatalogEntry)
+	var builtins, skills []*aicliCatalogEntry
 	skillFns := make(map[string]*SkillFunction)
-	for _, name := range shared.BuiltinFunctionNames() {
-		entries[name] = c.entries[name]
-	}
-	for _, name := range shared.SkillFunctionNames() {
+	for _, name := range c.entryOrder {
 		entry := c.entries[name]
-		entries[name] = entry
-		if entry != nil && entry.isSkill {
+		if entry == nil || len(entry.schema) == 0 {
+			continue
+		}
+		if entry.isSkill {
+			skills = append(skills, entry)
 			skillFns[name] = c.skillFunctionForCatalogNameLocked(name)
+		} else {
+			builtins = append(builtins, entry)
 		}
 	}
 	c.mu.Unlock()
@@ -681,12 +703,9 @@ func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession
 		IncludeBuiltin: exposureMode != skillExposureOnly,
 	}
 	if selection.IncludeBuiltin {
-		for _, name := range shared.BuiltinFunctionNames() {
+		for _, entry := range builtins {
+			name := entry.name
 			if toolPolicy != nil && !toolPolicy.AllowsDefinition(name) {
-				continue
-			}
-			entry := entries[name]
-			if entry == nil || len(entry.schema) == 0 {
 				continue
 			}
 			selection.BuiltinFunctions = append(selection.BuiltinFunctions, name)
@@ -694,11 +713,8 @@ func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession
 			selection.Schemas = append(selection.Schemas, cloneFunctionSchema(entry.schema))
 		}
 	}
-	for _, name := range shared.SkillFunctionNames() {
-		entry := entries[name]
-		if entry == nil || len(entry.schema) == 0 {
-			continue
-		}
+	for _, entry := range skills {
+		name := entry.name
 		// P3：稳定函数面与请求面同一口径，被 mention 隐藏的文本类 skill
 		// 不得从稳定超集重新进入模型可见面。
 		if skillMentionHideTextSkillFunction(session, skillFns[name]) {
@@ -710,7 +726,7 @@ func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession
 	}
 	selection = filterStableImageGenerationToolExposure(session, selection)
 	selection = c.filterSessionHiddenMCPFunctions(session, selection)
-	return projectMutationFunctions(c.normalizeFunctionSelection(c.ensureInvariantGoalFunctionsSelected(selection)))
+	return c.normalizeFunctionSelection(c.ensureInvariantGoalFunctionsSelected(selection)), version
 }
 
 // Only change the model selection. Legacy functions remain in the registry

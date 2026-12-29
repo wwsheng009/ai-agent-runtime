@@ -228,26 +228,18 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 	if isGoalContinuation {
 		history = append(history, goalContinuationInstructionMessage(opts.ContinuationPrompt))
 	}
-	// sendMessage 已把当前 prompt 预追加到 session.Messages 并持久化；
-	// executeToolLoop 会根据 req.Prompt 再次追加该用户消息，因此从历史中
-	// 移除尾部重复项，避免同一 prompt 在请求上下文中出现两次。
-	if !isGoalContinuation && len(history) > 0 {
-		if last := &history[len(history)-1]; last.Role == "user" && last.Content == prompt {
-			history = history[:len(history)-1]
-		}
-	}
+	var submitted *runtimetypes.Message
 	if skillPin != nil && strings.TrimSpace(skillPin.Guide) != "" {
 		// 参考 goal 续写指令消息的先例：附加型 system 消息，只影响本次请求历史。
 		history = append(history, *runtimetypes.NewSystemMessage(skillPin.Guide))
 	}
 
-	var selection *aicliFunctionSelection
-	var exposureDetails *skillExposureDetails
+	route := freezeChatRoute(session)
+	selection := stableSharedFunctionSelection(session, route)
 	var exposureReport *aicliFunctionExposureReport
-	if catalog := ensureFunctionCatalog(session); catalog != nil && catalog.Registry() != nil {
-		selection, exposureDetails = stableSharedFunctionSelectionForRequest(session, prompt)
+	if selection != nil {
 		selection = overlayPinnedFunctions(selection, skillPin)
-		exposureReport = buildFunctionExposureReport(catalog, prompt, selection, exposureDetails)
+		exposureReport = buildFunctionExposureReport(session.FunctionCatalog, prompt, selection, nil)
 		if session.SkillsDebug {
 			printfDirectInteractiveOutput(session, "\n%s\n", formatSkillExposureDebug(exposureReport))
 		}
@@ -257,7 +249,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 	var currentScope aicliLogScope
 	scopePrompt := prompt
 	provider := &aicliProviderTurnExecutor{
-		route:          freezeChatRoute(session),
+		route:          route,
 		session:        session,
 		exposureReport: exposureReport,
 		nextScope: func() aicliLogScope {
@@ -286,6 +278,20 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 				writeSessionDebugInfo(session, formatSharedChatAutoCompactDebug(compactReport, nil), true)
 			}
 		}
+		// Keep the pre-write in the compaction source and checkpoint. Detach
+		// only this ID for ChatCore to append after the request instructions.
+		if id, _ := ctx.Value(prewrittenChatInputKey{}).(string); id != "" {
+			for i := range history {
+				if runtimetypes.MessageID(history[i]) == id && runtimetypes.ConversationRole(history[i]) == "user" {
+					submitted = history[i].Clone()
+					history = append(history[:i], history[i+1:]...)
+					break
+				}
+			}
+			if submitted == nil {
+				return "", fmt.Errorf("本次用户输入不在当前会话窗口中，请重新加载会话")
+			}
+		}
 	}
 	// P1 常驻 catalog（§4.5/§5 P1 行 1）：session-scope 抽象指令放在 auto-compact
 	// 之后追加，不参与历史压缩决策；loop 的 composeInitialHistory 按 scope 把它
@@ -310,15 +316,8 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		}
 	}
 	var historyCompactor runtimechatcore.HistoryCompactor
-	var preflightCommitted bool
-	if !isGoalContinuation || historyguard.CountsRequests(promptBudget.ModelCapabilityAutoCompactRoundMode) {
-		if compact := buildSharedChatPromptPreflightCompactor(session, renderer); compact != nil {
-			historyCompactor = func(ctx context.Context, input []runtimetypes.Message) ([]runtimetypes.Message, bool, error) {
-				replacement, applied, err := compact(ctx, input)
-				preflightCommitted = applied
-				return replacement, applied, err
-			}
-		}
+	if !isGoalContinuation || promptBudget.ModelCapabilityAutoCompactRoundLimit > 0 {
+		historyCompactor = buildSharedChatPromptPreflightCompactor(session, renderer)
 	}
 	toolLoopMetadata := buildToolLoopRequestMetadataFromExposureReport(exposureReport)
 	if session.DisableTools {
@@ -338,6 +337,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 	loopResult, err := executeToolLoop(ctx, runtimechatcore.ToolLoopRequest{
 		Session:                              sharedRequestSession(ctx, session),
 		Prompt:                               prompt,
+		SubmittedMessage:                     submitted,
 		ExplicitImagePaths:                   session.ImagePaths,
 		ImageArtifactDir:                     chatSessionImageArtifactDir(session),
 		History:                              history,
@@ -365,20 +365,8 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		EventSink:        renderer.Handle,
 	})
 	if err != nil {
-		if preflightErr, ok := agent.AsPromptPreflightError(err); ok {
-			if replacement := preflightErr.CloneReplacementHistory(); len(replacement) > 0 {
-				// A checkpoint may still exceed the prompt budget. The normal
-				// compactor has already committed it; do not advance twice.
-				if !preflightCommitted {
-					report := &sharedChatAutoCompactReport{Result: &compactruntime.Result{
-						ReplacementHistory: replacement, TokenAfter: countSharedChatMessagesTokens(replacement),
-					}}
-					if syncErr := commitSharedChatCompaction(ctx, session, report); syncErr != nil {
-						return "", fmt.Errorf("%w: %v", err, syncErr)
-					}
-				}
-				preflightErr.ReplacementHistoryApplied = true
-			}
+		if _, ok := agent.AsPromptPreflightError(err); ok {
+			// A rejected candidate is not a recoverable checkpoint.
 			return "", humanizeActorExecutorError(session, err)
 		}
 		return "", err
@@ -548,6 +536,7 @@ func maybeAutoCompactSharedChatHistory(ctx context.Context, session *ChatSession
 		Provider:          strings.TrimSpace(session.ProviderName),
 		Model:             strings.TrimSpace(session.Model),
 		History:           history,
+		Inputs:            chatRequestProgress(session).Inputs,
 		Phase:             compactruntime.PhasePreTurn,
 		CountTokens:       llmRuntime.CountMessagesTokens,
 		ObservedTokens:    resolveChatContextSnapshotTokens(session, history),
@@ -599,8 +588,7 @@ func commitSharedChatCompaction(ctx context.Context, session *ChatSession, repor
 		return next
 	})
 	if candidate != nil {
-		candidate.ApplyCompactHistory(messages)
-		candidate.ResetRequestProgress(session.ProviderName, session.Model)
+		candidate.ApplyCompactResult(messages, report.Result)
 		if session.SessionManager != nil {
 			if err := persistChatProjection(ctx, session, candidate, false, report); err != nil {
 				report.Status.Reason = "compact_persistence_failed"
@@ -614,6 +602,7 @@ func commitSharedChatCompaction(ctx context.Context, session *ChatSession, repor
 	} else {
 		session.setPromptMessages(cloneRuntimeMessages(messages))
 	}
+	report.Result.PublishCommitted()
 	session.clearResumeHistory()
 	session.StatusMessageCount = countChatStatusMessages(session.Messages)
 	applyChatCompactContextUsage(session, report.Result, report.Status, true)
@@ -650,16 +639,8 @@ func advanceSharedChatPromptCacheEpoch(session *ChatSession) int {
 	return next
 }
 
-// sharedChatPromptCacheKeyForEpoch mirrors agent.promptCacheKeyForEpoch so both
-// request shapes derive the same cache key for a given session/generation:
-// append-only turns keep the bare session key, rewritten history moves to
-// "sessionID#prompt-cache-epoch-N".
 func sharedChatPromptCacheKeyForEpoch(sessionID string, epoch int) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || epoch <= 0 {
-		return sessionID
-	}
-	return fmt.Sprintf("%s#prompt-cache-epoch-%d", sessionID, epoch)
+	return runtimellm.PromptCacheKeyForEpoch(sessionID, epoch)
 }
 
 // chatContextIntValue reads a numeric value from session context, tolerating
@@ -741,6 +722,8 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 		result, status, err := compactor.MaybeCompact(ctx, compactruntime.Request{
 			Session:           sharedRequestSession(ctx, session),
 			TriggerReason:     runtimechatcore.HistoryCompactionReason(ctx),
+			Inputs:            runtimechatcore.HistoryInputs(ctx),
+			PendingInput:      true,
 			SessionID:         sessionID,
 			TaskID:            sessionID,
 			Provider:          providerName,
@@ -759,6 +742,14 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 			Status: status,
 		}
 		if err == nil && result != nil && len(result.ReplacementHistory) > 0 {
+			if runtimechatcore.StageHistoryCommit(ctx, func(ctx context.Context) (historyguard.RequestProgress, error) {
+				err := commitSharedChatCompaction(ctx, session, report)
+				emitSharedChatAutoCompactEvent(renderer, report, err)
+				writeSessionDebugInfo(session, formatSharedChatAutoCompactDebug(report, err), true)
+				return chatRequestProgress(session), err
+			}) {
+				return cloneSharedChatRuntimeMessages(result.ReplacementHistory), true, nil
+			}
 			err = commitSharedChatCompaction(ctx, session, report)
 		}
 		if err != nil {

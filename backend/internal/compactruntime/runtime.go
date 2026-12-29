@@ -2,14 +2,22 @@ package compactruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextreconcile"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -39,16 +47,24 @@ type TokenCounter func([]types.Message) int
 
 // Request describes one auto compact evaluation.
 type Request struct {
-	Session            llm.SessionContext `json:"-"`
-	TriggerReason      string
-	PromptCacheKey     string
-	SessionID          string
-	TaskID             string
-	Provider           string
-	Model              string
-	Mode               string
-	Force              bool
-	History            []types.Message
+	// OperationID is stable for one source window and compaction phase. When
+	// omitted, MaybeCompact derives it from the source request so durable
+	// post-commit effects can be retried by another process.
+	OperationID    string             `json:"-"`
+	Session        llm.SessionContext `json:"-"`
+	TriggerReason  string
+	PromptCacheKey string
+	SessionID      string
+	TaskID         string
+	Provider       string
+	Model          string
+	Mode           string
+	Force          bool
+	History        []types.Message
+	// Inputs identifies pending rows, including resumed prompts before tools.
+	// PendingInput is the suffix fallback for callers without a ledger.
+	Inputs             historyguard.InputConsumption `json:"-"`
+	PendingInput       bool
 	KeepRecentMessages int
 	// ReplacementTokenLimit optionally fits the summary and recent replay to a
 	// concrete message budget, such as prompt budget minus tool schema tokens.
@@ -77,7 +93,7 @@ func (r Request) cacheKey() string {
 	if key := strings.TrimSpace(r.PromptCacheKey); key != "" {
 		return key
 	}
-	return strings.TrimSpace(r.SessionID)
+	return llm.PromptCacheKeyForEpoch(r.SessionID, r.Session.Epoch)
 }
 
 // Native -> summary fallback rebuilds only the branch description. The
@@ -101,6 +117,12 @@ func (r Request) modelSession(implementation string) llm.SessionContext {
 
 // Result captures a successful history replacement.
 type Result struct {
+	OperationID string
+	// RefreshIntent travels with the replacement, never in the prompt. Only a
+	// durable refresher can supply the destination of an outbox entry.
+	RefreshIntent      *contextmgr.MemoryRefreshRequest   `json:"-"`
+	LedgerIntent       *contextmgr.CompactionLedgerIntent `json:"-"`
+	afterCommit        func()
 	Mode               string
 	Phase              string
 	ResolvedProvider   string
@@ -119,6 +141,15 @@ type Result struct {
 	// degraded result means the replacement history is still valid but the
 	// project summary/recall may remain one revision behind.
 	MemoryRefresh *contextmgr.MemoryRefreshResult
+}
+
+// PublishCommitted runs only after the owner has installed the new window.
+// Discarding a candidate (including prompt-only recovery) has no ledger or
+// memory effects. Repeated delivery of the same receipt is harmless.
+func (r *Result) PublishCommitted() {
+	if r != nil && r.afterCommit != nil {
+		r.afterCommit()
+	}
 }
 
 // Status captures skip/failure context for observability.
@@ -164,6 +195,7 @@ func New(llmRuntime *llm.LLMRuntime, contextManager *contextmgr.Manager) *Runtim
 		llmRuntime:     llmRuntime,
 		contextManager: contextManager,
 		summary: &SummaryAdapter{
+			cacheScope:     uuid.NewString(),
 			llmRuntime:     llmRuntime,
 			contextManager: contextManager,
 		},
@@ -174,7 +206,30 @@ func New(llmRuntime *llm.LLMRuntime, contextManager *contextmgr.Manager) *Runtim
 	}
 }
 
-// MaybeCompact evaluates the current history and runs the selected auto compact mode when needed.
+// Interleaved reminders and instructions do not consume a submission. Keep
+// their original position in the protected suffix, without crossing a prior
+// reply, tool batch or checkpoint. A user quoting a summary is still a user.
+func pendingBatchStart(history []types.Message) int {
+	start := len(history)
+	for i := len(history) - 1; i >= 0; i-- {
+		msg := history[i]
+		switch types.ConversationRole(msg) {
+		case "assistant":
+			return start
+		case "user":
+			start = i
+		default:
+			if msg.ToolCallID != "" || len(msg.ToolCalls) != 0 || strings.EqualFold(msg.Role, "tool") ||
+				msg.Metadata.GetBool("active_turn_compaction", false) || types.IsCompactionMessage(msg) {
+				return start
+			}
+		}
+	}
+	return start
+}
+
+// MaybeCompact prepares a candidate, not a commit. The caller must validate
+// and persist ReplacementHistory before invoking Result.PublishCommitted.
 func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Status, error) {
 	mode, ok := ParseMode(req.Mode)
 	status := Status{Mode: mode, Phase: normalizedPhase(req.Phase)}
@@ -229,6 +284,18 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 		return nil, status, err
 	}
 
+	// Never summarize an open batch away, even on the deterministic path. An
+	// orphan result is different: it can remain in an older semantic transcript
+	// after the call that produced it was compacted out. The wire projection has
+	// always dropped that residue, so tolerate only that narrow case here and
+	// keep strict rejection for incomplete calls and duplicate results.
+	if _, err := historyguard.IndexToolExchanges(req.History); err != nil {
+		sanitized := historyguard.DropOrphanedToolResults(req.History)
+		if _, sanitizedErr := historyguard.IndexToolExchanges(sanitized); sanitizedErr != nil {
+			status.Reason = "invalid_source_tool_batch"
+			return nil, status, sanitizedErr
+		}
+	}
 	if req.KeepRecentMessages <= 0 {
 		req.KeepRecentMessages = resolveKeepRecentMessages(r.contextManager)
 	}
@@ -237,8 +304,48 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	}
 	req.Provider = limit.ResolvedProvider
 	req.Model = limit.ResolvedModel
+	// Hash only actual candidates, before removing the protected tail or
+	// resolving an automatic fallback to a different implementation.
+	if strings.TrimSpace(req.OperationID) == "" {
+		req.OperationID = compactOperationID(req)
+	}
 	req.Mode = limit.Mode
 	req.Phase = status.Phase
+	ceiling := req.ReplacementTokenLimit
+	source := req.History
+	start, err := req.Inputs.PendingStart(source)
+	if err != nil {
+		status.Reason = "invalid_pending_input"
+		return nil, status, err
+	}
+	if req.Inputs == nil && req.PendingInput {
+		start = pendingBatchStart(source)
+	}
+	req.PendingInput = start < len(source)
+	var pending []types.Message
+	if req.PendingInput {
+		pending = cloneMessages(source[start:])
+		req.History = source[:start:start]
+		_, prefix := splitMessages(req.History)
+		if len(prefix) == 0 {
+			status.Reason = "no_consumed_prefix"
+			return nil, status, nil
+		}
+		req.KeepRecentMessages = max(0, req.KeepRecentMessages-len(pending))
+		if ceiling > 0 {
+			req.ReplacementTokenLimit -= counter(pending)
+			if req.ReplacementTokenLimit <= 0 {
+				status.Reason = "pending_input_exceeds_budget"
+				return nil, status, nil
+			}
+		}
+	}
+	for _, msg := range req.History {
+		if msg.Metadata.GetString("compact_mode", "") == ModeNative && !msg.Metadata.GetBool("portable_checkpoint", false) {
+			status.Reason = "native_source_not_portable"
+			return nil, status, nil
+		}
+	}
 
 	adapter, reason := r.adapterForMode(limit.Mode)
 	if adapter == nil {
@@ -267,25 +374,99 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, status, ctxErr
 	}
-	if result == nil {
+	if err != nil || result == nil || len(result.ReplacementHistory) == 0 {
+		return nil, status, err
+	}
+	if len(pending) > 0 {
+		result.ReplacementHistory = append(result.ReplacementHistory, pending...)
+		result.TokenBefore = status.TokenBefore
+		result.TokenAfter = counter(result.ReplacementHistory)
+	}
+	// A remote provider may echo an older projection whose call was omitted
+	// while retaining its result. Do not install that unpairable residue in the
+	// new sendable window; strict validation still rejects incomplete calls and
+	// duplicate results.
+	result.ReplacementHistory = historyguard.DropOrphanedToolResults(result.ReplacementHistory)
+	if err := req.Inputs.ValidateReplacement(source, result.ReplacementHistory); err != nil {
+		status.Reason = "invalid_pending_input"
+		return nil, status, err
+	}
+	result.TokenAfter = counter(result.ReplacementHistory)
+	if ceiling > 0 && result.TokenAfter > ceiling {
+		status.Reason = "replacement_budget_exceeded"
+		return nil, status, nil
+	}
+	if _, err := historyguard.IndexToolExchanges(result.ReplacementHistory); err != nil {
+		status.Reason = "invalid_replacement_tool_batch"
 		return nil, status, err
 	}
 	if result.Mode == "" {
 		result.Mode = limit.Mode
 	}
-	if r.contextManager != nil && limit.Mode != ModeDeterministic {
-		phase := normalizedPhase(req.Phase)
-		refresh, _ := r.contextManager.RefreshMemoryAfterCompaction(ctx, contextmgr.MemoryRefreshRequest{
-			SessionID: req.SessionID,
-			Phase:     phase,
-			Reason:    "compact_" + phase,
-		})
-		result.MemoryRefresh = &refresh
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, status, ctxErr
+	result.OperationID = req.OperationID
+	if r.contextManager != nil {
+		intent := contextmgr.MemoryRefreshRequest{
+			OperationID: req.OperationID, SessionID: req.SessionID,
+			Phase: req.Phase, Reason: "compact_" + req.Phase,
 		}
+		if dest, ok := r.contextManager.MemoryRefresh.(interface{ CompactRefreshProject() (string, bool) }); ok && limit.Mode != ModeDeterministic {
+			if key, enabled := dest.CompactRefreshProject(); enabled && key != "" && req.SessionID != "" {
+				intent.ProjectKey = key
+				result.RefreshIntent = &intent
+			}
+		}
+		ledger := result.LedgerIntent
+		result.afterCommit = sync.OnceFunc(func() {
+			post, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if err := r.contextManager.PublishCompactionLedger(post, ledger); err != nil {
+				logpkg.Warnf("compact ledger delivery failed: session=%s error=%v", req.SessionID, err)
+			}
+			if limit.Mode != ModeDeterministic {
+				refresh, _ := r.contextManager.RefreshMemoryAfterCompaction(post, intent)
+				result.MemoryRefresh = &refresh
+			}
+		})
 	}
 	return result, status, err
+}
+
+// compactOperationID is deliberately derived from the source request rather
+// than from a process-local UUID. A caller that retries the same source
+// window after a crash must address the same durable side-effect receipt.
+func compactOperationID(req Request) string {
+	payload := struct {
+		SessionID      string
+		SessionEpoch   int
+		Phase          string
+		TriggerReason  string
+		Provider       string
+		Model          string
+		Mode           string
+		PromptCacheKey string
+		KeepRecent     int
+		History        []types.Message
+		Tools          []types.ToolDefinition
+	}{
+		SessionID:      strings.TrimSpace(req.SessionID),
+		SessionEpoch:   req.Session.Epoch,
+		Phase:          normalizedPhase(req.Phase),
+		TriggerReason:  strings.TrimSpace(req.TriggerReason),
+		Provider:       strings.TrimSpace(req.Provider),
+		Model:          strings.TrimSpace(req.Model),
+		Mode:           strings.TrimSpace(req.Mode),
+		PromptCacheKey: strings.TrimSpace(req.PromptCacheKey),
+		KeepRecent:     req.KeepRecentMessages,
+		History:        req.History,
+		Tools:          req.Tools,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		// A request with non-JSON metadata cannot prove replay identity.
+		return "compact_" + uuid.NewString()
+	}
+	sum := sha256.Sum256(raw)
+	return "compact_" + hex.EncodeToString(sum[:16])
 }
 
 // ShouldFallbackToSummary distinguishes an unavailable native endpoint from

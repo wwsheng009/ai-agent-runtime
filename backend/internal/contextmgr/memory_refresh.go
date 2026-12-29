@@ -13,9 +13,17 @@ import (
 // result is already durable; an error here degrades observability, not the
 // canonical transcript or the replacement history.
 type MemoryRefreshRequest struct {
-	SessionID string
-	Phase     string
-	Reason    string
+	// OperationID is a stable compaction boundary identity. It is persisted by
+	// the host-side refresh queue so a process restart can resume the same
+	// post-compact effects without creating a second refresh operation.
+	OperationID          string
+	ProjectKey           string
+	SessionID            string
+	SessionGeneration    int64
+	Phase                string
+	Reason               string
+	ExtractionTimeout    time.Duration
+	ConsolidationTimeout time.Duration
 }
 
 // MemoryRefreshResult is intentionally bounded and contains no raw provider

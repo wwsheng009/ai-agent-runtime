@@ -38,8 +38,11 @@ type PatchApproval struct {
 
 // OrchestrationRequest 统一编排请求
 type OrchestrationRequest struct {
-	Prompt                     string
-	History                    []types.Message
+	Prompt  string
+	History []types.Message
+	// DirectMessages is the prepared ordered model input, including any
+	// submission. Prompt still supplies the routing query on continuation.
+	DirectMessages             []types.Message `json:"-"`
 	Mode                       OrchestrationMode
 	Provider                   string
 	Model                      string
@@ -697,15 +700,21 @@ func (a *Agent) callLLM(ctx context.Context, req *OrchestrationRequest) (*llm.LL
 		temperature = a.config.Temperature
 	}
 
-	messages := make([]types.Message, 0, len(req.History)+2)
-	if a.config.SystemPrompt != "" && !hasSystemPrompt(req.History, a.config.SystemPrompt) {
+	history := req.DirectMessages
+	if history == nil {
+		history = req.History
+	}
+	messages := make([]types.Message, 0, len(history)+2)
+	if a.config.SystemPrompt != "" && !hasSystemPrompt(history, a.config.SystemPrompt) {
 		messages = append(messages, *types.NewSystemMessage(a.config.SystemPrompt))
 	}
 	if req.Workspace != nil && req.Workspace.Summary != "" {
 		messages = append(messages, *types.NewSystemMessage("Workspace context: " + req.Workspace.Summary))
 	}
-	messages = append(messages, req.History...)
-	messages = append(messages, *types.NewUserMessage(req.Prompt))
+	messages = append(messages, history...)
+	if req.DirectMessages == nil {
+		messages = append(messages, *types.NewUserMessage(req.Prompt))
+	}
 
 	metadata := types.NewMetadata()
 	populatePromptCacheMetadata(metadata, req.Context)
@@ -721,6 +730,12 @@ func (a *Agent) callLLM(ctx context.Context, req *OrchestrationRequest) (*llm.LL
 	}
 
 	callCtx, session := llm.BusinessCallContext(ctx)
+	if session.ThreadID != "" && session.Epoch > 0 && llmMetadata["prompt_cache_key"] == nil {
+		if llmMetadata == nil {
+			llmMetadata = make(map[string]interface{})
+		}
+		llmMetadata["prompt_cache_key"] = llm.PromptCacheKeyForEpoch(session.ThreadID, session.Epoch)
+	}
 	return a.llmRuntime.Call(callCtx, &llm.LLMRequest{
 		Session:         session,
 		Provider:        provider,

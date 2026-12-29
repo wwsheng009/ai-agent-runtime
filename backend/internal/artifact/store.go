@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,19 @@ func (s *Store) Path() string {
 		return ""
 	}
 	return strings.TrimSpace(s.path)
+}
+
+// CompactionDestination binds pending deliveries to the configured store,
+// without putting a database path or DSN in the session DB.
+func (s *Store) CompactionDestination() string {
+	if s == nil || isArtifactSQLiteMemoryDSN(s.dsn) {
+		return ""
+	}
+	path, err := filepath.Abs(strings.TrimPrefix(s.dsn, "file:"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(path)))
 }
 
 func (s *Store) ensure() error {
@@ -711,6 +725,33 @@ func (s *Store) SaveCheckpoint(ctx context.Context, checkpoint Checkpoint) (stri
 	}
 
 	return checkpoint.ID, nil
+}
+
+// SaveCheckpointOnce accepts an interrupted delivery only if the same
+// checkpoint is already present. Never overwrite a conflicting ID.
+func (s *Store) SaveCheckpointOnce(ctx context.Context, checkpoint Checkpoint) error {
+	if checkpoint.ID == "" {
+		return errors.New("missing compaction checkpoint id")
+	}
+	_, err := s.SaveCheckpoint(ctx, checkpoint)
+	if err == nil || s == nil || s.db == nil {
+		return err
+	}
+	ledger, ledgerErr := json.Marshal(checkpoint.Ledger)
+	metadata, metadataErr := json.Marshal(checkpoint.Metadata)
+	if ledgerErr != nil || metadataErr != nil {
+		return err
+	}
+	var exists int
+	if matchErr := s.db.QueryRowContext(ctx, `
+		SELECT 1 FROM checkpoints WHERE id = ? AND session_id = ? AND task_id = ?
+		  AND reason = ? AND history_hash = ? AND message_count = ?
+		  AND ledger_json = ? AND metadata_json = ?`,
+		checkpoint.ID, checkpoint.SessionID, checkpoint.TaskID, checkpoint.Reason,
+		checkpoint.HistoryHash, checkpoint.MessageCount, string(ledger), string(metadata)).Scan(&exists); matchErr != nil {
+		return err
+	}
+	return nil
 }
 
 // UpdateCheckpoint updates an existing checkpoint record.

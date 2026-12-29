@@ -262,6 +262,7 @@ func buildKnownEventTypes() map[string]bool {
 		"context.tool_schema.compacted",              // agent/loop.go
 		"context.tool_schema.frozen",                 // agent/loop.go
 		"context.usage_over_budget",                  // agent/loop.go
+		"context.window.updated",                     // agent/loop.go
 		"hooks.stop_blocked",                         // agent/loop.go
 		"hooks.status",                               // agent/agent.go
 		"hooks.async_completed",                      // agent/agent.go

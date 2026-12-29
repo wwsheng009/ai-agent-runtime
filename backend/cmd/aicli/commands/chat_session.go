@@ -201,7 +201,6 @@ func restoreChatStateFromRuntimeSession(session *ChatSession, runtimeSession *ru
 	restoredRuntimeSession.History = session.Messages
 	restoredRuntimeSession.HistoryLoaded = runtimeSession.HistoryLoaded
 	setChatRuntimeSessionPointer(session, restoredRuntimeSession)
-	restoreLegacyRequestProgress(session)
 	// Admission belongs to this session, not the previous CLI conversation.
 	// Startup --add-dir entries are applied separately after restoration.
 	rawRoots, _ := restoredRuntimeSession.GetContext(chatAllowedRootsContextKey)

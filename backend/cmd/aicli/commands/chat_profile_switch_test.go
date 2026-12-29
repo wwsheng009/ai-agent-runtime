@@ -133,8 +133,10 @@ agents:
 	}
 
 	// 稳定工具面缓存先预热，切换后必须被清空（②）。
-	session.stableSharedToolSessionID = currentRuntimeSessionID(session)
-	session.stableSharedToolSelection = &aicliFunctionSelection{Mode: "fixture"}
+	stableSharedFunctionSelection(session, session)
+	if len(session.sharedPrefixes.entries) == 0 {
+		t.Fatal("expected warm route")
+	}
 	session.ContextWindowTokenCount = 4096
 
 	report, err := applyRuntimeProfileSwitch(session, "minimal")
@@ -150,7 +152,7 @@ agents:
 	if len(report.Changed.ToolsAdded) != 0 {
 		t.Fatalf("expected no tool additions, got %#v", report.Changed.ToolsAdded)
 	}
-	if session.stableSharedToolSelection != nil || session.stableSharedToolSessionID != "" {
+	if len(session.sharedPrefixes.entries) != 0 {
 		t.Fatal("expected stable shared tool surface reset")
 	}
 	if session.ContextWindowTokenCount != 0 || !report.ContextTokenCountReset {
@@ -322,8 +324,7 @@ agents:
 		t.Fatalf("switch to coding: %v", err)
 	}
 	storeFrozenChatSystemPrompt(session.RuntimeSession, session, "FROZEN-HEAD")
-	session.stableSharedToolSessionID = currentRuntimeSessionID(session)
-	session.stableSharedToolSelection = &aicliFunctionSelection{Mode: "fixture"}
+	stableSharedFunctionSelection(session, session)
 	session.ContextWindowTokenCount = 1024
 	beforePolicy := append([]string(nil), session.ToolPolicy.AllowedToolNames()...)
 	beforePrompt := session.SystemPromptText
@@ -336,7 +337,7 @@ agents:
 	if got := loadFrozenChatSystemPrompt(session.RuntimeSession, session); got != "FROZEN-HEAD" {
 		t.Fatalf("anchor must survive a failed switch, got %q", got)
 	}
-	if session.stableSharedToolSelection == nil || session.stableSharedToolSessionID == "" {
+	if len(session.sharedPrefixes.entries) == 0 {
 		t.Fatal("stable tool surface must survive a failed switch")
 	}
 	if session.ContextWindowTokenCount != 1024 {
@@ -388,8 +389,10 @@ agents:
 	// 中间态痕迹：prompt 锚点 + 稳定工具面缓存 + token 计数；第二次切换必须按
 	// "最后一次"失效，而不是把中间态当成基线。
 	storeFrozenChatSystemPrompt(rapid.RuntimeSession, rapid, "MIDDLE-HEAD")
-	rapid.stableSharedToolSessionID = currentRuntimeSessionID(rapid)
-	rapid.stableSharedToolSelection = &aicliFunctionSelection{Mode: "middle"}
+	stableSharedFunctionSelection(rapid, rapid)
+	if len(rapid.sharedPrefixes.entries) == 0 {
+		t.Fatal("expected warm intermediate route")
+	}
 	rapid.ContextWindowTokenCount = 2048
 
 	second, err := applyRuntimeProfileSwitch(rapid, "minimal")
@@ -420,7 +423,7 @@ agents:
 	if got := loadFrozenChatSystemPrompt(rapid.RuntimeSession, rapid); got != "" {
 		t.Fatalf("anchor must be cleared by the last switch, got %q", got)
 	}
-	if rapid.stableSharedToolSelection != nil || rapid.stableSharedToolSessionID != "" {
+	if len(rapid.sharedPrefixes.entries) != 0 {
 		t.Fatal("stable tool surface must be invalidated by the last switch")
 	}
 	if rapid.ContextWindowTokenCount != 0 {

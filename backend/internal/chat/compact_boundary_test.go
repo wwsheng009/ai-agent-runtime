@@ -107,8 +107,7 @@ func TestCompactBoundaryClearedWhenCheckpointGone(t *testing.T) {
 	}
 
 	// backtrack 语义：替换为不含 checkpoint 的更短 history + HistoryTruncated。
-	rewound := compactBoundaryTestSession(created.UserID, 0)
-	rewound.ID = created.ID
+	rewound := session.Clone()
 	rewound.ReplaceHistory([]runtimetypes.Message{
 		*runtimetypes.NewUserMessage("rewound user"),
 		*runtimetypes.NewAssistantMessage("rewound assistant"),

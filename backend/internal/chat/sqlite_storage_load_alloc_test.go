@@ -86,7 +86,10 @@ func TestHealLegacyTruncatedProjectionSkipsNonTail(t *testing.T) {
 	copy(modified, projection)
 	modified[len(modified)/2] = *runtimetypes.NewUserMessage("REWRITTEN-MIDDLE")
 
-	healed, err := store.healLegacyTruncatedProjection(ctx, loaded, modified)
+	tx, err := store.readPoolHandle().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	healed, err := store.healLegacyTruncatedProjection(ctx, tx, loaded, modified)
 	require.NoError(t, err)
 	require.Nil(t, healed, "a rewritten middle is not a cap-trimmed tail")
 }
@@ -112,7 +115,10 @@ func TestHealLegacyTruncatedProjectionStillHealsTail(t *testing.T) {
 	tail := session.History[total-kept:]
 	loaded.CanonicalMessageCount = total
 
-	healed, err := store.healLegacyTruncatedProjection(ctx, loaded, tail)
+	tx, err := store.readPoolHandle().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	healed, err := store.healLegacyTruncatedProjection(ctx, tx, loaded, tail)
 	require.NoError(t, err)
 	require.NotNil(t, healed, "canonical tail must still be healed")
 	require.Len(t, healed, total, "healed projection must be the full canonical transcript")

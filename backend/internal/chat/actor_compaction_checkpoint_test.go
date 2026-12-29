@@ -61,7 +61,7 @@ func newCompactionRun(t *testing.T, prefix ...types.Message) (*SessionActor, *co
 
 	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "test", DefaultModel: "m"})
 	p := &compactCheckpointProvider{runMetaSequenceProvider: runMetaSequenceProvider{name: "test"}}
-	for i := 1; i <= 2; i++ {
+	for i := 1; i <= 3; i++ {
 		p.responses = append(p.responses,
 			&llm.LLMResponse{Model: "m", Content: "inspect", ToolCalls: []types.ToolCall{
 				{ID: fmt.Sprintf("echo-%d", i), Name: "team_echo", Args: map[string]any{"n": i}},
@@ -130,7 +130,8 @@ func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
 	a, p, session, store := newCompactionRun(t)
 	ctx := t.Context()
 	want := []string{"user:initial task", "assistant:raw answer not for replay"}
-	for i := 1; i <= 2; i++ {
+	for i := 1; i <= 3; i++ {
+		session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().Record("other", "model"))
 		cfg := a.historyCheckpointLoopConfig(nil, nil, session)
 		result, err := agent.NewReActLoop(a.agent, a.llmRuntime, cfg).RunWithSession(ctx, "Continue", session)
 		require.NoError(t, err)
@@ -138,8 +139,9 @@ func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
 		require.Len(t, p.requests, 3*i)
 		if i > 1 {
 			// First model call of a fresh loop, after a real store reload.
-			require.Contains(t, fmt.Sprint(p.requests[3]), "Checkpoint number 1.")
-			require.NotContains(t, fmt.Sprint(p.requests[3]), "raw answer not for replay")
+			first := fmt.Sprint(p.requests[3*(i-1)])
+			require.Contains(t, first, fmt.Sprintf("Checkpoint number %d.", i-1))
+			require.NotContains(t, first, "raw answer not for replay")
 		}
 		want = append(want, "user:Continue", "assistant:inspect", "tool:same evidence")
 		require.Equal(t, want, rawCanonicalContents(t, store, session.ID))
@@ -149,6 +151,7 @@ func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
 		count := saved.RequestProgress().Get("test", "m")
 		require.Equal(t, i, count.Generation)
 		require.Zero(t, count.Count)
+		require.Empty(t, saved.RequestProgress().Models)
 		require.True(t, types.IsCompactionMessage(saved.History[0]))
 		require.Equal(t, "user", saved.History[0].Role)
 		require.Contains(t, saved.History[0].Content, fmt.Sprintf("Checkpoint number %d.", i))
@@ -179,6 +182,76 @@ func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
 		require.Equal(t, want, rawCanonicalContents(t, store, session.ID))
 		requireNoDuplicateCanonicalIdentities(t, store, session.ID)
 	}
+}
+
+func TestActorCompactionAcrossPreTurnToolsAndManual(t *testing.T) {
+	ctx := t.Context()
+	a, p, session, store := newCompactionRun(t)
+	p.responses = []*llm.LLMResponse{
+		{Model: "m", Content: "Pre-turn checkpoint."},
+		{Model: "m", Content: "inspect", ToolCalls: []types.ToolCall{{ID: "call-1", Name: "team_echo"}}},
+		{Model: "m", Content: "verify", ToolCalls: []types.ToolCall{{ID: "call-2", Name: "team_echo"}}},
+		{Model: "m", Content: "Tool checkpoint."},
+		{Model: "m", Content: "done"},
+		{Model: "m", Content: "Manual checkpoint."},
+	}
+	reload := func(generation int, summary string) *Session {
+		t.Helper()
+		s, err := store.Load(ctx, session.ID)
+		require.NoError(t, err)
+		progress := s.RequestProgress()
+		require.Equal(t, generation, progress.WindowID)
+		require.Equal(t, generation, RequestSession(ctx, s).Epoch)
+		require.Empty(t, progress.Models)
+		history := s.GetMessages()
+		window := historyguard.IndexWindow(history)
+		require.Equal(t, window.Users+window.Assistants, progress.RetainedTurns)
+		require.False(t, progress.LimitReached(history, progress.Get("test", "m"), "turn", 1))
+		var checkpoints []string
+		for _, msg := range history {
+			if types.IsCompactionMessage(msg) {
+				checkpoints = append(checkpoints, msg.Content)
+			}
+		}
+		require.Len(t, checkpoints, 1)
+		require.Contains(t, checkpoints[0], summary)
+		_, err = historyguard.IndexToolExchanges(history)
+		require.NoError(t, err)
+		requireNoDuplicateCanonicalIdentities(t, store, s.ID)
+		return s
+	}
+	seedOther := func() {
+		session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().Record("other", "model"))
+		require.NoError(t, a.persistSession(ctx, session))
+	}
+
+	session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().Record("test", "m"))
+	seedOther()
+	require.NoError(t, a.maybeAutoCompactSession(ctx, session, "turn", nil, false))
+	require.Len(t, p.requests, 1)
+	session = reload(1, "Pre-turn checkpoint.")
+
+	seedOther()
+	cfg := a.historyCheckpointLoopConfig(nil, nil, session)
+	result, err := agent.NewReActLoop(a.agent, a.llmRuntime, cfg).RunWithSession(ctx, "Continue", session)
+	require.NoError(t, err)
+	require.Equal(t, "done", result.Output)
+	require.Len(t, p.requests, 5)
+	// The semantic checkpoint is durable before the final reply is flushed.
+	saved := reload(2, "Tool checkpoint.")
+	require.Equal(t, "call-2", saved.LastMessage().ToolCallID)
+	require.Equal(t, 1, session.RequestProgress().Get("test", "m").AssistantRequests)
+
+	seedOther()
+	manual, status, err := a.runManualCompact(ctx, session, "summary")
+	require.NoError(t, err)
+	require.NotNil(t, manual, status.Reason)
+	require.Len(t, p.requests, 6)
+	reload(3, "Manual checkpoint.")
+	require.Equal(t, []string{
+		"user:initial task", "assistant:raw answer not for replay", "user:Continue",
+		"assistant:inspect", "tool:same evidence", "assistant:verify", "tool:same evidence", "assistant:done",
+	}, rawCanonicalContents(t, store, session.ID))
 }
 
 func TestActorCompactionCheckpointRollsBackOnProjectionFailure(t *testing.T) {

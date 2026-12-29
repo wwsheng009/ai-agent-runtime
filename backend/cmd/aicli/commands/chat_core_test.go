@@ -2488,7 +2488,7 @@ func TestAICLISharedChatExecutor_HumanizesPromptPreflightFailureFromToolLoop(t *
 	}
 }
 
-func TestAICLISharedChatExecutor_AppliesPromptPreflightRecoveryHistoryBeforeReturningError(t *testing.T) {
+func TestAICLISharedChatExecutor_RejectsOverBudgetPromptPreflightCandidate(t *testing.T) {
 	original := executeToolLoop
 	originalCompact := autoCompactSharedChatHistory
 	defer func() {
@@ -2551,22 +2551,11 @@ func TestAICLISharedChatExecutor_AppliesPromptPreflightRecoveryHistoryBeforeRetu
 		Messages: originalMessages,
 	}
 
+	before := cloneRuntimeMessages(originalMessages)
 	_, err := newAICLISharedChatExecutor().Execute(context.Background(), session, "继续处理")
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if len(session.Messages) != 2 {
-		t.Fatalf("expected replacement history to be applied to session messages, got %#v", session.Messages)
-	}
-	if got := session.Messages[1].Metadata.GetString("context_stage", ""); got != "compaction" {
-		t.Fatalf("expected persisted session compaction metadata in session messages, got %#v", session.Messages[1])
-	}
-	if !strings.Contains(err.Error(), "当前会话已自动保存压缩后的上下文，可直接继续下一轮。") {
-		t.Fatalf("expected recovery-applied hint in humanized error, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "本次请求在发送给模型前已被本地拦截") {
-		t.Fatalf("expected humanized preflight error, got %v", err)
-	}
+	require.ErrorContains(t, err, "本次请求在发送给模型前已被本地拦截")
+	require.NotContains(t, err.Error(), "已自动保存压缩后的上下文")
+	require.Equal(t, before, session.Messages)
 }
 
 func TestBuildSharedChatPromptPreflightCompactor_RetainsFrozenTools(t *testing.T) {
@@ -2591,27 +2580,24 @@ func TestBuildSharedChatPromptPreflightCompactor_RetainsFrozenTools(t *testing.T
 			BaseURL:      server.URL,
 			DefaultModel: "test-model",
 		},
-		stableSharedToolSelection: &aicliFunctionSelection{Schemas: []map[string]interface{}{{
-			"name":        "view",
-			"description": "read a file",
-			"parameters": map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"file_path": map[string]interface{}{"type": "string"},
-				},
-			},
-		}}},
 	}
+	ensureFunctionCatalog(session).RegisterFunction(&testFunction{name: "view"})
+	selection := stableSharedFunctionSelection(session, session)
+	require.Equal(t, []string{"view"}, selection.FinalFunctionNames)
 	compactor := buildSharedChatPromptPreflightCompactor(session, nil)
 	require.NotNil(t, compactor)
 	history := []types.Message{
 		*types.NewUserMessage("Investigate the failure."),
 		*types.NewAssistantMessage(strings.Repeat("Earlier analysis. ", 20)),
-		*types.NewUserMessage("Continue."),
+		*types.NewUserMessage("Continue pending batch."),
+		*types.NewSystemMessage("Instruction for pending batch."),
 	}
-	_, compacted, err := compactor(context.Background(), history)
+	next, compacted, err := compactor(context.Background(), history)
 	require.NoError(t, err)
 	require.True(t, compacted)
+	require.NotContains(t, fmt.Sprint(captured["messages"]), "pending batch")
+	require.GreaterOrEqual(t, len(next), 2)
+	require.Equal(t, history[2:], next[len(next)-2:])
 
 	tools, ok := captured["tools"].([]interface{})
 	require.True(t, ok, "expected compact request tools, got %#v", captured["tools"])

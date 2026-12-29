@@ -2825,13 +2825,13 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("first"))
 	appendRuntimeMessage(session, *runtimetypes.NewAssistantMessage("answer"))
 	appendRuntimeMessage(session, runtimetypes.Message{Role: "tool"})
-	require.Contains(t, status(80), "1/80 turn")
+	require.Contains(t, status(80), "2/80 turn")
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("second"))
-	require.Contains(t, status(160), "2/80 turn")
+	require.Contains(t, status(160), "[2+1] 3/80 turn")
 
 	summary := runtimetypes.NewUserMessage("summary")
 	summary.Metadata["context_stage"] = "compaction"
-	appendRuntimeMessage(session, *summary)
+	session.setPromptMessages([]runtimetypes.Message{*summary})
 	require.Contains(t, status(160), "0/80 turn")
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("next"))
 	require.Contains(t, status(160), "1/80 turn")
@@ -2853,7 +2853,7 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 		Role:     "assistant",
 		Metadata: runtimetypes.Metadata{"active_turn_compaction": true},
 	})
-	require.Contains(t, status(160), "0/10 turn")
+	require.Contains(t, status(160), "[1+0] 1/10 turn")
 }
 
 func TestBuildChatSurfaceStatusLine_IncludesTokenAndWindowSegments(t *testing.T) {

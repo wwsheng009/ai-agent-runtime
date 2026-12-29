@@ -257,6 +257,7 @@ var runtimeEventContracts = []Contract{
 	{Type: "context.tool_schema.compacted"},                    // loop.go
 	{Type: "context.tool_schema.frozen"},                       // loop.go
 	{Type: "context.usage_over_budget"},                        // loop.go
+	{Type: "context.window.updated"},                           // loop.go：提交后更新本地窗口计数
 	{Type: "hooks.stop_blocked"},                               // loop.go
 	{Type: "hooks.status", Channels: ChannelLiveOnly},          // agent.go
 	{Type: "hooks.async_completed", Channels: ChannelLiveOnly}, // agent.go

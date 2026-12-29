@@ -46,6 +46,7 @@ export type RuntimeEventType =
   | "context.tool_schema.compacted"
   | "context.tool_schema.frozen"
   | "context.usage_over_budget"
+  | "context.window.updated"
   | "context_reconciled"
   | "goal.driver.decision"
   | "hooks.async_completed"
@@ -173,6 +174,7 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "context.tool_schema.compacted": [],
   "context.tool_schema.frozen": [],
   "context.usage_over_budget": [],
+  "context.window.updated": [],
   "context_reconciled": ["session_store"],
   "goal.driver.decision": ["session_store"],
   "hooks.async_completed": ["live_only"],

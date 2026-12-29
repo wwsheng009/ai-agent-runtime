@@ -39,6 +39,7 @@ import (
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
@@ -2273,7 +2274,16 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	chatMessages, lastMessage := h.buildChatMessages(req.Messages, session)
+	// Split once, before injecting instructions or rebuilding after compact.
+	// An assistant-ended replay is continuation, with no new user submission.
+	normalized := h.normalizeMessages(req.Messages)
+	submissionStart := len(normalized)
+	for submissionStart > 0 && normalized[submissionStart-1].Role == "user" {
+		submissionStart--
+	}
+	submissions := normalized[submissionStart:]
+	usesSessionHistory := session != nil && len(submissions) > 0 && submissionStart == 0
+	chatMessages, lastMessage := buildChatMessages(normalized, session, usesSessionHistory)
 	chatMessages = injectInstructionMessages(chatMessages, instructionMessages)
 	if lastMessage == "" {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
@@ -2441,13 +2451,8 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		if actorRouteAttempted {
 			actorRouteCandidates = routeCandidatesWithRuntime(ctx, lastMessage, runtimeRegistry, runtimeEmbedding)
 		}
-		var actorReplaceHistory []types.Message
-		if len(req.Messages) > 1 {
-			normalized := h.normalizeMessages(req.Messages)
-			if len(normalized) > 1 {
-				actorReplaceHistory = append([]types.Message(nil), normalized[:len(normalized)-1]...)
-			}
-		}
+		// Only the prefix before the user batch is authoritative replay.
+		// Let the actor append the entire batch under the same lease.
 		h.runAgentChatViaSessionActor(ctx, w, r, agentChatActorRun{
 			Session:               session,
 			Request:               &req,
@@ -2468,7 +2473,8 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			Streaming:             req.Stream || wantsEventStream(r),
 			RouteAttempted:        actorRouteAttempted,
 			RouteCandidates:       actorRouteCandidates,
-			ReplaceHistory:        actorReplaceHistory,
+			ReplaceHistory:        normalized[:submissionStart],
+			PromptPrefix:          submissions[:len(submissions)-1],
 		})
 		return
 	}
@@ -2584,6 +2590,9 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	applyAPIAgentChildDepthPolicy(a, sessionCtx.ChildDepth, apiAgentDepthCeiling(selectedConfig))
 	h.applyAgentHooks(a, selectedConfig)
 	h.applyAgentRuntimeServices(a, selectedConfig)
+	if session != nil && h.sessionManager != nil {
+		chat.RecoverCompactLedger(ctx, h.sessionManager.GetStorage(), session, a.GetContextManager())
+	}
 	// Web direct turns do not pass through SessionDeps.OnRunPrepare; inject
 	// the same per-turn active-goal guidance the actor path receives so a goal
 	// set on a session is visible on the next web text turn too.
@@ -2591,16 +2600,22 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		h.applyRuntimeServerGoalGuidance(a, session)
 		h.goalDriverMaybeRearmForUserIntent(session, extractLastUserPrompt(req.Messages))
 	}
-	usesSessionHistory := session != nil && (len(req.Messages) == 0 || (len(req.Messages) == 1 && strings.EqualFold(strings.TrimSpace(req.Messages[0]["role"]), "user")))
 	if usesSessionHistory {
-		if err := h.maybeAutoCompactSessionHistory(ctx, session, a, agentProvider, agentModel, requestTraceID, req.TaskID); err != nil {
+		if err := h.maybeAutoCompactSessionHistory(ctx, session, a, agentProvider, agentModel, requestTraceID, req.TaskID, chatMessages); err != nil {
 			h.writeAgentChatExecutionError(ctx, w, http.StatusBadRequest, err, session, requestTraceID)
 			return
 		}
-		chatMessages, lastMessage = h.buildChatMessages(req.Messages, session)
+		chatMessages, lastMessage = buildChatMessages(normalized, session, usesSessionHistory)
 		chatMessages = injectInstructionMessages(chatMessages, instructionMessages)
 	}
 	historyForAgent := trimLatestUserMessage(chatMessages)
+	// buildChatMessages also returns the latest *historical* question on
+	// continuation. It is context, not a new submission to append or count.
+	directPrompt := chatMessages[len(chatMessages)-len(submissions):]
+	for i := range directPrompt {
+		chat.StampMessageTurnID(&directPrompt[i], turnID)
+		types.EnsureMessageIdentity(&directPrompt[i], "")
+	}
 	streamingRequested := req.Stream || wantsEventStream(r)
 	effectivePlanningMode := h.resolvePlanningMode(req.PlanningMode, selectedConfig)
 	plannerPreferred := strings.EqualFold(strings.TrimSpace(effectivePlanningMode), string(agent.OrchestrationPlannerPreferred))
@@ -2914,6 +2929,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			orchResult, orchErr := a.Orchestrate(businessCtx, &agent.OrchestrationRequest{
 				Prompt:                     lastMessage,
 				History:                    historyForAgent,
+				DirectMessages:             chatMessages,
 				Mode:                       orchestrationMode,
 				Provider:                   agentProvider,
 				Model:                      agentModel,
@@ -3007,14 +3023,10 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				if session != nil && orchResult.LLMResponse != nil {
-					_ = h.persistChatTurn(
-						ctx,
-						session,
-						lastMessage,
-						orchResult.LLMResponse.Content,
-						buildWorkspaceEvidenceMetadata(resultPayload),
-						turnID,
-					)
+					if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, chatMessages, directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(resultPayload), turnID); err != nil {
+						h.writeAgentChatExecutionError(ctx, w, http.StatusInternalServerError, err, session, requestTraceID)
+						return
+					}
 				}
 			}
 
@@ -3106,7 +3118,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		if routeAttempted {
 			fallbackReason = "no_matching_skill"
 		}
-		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, requestedProvider, agentModel, lastMessage, chatMessages, effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
+		if err := h.streamLLMChat(ctx, w, session, a.GetConfig().Name, requestedProvider, agentModel, directPrompt, chatMessages, effectiveReasoningEffort, types.ResolveThinkingConfig(req.Thinking), routeAttempted, routeCandidates, fallbackReason, usageScope, estimatedPromptTokens, requestTraceID, planningPayload, chatRoute); err != nil {
 			return
 		}
 		return
@@ -3269,6 +3281,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		OrchestrationRequest: &agent.OrchestrationRequest{
 			Prompt:                     lastMessage,
 			History:                    historyForAgent,
+			DirectMessages:             chatMessages,
 			Mode:                       orchestrationMode,
 			Provider:                   agentProvider,
 			Model:                      agentModel,
@@ -3364,14 +3377,10 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		if session != nil && orchResult.LLMResponse != nil {
-			_ = h.persistChatTurn(
-				ctx,
-				session,
-				lastMessage,
-				orchResult.LLMResponse.Content,
-				buildWorkspaceEvidenceMetadata(responseResult.(map[string]interface{})),
-				turnID,
-			)
+			if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, chatMessages, directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(responseResult.(map[string]interface{})), turnID); err != nil {
+				h.writeAgentChatExecutionError(ctx, w, http.StatusInternalServerError, err, session, requestTraceID)
+				return
+			}
 		}
 	}
 
@@ -4644,10 +4653,29 @@ func (h *Handler) persistChatTurn(ctx context.Context, session *chat.Session, us
 	return nil
 }
 
+func (h *Handler) persistDirectReply(ctx context.Context, session *chat.Session, provider, model string, sent, inputs []types.Message, reply string, metadata types.Metadata, turnID string) (historyguard.RequestProgress, error) {
+	if h.sessionManager == nil || session == nil {
+		return historyguard.RequestProgress{}, nil
+	}
+	messages := inputs[:len(inputs):len(inputs)]
+	if reply != "" {
+		assistant := types.NewAssistantMessage(reply)
+		assistant.Metadata = metadata.Clone()
+		chat.StampMessageTurnID(assistant, turnID)
+		messages = append(messages, *assistant)
+	}
+	p, m, _, _ := llm.ResolveRuntimeModelCapability(h.llmRuntime, provider, model)
+	next := session.DirectReplySnapshot(p, m, sent, messages...)
+	if err := h.sessionManager.Update(ctx, next); err != nil {
+		return historyguard.RequestProgress{}, err
+	}
+	return next.RequestProgress(), nil
+}
+
 func (h *Handler) normalizeMessages(messages []map[string]string) []types.Message {
 	result := make([]types.Message, 0, len(messages))
 	for _, message := range messages {
-		role := message["role"]
+		role := strings.ToLower(strings.TrimSpace(message["role"]))
 		content := message["content"]
 		if role == "" && content == "" {
 			continue
@@ -4672,14 +4700,9 @@ func (h *Handler) mergeContext(contextMap, params map[string]interface{}) map[st
 	return merged
 }
 
-func (h *Handler) buildChatMessages(rawMessages []map[string]string, session *chat.Session) ([]types.Message, string) {
-	requestMessages := h.normalizeMessages(rawMessages)
-	messages := requestMessages
-	if session != nil && len(requestMessages) == 1 && requestMessages[0].Role == "user" {
-		messages = append(messages[:0:0], session.GetMessages()...)
-		messages = append(messages, requestMessages[0])
-	} else if session != nil && len(requestMessages) == 0 {
-		messages = append(messages, session.GetMessages()...)
+func buildChatMessages(messages []types.Message, session *chat.Session, useHistory bool) ([]types.Message, string) {
+	if useHistory {
+		messages = append(session.GetMessages(), messages...)
 	}
 
 	lastUserMessage := ""
@@ -4758,7 +4781,7 @@ func (h *Handler) applyProfileSessionContext(session *chat.Session, state *profi
 
 // Direct turns normally continue with the original history on compact failure.
 // An explicit rejection forbids sending that history again, even without an actor.
-func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *chat.Session, apiAgent *agent.Agent, provider, model, traceID, taskID string) error {
+func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *chat.Session, apiAgent *agent.Agent, provider, model, traceID, taskID string, sendHistory []types.Message) error {
 	if h == nil || session == nil || apiAgent == nil || h.llmRuntime == nil {
 		return nil
 	}
@@ -4769,26 +4792,44 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		keepRecent = manager.Budget.KeepRecentMessages
 	}
 
-	// Align the compaction trigger and the replacement ceiling with the provider
-	// send gate where this path can: the frozen turn tool surface is not
-	// available here, so only the input budget (window − reserved output, capped
-	// by the prompt budget) is applied and the tool-schema share stays with the
-	// capability trigger.
+	// Count the pending prompt for preflight, but don't summarize or persist
+	// it as part of a checkpoint. It will be appended by the business turn.
 	inputBudget, _ := agent.CompactTriggerBudget(h.llmRuntime, apiAgent, nil)
+	history := session.GetMessages()
+	count := h.llmRuntime.CountMessagesTokens
+	observed := count(sendHistory)
+	ceiling := inputBudget
+	if ceiling > 0 {
+		ceiling = max(1, ceiling-max(0, observed-count(history)))
+	}
 	runtime := compactruntime.New(h.llmRuntime, manager)
-	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+	request := compactruntime.Request{
 		Session:               chat.RequestSession(ctx, session),
 		SessionID:             session.ID,
 		TaskID:                firstNonEmptyString(taskID, session.ID),
 		Provider:              provider,
 		Model:                 model,
-		History:               session.GetMessages(),
+		History:               history,
+		Inputs:                session.RequestProgress().Inputs,
 		KeepRecentMessages:    keepRecent,
 		Phase:                 compactruntime.PhasePreTurn,
-		CountTokens:           h.llmRuntime.CountMessagesTokens,
-		ReplacementTokenLimit: inputBudget,
+		CountTokens:           count,
+		ObservedTokens:        observed,
+		HasObservedTokens:     true,
+		ReplacementTokenLimit: ceiling,
 		InputBudget:           inputBudget,
-	})
+	}
+	if p, m, spec, ok := llm.ResolveRuntimeModelCapability(h.llmRuntime, provider, model); ok {
+		progress := session.RequestProgress()
+		if progress.LimitReached(sendHistory, progress.Get(p, m), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit) {
+			request.Force = true
+			request.TriggerReason = "user_turn_limit"
+			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
+				request.TriggerReason = "request_round_limit"
+			}
+		}
+	}
+	result, status, err := runtime.MaybeCompact(ctx, request)
 
 	payload := map[string]interface{}{
 		"session_id":          session.ID,
@@ -4801,7 +4842,10 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		"provider":            status.ResolvedProvider,
 		"model":               status.ResolvedModel,
 	}
-	if status.TriggerTokenLimit > 0 && status.TokenBefore > status.TriggerTokenLimit {
+	if request.Force {
+		payload["trigger_reason"] = request.TriggerReason
+	}
+	if request.Force || (status.TriggerTokenLimit > 0 && status.TokenBefore > status.TriggerTokenLimit) {
 		h.publishSessionRuntimeEvent(chat.EventSessionCompactStarted, traceID, session.ID, cloneAnyMap(payload))
 	}
 
@@ -4822,7 +4866,10 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		return nil
 	}
 
-	undoHistory := session.ApplyCompactHistory(result.ReplacementHistory)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	undoHistory := session.ApplyCompactResult(result.ReplacementHistory, result)
 	if h.sessionManager != nil {
 		if updateErr := h.sessionManager.Update(ctx, session); updateErr != nil {
 			undoHistory()
@@ -4832,6 +4879,9 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		}
 	}
 
+	result.PublishCommitted()
+	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
+	historyguard.IndexWindow(result.ReplacementHistory).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)
@@ -9598,13 +9648,17 @@ func (h *Handler) runtimeSkillsConfig() *agentconfig.SkillsRuntimeConfig {
 	return ac.SkillsRuntime
 }
 
-func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, session *chat.Session, agentID, requestedProvider, modelName, userPrompt string, messages []types.Message, reasoningEffort string, thinking *types.ThinkingConfig, routeAttempted bool, routeCandidates []*skill.RouteResult, fallback string, usageScope UsageScope, estimatedPromptTokens int, traceID string, planningPayload map[string]interface{}, routeAudit ...executionRouteTransparency) error {
+func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, session *chat.Session, agentID, requestedProvider, modelName string, userPrompt, messages []types.Message, reasoningEffort string, thinking *types.ThinkingConfig, routeAttempted bool, routeCandidates []*skill.RouteResult, fallback string, usageScope UsageScope, estimatedPromptTokens int, traceID string, planningPayload map[string]interface{}, routeAudit ...executionRouteTransparency) error {
 	model := strings.TrimSpace(modelName)
 	if model == "" {
 		model = defaultAgentModel(h.llmRuntime)
 	}
 	metadata := map[string]interface{}{
 		"session_id": sessionID(session),
+	}
+	identity := chat.RequestSession(ctx, session)
+	if identity.ThreadID != "" {
+		metadata["prompt_cache_key"] = llm.PromptCacheKeyForEpoch(identity.ThreadID, identity.Epoch)
 	}
 	var activeRoute executionRouteTransparency
 	if len(routeAudit) > 0 {
@@ -9672,7 +9726,7 @@ func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, sess
 	// runtime rather than pinning the implicit default from the audit payload.
 	var codexTurn llm.CodexTurnState
 	stream, err := h.llmRuntime.Stream(codexTurn.WithContext(ctx), &llm.LLMRequest{
-		Session:         chat.RequestSession(ctx, session),
+		Session:         identity,
 		Provider:        requestedProvider,
 		Model:           model,
 		Messages:        messages,
@@ -9810,20 +9864,21 @@ func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, sess
 			}
 		}
 	}
-	if session != nil {
-		_ = h.persistChatTurn(
-			ctx,
-			session,
-			userPrompt,
-			fullContent,
-			buildWorkspaceEvidenceMetadata(resultPayload),
-			turnID,
-		)
+	progress, err := h.persistDirectReply(ctx, session, requestedProvider, model, messages, userPrompt, fullContent, buildWorkspaceEvidenceMetadata(resultPayload), turnID)
+	if err != nil {
+		h.publishSessionRuntimeEvent("llm.request.finished", traceID, sessionID(session), map[string]any{
+			"model": model, "success": false, "reason": "session_write_failed",
+		})
+		emitter.Emit("error", map[string]interface{}{"message": "会话写入失败", "source": "llm_stream"})
+		return err
 	}
-	h.publishSessionRuntimeEvent("llm.request.finished", traceID, sessionID(session), map[string]interface{}{
-		"model":   model,
-		"success": true,
-	})
+	finished := map[string]any{"model": model, "success": true}
+	if progress.SessionID != "" {
+		p, m, _, _ := llm.ResolveRuntimeModelCapability(h.llmRuntime, requestedProvider, model)
+		finished["provider"], finished["model"] = p, m
+		progress.AddEventSnapshot(finished, p, m)
+	}
+	h.publishSessionRuntimeEvent("llm.request.finished", traceID, sessionID(session), finished)
 	emitter.Emit("orchestration", resultPayload["orchestration"])
 	if planningPayload != nil {
 		emitter.Emit("planning", planningPayload)

@@ -2,10 +2,12 @@ package compactruntime
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
@@ -38,6 +40,7 @@ Keep relevant paths, commands, identifiers, and error text exact. Distinguish co
 )
 
 type SummaryAdapter struct {
+	cacheScope     string
 	llmRuntime     *llm.LLMRuntime
 	contextManager *contextmgr.Manager
 }
@@ -76,7 +79,7 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 		}
 	}
 	var pinned []types.Message
-	for i := len(nonSystemMessages) - 1; i >= 0; i-- {
+	for i := len(nonSystemMessages) - 1; !req.PendingInput && i >= 0; i-- {
 		if isRealCompactionUserMessage(nonSystemMessages[i]) {
 			pinned = []types.Message{*compactUserMessageForPrompt(nonSystemMessages[i])}
 			break
@@ -106,7 +109,11 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 		retentionHistory = contextmgr.WithoutSupersededTodoState(nonSystemMessages)
 	}
 	var replacement []types.Message
-	if normalizedPhase(req.Phase) == PhaseMidTurn {
+	if req.PendingInput && req.KeepRecentMessages == 0 {
+		// The protected tail already occupies the entire replay allowance.
+		durable := selectCompactionDurableContext(retentionHistory, counter, recentTokenLimit)
+		replacement = buildLocalReplacementHistory(systemMessages, nil, durable, *summaryMessage)
+	} else if normalizedPhase(req.Phase) == PhaseMidTurn {
 		retainedUsers := selectCompactionUserMessages(retentionHistory, counter, recentTokenLimit)
 		durableTokenLimit := recentTokenLimit - counter(retainedUsers)
 		retainedDurable := selectCompactionDurableContext(retentionHistory, counter, durableTokenLimit)
@@ -135,17 +142,27 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 	if err := ctx.Err(); err != nil {
 		return nil, "summary_generation_failed", err
 	}
-	// Persist the accepted text, never an oversized draft or a failed fit.
-	if len(checkpointIDs) == 0 {
-		if id := a.saveSummaryCheckpoint(ctx, req.SessionID, req.TaskID, nonSystemMessages, summaryMessage.Content, source); id != "" {
-			checkpointIDs = []string{id}
-			for i := range replacement {
-				if replacement[i].Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
-					replacement[i].Metadata["checkpoint_id"] = id
-					break
-				}
+	// Reserve a reference for the projection, but keep the checkpoint and
+	// extracted facts invisible until the session owner accepts it.
+	var ledger *contextmgr.CompactionLedgerIntent
+	if len(checkpointIDs) == 0 && summaryCheckpointStore(a.contextManager) != nil && req.SessionID != "" {
+		revision := a.contextManager.ProjectMemoryRevision(ctx)
+		scope := a.summaryScope(req, threshold)
+		checkpointKey := fmt.Sprintf("%s\x00%s\x00%d", req.OperationID, scope, revision)
+		checkpointHash := sha256.Sum256([]byte(checkpointKey))
+		id := fmt.Sprintf("chk_%x", checkpointHash[:16])
+		if strings.TrimSpace(req.OperationID) == "" {
+			id = "chk_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		}
+		checkpointIDs = []string{id}
+		for i := range replacement {
+			if replacement[i].Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
+				replacement[i].Metadata["checkpoint_id"] = id
+				break
 			}
 		}
+		checkpoint := summaryCheckpoint(req.SessionID, req.TaskID, nonSystemMessages, summaryMessage.Content, source, id, scope, revision)
+		ledger = a.contextManager.PrepareCompactionLedger(req.OperationID, req.SessionID, checkpoint.TaskID, nonSystemMessages, checkpoint)
 	}
 	// 在替换历史（而非构建前的摘要指针）上记录尾部锚点：替换会对摘要做深拷贝，
 	// 之后这份 replacement 才是被持久化的新热上下文。
@@ -157,6 +174,7 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 	}
 
 	return &Result{
+		LedgerIntent:       ledger,
 		Mode:               summaryMessage.Metadata.GetString("compact_mode", ModeSummary),
 		Phase:              normalizedPhase(req.Phase),
 		ResolvedProvider:   threshold.ResolvedProvider,
@@ -193,7 +211,7 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	if req.Mode == ModeDeterministic {
 		return a.buildDeterministicSummaryMessage(ctx, req, history, "")
 	}
-	if message, checkpointID := a.findReusableSummaryCheckpoint(ctx, req.SessionID, req.Phase, history); message != nil {
+	if message, checkpointID := a.findReusableSummaryCheckpoint(ctx, req.SessionID, req.Phase, history, a.summaryScope(req, threshold)); message != nil {
 		if checkpointID == "" {
 			return message, nil, nil, "", nil
 		}
@@ -1283,9 +1301,24 @@ func annotateLocalReplacementTail(replacement []types.Message) {
 	}
 }
 
-func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessionID, phase string, history []types.Message) (*types.Message, string) {
+// A history hash alone misses the system prefix, retention rules and route.
+// Fail closed across runtime instances: provider account/privacy changes do
+// not have a stable cross-process identity in the checkpoint store.
+func (a *SummaryAdapter) summaryScope(req Request, limit threshold) string {
+	if a.cacheScope == "" || summaryCheckpointStore(a.contextManager) == nil {
+		return ""
+	}
+	data, err := json.Marshal([]any{a.cacheScope, req.cacheKey(), req.Phase, req.KeepRecentMessages,
+		req.InputBudget, req.ReplacementTokenLimit, req.ToolSchemaTokens, limit, req.History, req.Tools})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sessionID, phase string, history []types.Message, scope string) (*types.Message, string) {
 	store := summaryCheckpointStore(a.contextManager)
-	if store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
+	if scope == "" || store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
 		return nil, ""
 	}
 
@@ -1302,7 +1335,7 @@ func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sess
 		return nil, ""
 	}
 	for _, checkpoint := range checkpoints {
-		if strings.TrimSpace(checkpoint.Reason) != localSummaryCheckpointReason {
+		if strings.TrimSpace(checkpoint.Reason) != localSummaryCheckpointReason || checkpoint.Metadata["request_scope"] != scope {
 			continue
 		}
 		start, end, ok := checkpointRange(checkpoint)
@@ -1330,13 +1363,9 @@ func (a *SummaryAdapter) findReusableSummaryCheckpoint(ctx context.Context, sess
 	return nil, ""
 }
 
-func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, taskID string, history []types.Message, summaryText, source string) string {
-	store := summaryCheckpointStore(a.contextManager)
-	if store == nil || strings.TrimSpace(sessionID) == "" || len(history) == 0 {
-		return ""
-	}
-
+func summaryCheckpoint(sessionID, taskID string, history []types.Message, summaryText, source, id, scope string, revision int64) *artifact.Checkpoint {
 	checkpoint := artifact.Checkpoint{
+		ID:           id,
 		SessionID:    strings.TrimSpace(sessionID),
 		TaskID:       firstNonEmpty(strings.TrimSpace(taskID), strings.TrimSpace(sessionID)),
 		Reason:       localSummaryCheckpointReason,
@@ -1348,25 +1377,15 @@ func (a *SummaryAdapter) saveSummaryCheckpoint(ctx context.Context, sessionID, t
 			"summary_source":     source,
 			"summary_version":    contextmgr.SummaryVersion,
 			"summary_scope":      "runtime",
+			"request_scope":      scope,
 			localSegmentStartKey: 0,
 			localSegmentEndKey:   len(history),
 		},
 	}
 	// Explicit zero is a known empty state; an unstamped legacy checkpoint
 	// cannot establish that its input excluded managed project memory.
-	checkpoint.Metadata[localSummaryMemoryRevisionKey] = a.contextManager.ProjectMemoryRevision(ctx)
-	checkpointID, err := store.SaveCheckpoint(ctx, checkpoint)
-	if err != nil {
-		return ""
-	}
-	// Everything in `history` stops reaching the model at this line. Hand the
-	// declarative residue — constraints, decisions, owed work, recorded pitfalls
-	// — to the fact ledger at the exact boundary that dropped the prose, which is
-	// the only place the ledger is ever written and the only place it is read.
-	if a.contextManager != nil {
-		a.contextManager.PersistCompactionFacts(ctx, "", strings.TrimSpace(sessionID), checkpoint.TaskID, history)
-	}
-	return strings.TrimSpace(checkpointID)
+	checkpoint.Metadata[localSummaryMemoryRevisionKey] = revision
+	return &checkpoint
 }
 
 func summaryCheckpointStore(manager *contextmgr.Manager) contextmgr.LedgerStore {

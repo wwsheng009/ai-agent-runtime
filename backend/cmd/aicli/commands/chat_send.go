@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeexecution "github.com/wwsheng009/ai-agent-runtime/internal/execution"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -30,6 +31,8 @@ func chatExecutorArmsWaitingAfterBeginRun(executor aicliChatExecutor) bool {
 func chatSubmitArmsWaitingAtEntry(session *ChatSession, executor aicliChatExecutor) bool {
 	return session != nil && session.Interaction != nil && !chatExecutorArmsWaitingAfterBeginRun(executor)
 }
+
+type prewrittenChatInputKey struct{}
 
 // sendMessage 发送消息
 func sendMessage(session *ChatSession, userMessage string) (string, error) {
@@ -93,13 +96,33 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 		flushChatSessionLog(session)
 		return "", err
 	}
-	var requestedTurnID string
+	var requestedTurnID, prewrittenID string
 	if chatExecutorArmsWaitingAfterBeginRun(executor) {
 		// 预写用户输入，actor 在准入时再次核对这个 turn identity。
 		requestedTurnID = chatActorTurnIDForPrompt(session, userMessage)
 		session.pendingActorTurnID = requestedTurnID
 		defer func() { session.pendingActorTurnID = "" }()
 		appendChatTurnUserMessageWithTurnID(session, userMessage, session.pendingActorTurnID)
+	} else if _, shared := executor.(*aicliSharedChatExecutor); shared && strings.TrimSpace(userMessage) != "" {
+		// The shared loop has no actor admission step. Give this submission
+		// its identity before persisting, not when projecting the prompt.
+		if prepared := prepareChatTurnUserMessage(session, userMessage); prepared != nil {
+			if chatTurnUserMessageMatchesLast(session, prepared) {
+				last := &session.Messages[len(session.Messages)-1]
+				if chatRequestProgress(session).Inputs.Pending(*last) {
+					prewrittenID = runtimetypes.MessageID(*last)
+				}
+			}
+			if prewrittenID == "" {
+				runtimetypes.EnsureMessageIdentity(prepared, "")
+				prewrittenID = runtimetypes.MessageID(*prepared)
+				appendRuntimeMessage(session, *prepared)
+				withChatRuntimeSessionWrite(session, func(s *runtimechat.Session) {
+					s.SetContext(historyguard.RequestProgressKey, s.RequestProgress().AdmitInputs(*prepared))
+				})
+				warnIfChatSessionSyncFails(session, "send-prompt persist", syncRuntimeSessionFromChat(session))
+			}
+		}
 	} else if strings.TrimSpace(userMessage) != "" {
 		// 非 actor executor 保留既有输入时持久化语义。
 		appendChatTurnUserMessage(session, userMessage)
@@ -128,6 +151,9 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 	ctx := session.cancelCtx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if prewrittenID != "" {
+		ctx = context.WithValue(ctx, prewrittenChatInputKey{}, prewrittenID)
 	}
 	var cancel context.CancelFunc
 	if session.RequestTimeout > 0 {

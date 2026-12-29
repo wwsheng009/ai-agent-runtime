@@ -27,6 +27,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/foldertrust"
 	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
 	runtimegoal "github.com/wwsheng009/ai-agent-runtime/internal/goal"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
@@ -175,6 +176,10 @@ type ChatSession struct {
 	BaseURL  string
 	// promptMessagesMu 同步 turn 写入与异步状态栏对当前 prompt 的轮次统计。
 	promptMessagesMu sync.RWMutex
+	promptWindow     historyguard.ConversationWindow
+	// Actor may have committed a newer projection than Messages. Never
+	// materialize missing rows from event totals into the local transcript.
+	actorWindow *historyguard.ConversationWindow
 	// Messages 是当前模型可见的 prompt 投影，压缩可改写它，持久化转录仍无损。
 	Messages []runtimetypes.Message
 	// pendingActorTurnID is the requested identity for the foreground actor
@@ -250,8 +255,7 @@ type ChatSession struct {
 	FunctionRegistry            *functions.FunctionRegistry          // Function 注册表
 	FunctionBuilder             functions.FunctionCallBuilder        // 协议对应的 function/tool builder
 	BuiltinSchemas              []map[string]interface{}             // 预构建的非 skill function schemas
-	stableSharedToolSessionID   string                               // shared executor 会话级稳定工具面所属 runtime session
-	stableSharedToolSelection   *aicliFunctionSelection              // shared executor 会话级稳定工具面快照，避免跨请求动态 tools
+	sharedPrefixes              chatPrefixCache                      // shared executor 窗口内按路由隔离的工具投影与出站前缀
 	pendingSkillTurn            atomic.Pointer[SendSkillTurnRequest] // /skill 回合一次性 pin：dispatch 登记，回合开始消费即焚
 	// SK-3 观测去重：回合内已发布的技能调用（键含 kind）。`/skill` 派发时发布显式
 	// 事件，模型随后再点名同一技能函数时不重复发；每回合 sendMessage 入口重置。

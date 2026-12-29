@@ -151,6 +151,7 @@ func TestDeterministicCheckpointSourceAndIdentity(t *testing.T) {
 		r, _, err := c.MaybeCompact(context.Background(), Request{Provider: "p", Model: "m", SessionID: "cache-test", Force: true, Mode: mode, History: h})
 		require.NoError(t, err)
 		require.NotNil(t, r)
+		r.PublishCommitted()
 		return requireCompactionMessage(t, r.ReplacementHistory)
 	}
 	require.Equal(t, ModeDeterministic, compact(ModeDeterministic, "test alpha").Metadata["summary_source"])

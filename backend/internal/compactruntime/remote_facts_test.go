@@ -90,6 +90,8 @@ func TestMaybeCompactRemoteRecordsDeclarativeResidueOfDroppedTurns(t *testing.T)
 	require.Equal(t, ModeNative, status.Mode)
 	require.Equal(t, 1, provider.remoteCallCount)
 
+	require.Empty(t, listLedgerFacts(t, store, "session-remote-facts"))
+	result.PublishCommitted()
 	facts := listLedgerFacts(t, store, "session-remote-facts")
 	kinds := make([]string, 0, len(facts))
 	joined := ""
@@ -125,8 +127,9 @@ func TestMaybeCompactRemoteFactResidueIsIdempotent(t *testing.T) {
 	compactor := New(runtime, contextmgr.NewManager(contextmgr.DefaultBudget(), store))
 
 	for round := 0; round < 3; round++ {
-		_, _, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-idem", remoteFactsHistory()))
+		result, _, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-idem", remoteFactsHistory()))
 		require.NoError(t, err)
+		result.PublishCommitted()
 	}
 	// Two user assertions survive; the assistant failure recap is the summary's
 	// business, so the harvest stays at two no matter how often the boundary hits.
@@ -168,7 +171,8 @@ func TestMaybeCompactRemoteRecordsNothingWhenProviderKeepsTurns(t *testing.T) {
 	})
 	compactor := New(runtime, contextmgr.NewManager(contextmgr.DefaultBudget(), store))
 
-	_, _, err = compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-kept", history))
+	result, _, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-kept", history))
 	require.NoError(t, err)
+	result.PublishCommitted()
 	require.Empty(t, listLedgerFacts(t, store, "session-remote-kept"))
 }

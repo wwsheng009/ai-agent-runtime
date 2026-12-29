@@ -64,7 +64,7 @@ func (h *Handler) persistAgentChatTurnHistory(
 		return err
 	}
 	if !inPlace {
-		session.CanonicalMessageCount = target.CanonicalMessageCount
+		session.AdoptHistoryCommit(target)
 	}
 	return nil
 }
@@ -249,14 +249,22 @@ func (c *agentChatHistoryCheckpointer) CommitCompaction(_ context.Context, check
 	if len(checkpoint.History) == 0 {
 		return errors.New("agent chat: empty compacted history")
 	}
-	snapshot := c.session.CompactionSnapshot(checkpoint)
+	// The throttled request session may still show an input as pending
+	// after the execution clone has consumed it in a successful tool call.
+	// Use the live source progress for CAS without publishing the candidate.
+	source := c.session
+	if c.execSession != nil {
+		source = c.session.CloneWithoutHistory()
+		source.SetContext(historyguard.RequestProgressKey, c.execSession.RequestProgress())
+	}
+	snapshot := source.CompactionSnapshot(checkpoint)
 	ctx, cancel := sessionStoreWriteContext(c.request)
 	defer cancel()
 	if err := c.handler.writeAgentChatHistory(ctx, snapshot); err != nil {
 		return err
 	}
 	c.session.HeadOffset = 0
-	c.session.CanonicalMessageCount = snapshot.CanonicalMessageCount
+	c.session.AdoptHistoryCommit(snapshot)
 	c.session.ReplaceHistory(snapshot.History)
 	c.syncProgress(snapshot)
 	c.rememberSnapshot(snapshot.History)

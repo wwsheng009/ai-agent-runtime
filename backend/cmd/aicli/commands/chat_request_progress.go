@@ -2,8 +2,8 @@ package commands
 
 import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
-	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func chatRequestProgress(session *ChatSession) historyguard.RequestProgress {
@@ -34,7 +34,9 @@ func chatDisplayRequestCount(session *ChatSession, provider, model string) histo
 
 func saveChatRequestProgress(session *ChatSession, progress historyguard.RequestProgress) {
 	withChatRuntimeSessionWrite(session, func(s *runtimechat.Session) {
-		if s.ID == progress.SessionID {
+		current := s.RequestProgress()
+		if s.ID == progress.SessionID && (progress.WindowID > current.WindowID ||
+			(progress.WindowID == current.WindowID && progress.Revision >= current.Revision)) {
 			s.SetContext(historyguard.RequestProgressKey, progress)
 		}
 	})
@@ -42,46 +44,96 @@ func saveChatRequestProgress(session *ChatSession, progress historyguard.Request
 
 // The actor and the TUI hold separate session snapshots. Mirror absolute
 // counters, not deltas, so replayed and out-of-order events cannot double count.
-func applyChatRequestProgress(session *ChatSession, sessionID string, payload map[string]any) {
+func applyChatRequestProgress(session *ChatSession, event events.Event) {
+	payload := event.Payload
 	requestID := payloadStringValue(payload["llm_request_id"])
-	number := firstPositivePayloadInt(payload, "compact_request_number")
-	count := firstPositivePayloadInt(payload, "compact_request_count")
-	generation := firstPositivePayloadInt(payload, "compact_request_generation")
+	generation := firstPositivePayloadInt(payload, "window_id")
+	revision := firstPositivePayloadInt(payload, "window_revision")
+	_, hasWindow := payload["window_id"]
+	_, versioned := payload["window_revision"]
+	// Legacy generations belonged to one model, not the whole session. A
+	// partial event cannot advance the window or erase another model's count.
+	if hasWindow != versioned {
+		return
+	}
+	if _, ok := payload["compact_request_generation"]; ok && firstPositivePayloadInt(payload, "compact_request_generation") != generation {
+		return
+	}
 	changed := false
 	withChatRuntimeSessionWrite(session, func(s *runtimechat.Session) {
-		if s.ID != sessionID {
+		if s.ID != event.SessionID {
 			return
 		}
 		progress := s.RequestProgress()
+		if generation < progress.WindowID || (generation == progress.WindowID && revision < progress.Revision) {
+			return
+		}
 		item := progress.Get(payloadStringValue(payload["provider"]), payloadStringValue(payload["model"]))
 		if item.Provider == "" || item.Model == "" {
 			return
 		}
 		pending := session.pendingRequest
-		if number > 0 {
-			if requestID == "" {
+		var count int
+		started := false
+		switch event.Type {
+		case runtimechat.EventLLMRequestStarted, "llm.request.started":
+			// Only the successes preceding this provisional call are durable.
+			count = firstPositivePayloadInt(payload, "compact_request_number") - 1
+			if requestID == "" || count < 0 {
 				return
 			}
-			// The actor may have compacted or a previous finish may have
-			// been missed. Only the preceding successes are durable.
-			count = number - 1
+			started = true
 			if pending.sessionID == s.ID && pending.requestID != requestID &&
 				pending.base.Provider == item.Provider && pending.base.Model == item.Model &&
 				(generation < pending.base.Generation ||
 					(generation == pending.base.Generation && count < pending.base.Count)) {
 				return
 			}
-		} else {
+		case runtimechat.EventLLMRequestFinished, "llm.request.finished":
 			if requestID != "" && pending.sessionID == s.ID && pending.requestID == requestID {
 				session.pendingRequest = chatPendingRequest{}
 				changed = true
 			}
+			count = firstPositivePayloadInt(payload, "compact_request_count")
 			if count == 0 || !payloadBoolValue(payload, "success") {
 				return
 			}
+		case "context.window.updated":
+			if !versioned {
+				return
+			}
+			count = firstPositivePayloadInt(payload, "compact_request_count")
+		case "context.mid_turn_compact.completed", "context.pre_turn_compact.completed", runtimechat.EventSessionCompactCompleted:
+			// A checkpoint opens an empty window. An old event with no
+			// generation cannot safely reset a possibly newer snapshot.
+			if generation == 0 {
+				return
+			}
+		default:
+			return
 		}
 		if generation < item.Generation || (generation == item.Generation && count < item.Count) {
 			return
+		}
+		// During a long actor run Messages is the last CLI sync, not the
+		// committed window. Apply absolute, versioned role counts together.
+		_, usersKnown := payload["window_users"]
+		_, assistantsKnown := payload["window_assistants"]
+		if versioned && usersKnown && assistantsKnown {
+			users := firstPositivePayloadInt(payload, "window_users")
+			assistants := firstPositivePayloadInt(payload, "window_assistants")
+			session.promptMessagesMu.Lock()
+			old := session.actorWindow
+			if generation > progress.WindowID || old == nil ||
+				(users >= old.Users && assistants >= old.Assistants && (users != old.Users || assistants != old.Assistants)) {
+				session.actorWindow = &historyguard.ConversationWindow{Users: users, Assistants: assistants}
+				changed = true
+			}
+			session.promptMessagesMu.Unlock()
+		} else if generation > progress.WindowID {
+			session.promptMessagesMu.Lock()
+			session.actorWindow = nil
+			session.promptMessagesMu.Unlock()
 		}
 		// Started events carry the committed breakdown *before* the pending
 		// call. Finished events include the successful call in both totals.
@@ -90,12 +142,27 @@ func applyChatRequestProgress(session *ChatSession, sessionID string, payload ma
 			UserRequests:      firstPositivePayloadInt(payload, "compact_user_requests"),
 			AssistantRequests: firstPositivePayloadInt(payload, "compact_assistant_requests"),
 		}
-		if generation != item.Generation || count != item.Count || (!item.HasBreakdown() && next.HasBreakdown()) {
+		if generation != item.Generation || count != item.Count || revision > progress.Revision ||
+			(!item.HasBreakdown() && next.HasBreakdown()) {
+			if generation > progress.WindowID {
+				progress = historyguard.RequestProgress{SessionID: s.ID, WindowID: generation,
+					RetainedTurns: firstPositivePayloadInt(payload, "retained_turns")}
+				session.pendingRequest = chatPendingRequest{}
+			}
 			item = next
-			s.SetContext(historyguard.RequestProgressKey, progress.With(item))
+			if count > 0 {
+				progress = progress.With(item)
+			}
+			// Only the owner assigns revisions. Legacy totals are usable in
+			// the initial unversioned window but cannot supersede a newer one.
+			progress.Revision = revision
+			if versioned {
+				progress.RetainedTurns = firstPositivePayloadInt(payload, "retained_turns")
+			}
+			s.SetContext(historyguard.RequestProgressKey, progress)
 			changed = true
 		}
-		if number > 0 {
+		if started {
 			session.pendingRequest = chatPendingRequest{
 				sessionID: s.ID,
 				requestID: requestID,
@@ -108,53 +175,4 @@ func applyChatRequestProgress(session *ChatSession, sessionID string, payload ma
 	if changed && session != nil && session.Interaction != nil {
 		session.Interaction.RefreshStatus("")
 	}
-}
-
-// Legacy messages have neither timestamps nor a reliable provider/model.
-// Bound the analytics lookup to the number of assistant replies since the
-// last checkpoint, excluding any retained pre-checkpoint replay tail.
-func legacyRequestWindow(messages []types.Message) int {
-	count := 0
-	for _, msg := range historyguard.SinceCompaction(messages) {
-		if msg.Role == "assistant" && !msg.Metadata.GetBool("context_snapshot", false) {
-			count++
-		}
-	}
-	return count
-}
-
-// Called on restore and after the local analytics service becomes available,
-// never from status rendering. The next normal session save persists the seed.
-func restoreLegacyRequestProgress(session *ChatSession) {
-	if session == nil || session.LocalRuntimeHost == nil {
-		return
-	}
-	progress := chatRequestProgress(session)
-	if progress.SessionID == "" || len(progress.Models) != 0 {
-		return
-	}
-	session.promptMessagesMu.RLock()
-	limit := legacyRequestWindow(session.Messages)
-	session.promptMessagesMu.RUnlock()
-	if limit == 0 {
-		return
-	}
-	service := ensureLocalUsageService(session.LocalRuntimeHost)
-	if service == nil {
-		return
-	}
-	counts, err := service.Query().RecentModelRequestCounts(progress.SessionID, limit)
-	if err != nil || len(counts) == 0 {
-		return
-	}
-	for _, entry := range counts {
-		progress = progress.With(historyguard.RequestCount{
-			Provider: entry.Provider, Model: entry.Model, Count: entry.Count,
-		})
-	}
-	withChatRuntimeSessionWrite(session, func(s *runtimechat.Session) {
-		if s.ID == progress.SessionID && len(s.RequestProgress().Models) == 0 {
-			s.SetContext(historyguard.RequestProgressKey, progress)
-		}
-	})
 }

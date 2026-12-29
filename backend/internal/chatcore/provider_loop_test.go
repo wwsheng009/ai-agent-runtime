@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -49,6 +50,25 @@ func (f *fakeToolExecutor) ExecuteTool(ctx context.Context, call types.ToolCall)
 		return result
 	}
 	return ToolResult{Error: "missing fake tool result"}
+}
+
+func TestToolLoopProjectionIsolatesTypedToolData(t *testing.T) {
+	rows := []map[string]any{{"name": "first"}}
+	names := []string{"first"}
+	msg := types.Message{Role: "assistant", ToolCalls: []types.ToolCall{{
+		ID: "c", Name: "read", Args: map[string]any{"rows": rows},
+	}}}
+	tool := types.ToolDefinition{Name: "read", Parameters: map[string]any{
+		"type": "object", "required": names, "allOf": rows,
+	}}
+	a, b := cloneMessage(&msg), cloneMessage(&msg)
+	view := cloneToolDefinitions([]types.ToolDefinition{tool})[0]
+	b.ToolCalls[0].Args["rows"].([]map[string]any)[0]["name"] = "changed"
+	view.Parameters["required"].([]string)[0] = "changed"
+	view.Parameters["allOf"].([]map[string]any)[0]["name"] = "changed"
+	require.Equal(t, "first", names[0])
+	require.Equal(t, "first", rows[0]["name"])
+	require.Equal(t, "first", a.ToolCalls[0].Args["rows"].([]map[string]any)[0]["name"])
 }
 
 func TestCloneToolDefinitionsPreservesEmptyParameterProperties(t *testing.T) {

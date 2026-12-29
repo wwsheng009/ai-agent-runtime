@@ -28,17 +28,19 @@ type aicliProviderTurnExecutor struct {
 
 // Freeze routing fields only. Never copy session locks, actor state or history.
 func freezeChatRoute(s *ChatSession) *ChatSession {
-	if s.Adapter == nil || s.Adapter.Name() != "codex" {
-		return s
-	}
 	provider := s.Provider
+	// GetAPIKey may sample a pool or reload an auth reference. Bind the
+	// replay scope, prefix digest and request headers to the same account.
+	selected := provider.GetAPIKey()
+	provider.APIKey, provider.APIKeys = "", []string{selected}
+	provider.APIKeyRef, provider.AuthRef = "", ""
 	provider.Headers = rawChatProviderHeaders(s)
 	provider.ModelCapabilities = chatSessionModelCapabilities(s)
 	return &ChatSession{Provider: provider, ProviderName: s.ProviderName, Model: s.Model, BaseURL: s.BaseURL,
 		RequestedModel: s.RequestedModel,
 		Adapter:        s.Adapter, HTTPClient: s.HTTPClient, RetryConfig: s.RetryConfig, ReasoningEffort: s.ReasoningEffort,
 		FastMode: s.FastMode, DisableTools: s.DisableTools, SessionUserID: s.SessionUserID, Logger: s.Logger,
-		RuntimeSession: chatRuntimeSessionSnapshot(s)}
+		SessionDir: s.SessionDir, RuntimeSession: chatRuntimeSessionSnapshot(s)}
 }
 
 func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimechatcore.ProviderTurnRequest) (*runtimechatcore.ProviderTurnResponse, error) {
@@ -68,8 +70,10 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	} else if current.ThreadID == req.Session.ThreadID {
 		req.Session = req.Session.AtEpoch(current.Epoch)
 	}
-	protocolMessages := runtimellm.RuntimeMessagesToProtocolMessages(req.Messages, route.Provider.GetProtocol(), route.ProviderName, route.Model)
-	config := adapterRequestConfig(route, protocolMessages, req)
+	config := adapterRequestConfig(route, nil, req)
+	if config.ProjectionError != nil {
+		return nil, config.ProjectionError
+	}
 	if err := config.Identity.Validate(config.Metadata); err != nil {
 		return nil, err
 	}
@@ -78,19 +82,35 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	requestContextTokens := countChatContextTokensForMessages(session, req.Messages)
 
 	policy := runtimellm.ProviderMessagePrivacy(&route.Provider, route.RequestedModel, route.Model)
-	bodyBytes, err := runtimellm.MarshalOutboundRequest(ctx, route.Adapter.Name(), requestBody, policy)
+	window := currentPrefixWindow(session)
+	currentTarget := func() bool {
+		return window == currentPrefixWindow(session) && route.Model == session.Model &&
+			route.ProviderName == session.ProviderName && route.BaseURL == session.BaseURL &&
+			route.Provider.GetProtocol() == session.Provider.GetProtocol()
+	}
+	var prefix runtimellm.RequestPrefix
+	encodeCtx := runtimellm.WithRequestPrefixObserver(ctx, func(p runtimellm.RequestPrefix) { prefix = p })
+	bodyBytes, err := runtimellm.MarshalOutboundRequest(encodeCtx, route.Adapter.Name(), requestBody, policy)
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求失败: %w", err)
 	}
 
+	attempt := chatPrefixAttempt{reason: "session_changed"}
+	if window.session == req.Session.ThreadID && window.epoch == req.Session.Epoch {
+		attempt = session.sharedPrefixes.begin(window, chatPrefixRoute(route), prefix)
+	}
+	endpoint := runtimellm.GenerationRequestURL(route.Adapter.Name(), route.BaseURL, config.Model, req.Stream)
 	logpkg.Info("AICLI chat request",
 		logpkg.String("provider", route.ProviderName),
 		logpkg.String("protocol", route.Provider.GetProtocol()),
 		logpkg.String("model", route.Model),
-		logpkg.URL(route.BaseURL),
+		logpkg.URL(endpoint),
 		logpkg.Bool("stream", req.Stream),
-		logpkg.Int("messages", len(protocolMessages)),
+		logpkg.Int("messages", len(config.Messages)),
 		logpkg.Int("body_bytes", len(bodyBytes)),
+		logpkg.Int("prefix_items", attempt.matched),
+		logpkg.Int("previous_items", attempt.prior),
+		logpkg.String("prefix_reason", attempt.reason),
 	)
 
 	if session.Logger != nil && session.Logger.logDir != "" {
@@ -100,14 +120,14 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		} else if exposureReport != nil {
 			e.exposureLogged = true
 		}
-		logContent := buildRequestLogContent(route.BaseURL, requestBody, exposureReport)
+		logContent := buildRequestLogContent(endpoint, requestBody, exposureReport)
 		if len(bodyBytes) > chatLogContentMaxBytes {
 			logContent["body"] = summarizeRequestLogBody(requestBody, len(bodyBytes))
 		}
 		session.Logger.LogRequest(logScope, logContent)
 	}
 
-	httpReq, err := http.NewRequest(http.MethodPost, route.BaseURL, bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %w", err)
 	}
@@ -174,7 +194,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 			logpkg.String("provider", route.ProviderName),
 			logpkg.String("protocol", route.Provider.GetProtocol()),
 			logpkg.String("model", route.Model),
-			logpkg.URL(route.BaseURL),
+			logpkg.URL(endpoint),
 			logpkg.Err(err),
 		)
 		if session.HTTPDebug && session.Logger != nil && session.Logger.logDir != "" {
@@ -192,7 +212,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 			}
 			session.Logger.LogResponse(logScope, content, responseBody, req.Stream, err, durationMs)
 		}
-		if requestContextTokens > 0 {
+		if requestContextTokens > 0 && currentTarget() {
 			applyChatContextTokens(session, requestContextTokens, 0, true)
 		}
 		return nil, fmt.Errorf("请求失败: %w", err)
@@ -211,7 +231,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		logpkg.String("provider", route.ProviderName),
 		logpkg.String("protocol", route.Provider.GetProtocol()),
 		logpkg.String("model", route.Model),
-		logpkg.URL(route.BaseURL),
+		logpkg.URL(endpoint),
 		logpkg.Status(resp.StatusCode),
 		logpkg.Latency(time.Since(startTime).Milliseconds()),
 		logpkg.Int("response_bytes", responseBytes),
@@ -223,7 +243,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 			logpkg.String("provider", route.ProviderName),
 			logpkg.String("protocol", route.Provider.GetProtocol()),
 			logpkg.String("model", route.Model),
-			logpkg.URL(route.BaseURL),
+			logpkg.URL(endpoint),
 			logpkg.Status(resp.StatusCode),
 		)
 		if session.Logger != nil && session.Logger.logDir != "" {
@@ -374,9 +394,12 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		)
 	}
 
+	attempt.commit(session)
 	applyChatTokenUsage(session, usage)
-	if applied := applyChatContextTokensFromUsage(session, usage, 0, true); applied <= 0 && requestContextTokens > 0 {
-		applyChatContextTokens(session, requestContextTokens, 0, true)
+	if currentTarget() {
+		if applied := applyChatContextTokensFromUsage(session, usage, 0, true); applied <= 0 && requestContextTokens > 0 {
+			applyChatContextTokens(session, requestContextTokens, 0, true)
+		}
 	}
 
 	return &runtimechatcore.ProviderTurnResponse{
@@ -436,34 +459,38 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	}
 
 	requestReasoningEffort := runtimetypes.NormalizeReasoningEffort(session.ReasoningEffort)
-	config := adapter.RequestConfig{
-		Model:                  session.Model,
-		Messages:               messages,
-		Stream:                 req.Stream,
-		MaxTokens:              budget.Default,
-		ReasoningEffort:        requestReasoningEffort,
-		ReasoningModel:         reasoningModel,
-		ReasoningEffortBudgets: nil,
-		Temperature:            0.7,
-	}
-	if hasCapability && len(reasoningCapability.ReasoningEffortBudgets) > 0 {
-		config.ReasoningEffortBudgets = make(map[string]int, len(reasoningCapability.ReasoningEffortBudgets))
-		for key, value := range reasoningCapability.ReasoningEffortBudgets {
-			config.ReasoningEffortBudgets[key] = value
-		}
+	config := runtimellm.RequestView{
+		ProviderName:            session.ProviderName,
+		Protocol:                protocol,
+		BaseURL:                 session.Provider.BaseURL,
+		APIPath:                 session.Provider.APIPath,
+		CompatibilityProfile:    session.Provider.Compatibility.Profile,
+		Codex:                   session.Provider.Codex,
+		Templates:               rawChatProviderHeaders(session),
+		HeaderContext:           headerTemplateContext(session),
+		ModelCapabilities:       chatSessionModelCapabilities(session),
+		SupportsMaxOutputTokens: session.Provider.SupportsMaxOutputTokens,
+		Model:                   session.Model,
+		Messages:                messages,
+		History:                 req.Messages,
+		Tools:                   req.Tools,
+		Stream:                  req.Stream,
+		MaxTokens:               budget.Default,
+		ImplicitBudget:          budget.Implicit,
+		ReasoningEffort:         requestReasoningEffort,
+		ReasoningModel:          reasoningModel,
+		ReasoningEffortBudgets:  reasoningCapability.ReasoningEffortBudgets,
+		Temperature:             0.7,
 	}
 	config.Metadata = map[string]interface{}{}
 	for key, value := range req.Metadata {
 		config.Metadata[key] = value
 	}
-	if choice, exists := config.Metadata["tool_choice"]; exists {
-		config.ToolChoice = choice
-	} else if session.DisableTools {
+	if _, exists := config.Metadata["tool_choice"]; !exists && session.DisableTools {
 		// Keep the session-frozen definitions in the request while disabling
 		// invocation through the provider-native choice field.
 		config.Metadata[runtimellm.MetadataKeyDisableTools] = true
 		config.Metadata["tool_choice"] = "none"
-		config.ToolChoice = "none"
 	}
 	if requestReasoningEffort != "" {
 		config.Metadata["reasoning_effort"] = requestReasoningEffort
@@ -472,10 +499,9 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	if snapshot.ThreadID == "" {
 		snapshot = sharedRequestSession(context.Background(), session)
 	}
+	config.Session = snapshot
+	config.ReplayScope = chatNativeReplayScope(config.ProviderName, chatReplayProvider(session), config.Model)
 	if sessionID := snapshot.ThreadID; sessionID != "" {
-		if session.Provider.GetProtocol() == "codex" {
-			config.Identity = adapter.NewCodexIdentity(snapshot, session.Provider.Codex, rawChatProviderHeaders(session), headerTemplateContext(session))
-		}
 		// Derive the cache key from the durable prompt-cache generation the
 		// session maintains: append-only turns keep the bare session key, any
 		// history rewrite (compact / restore / rollback) moves the request to
@@ -491,16 +517,7 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	if session.FastMode && chatSessionSupportsFastMode(session) {
 		config.Metadata["service_tier"] = codexServiceTierPriority
 	}
-	if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
-		cards := chatSessionModelCapabilities(session)
-		spec, _ := runtimellm.ResolveModelCapabilitySpec(session.Model, cards)
-		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, budget.Implicit)
-		config.Functions = runtimellm.BuildToolDefinitionsForRequest(req.Tools, protocol, session.Model, cards, false)
-	} else if len(req.Tools) > 0 {
-		builder := ensureFunctionCatalog(session).Builder(protocol)
-		config.Functions = builder.BuildFunctions(toolDefinitionsToSchemas(req.Tools))
-	}
-	return config
+	return config.Project()
 }
 
 func adapterAdapterConfig(session *ChatSession) adapter.AdapterConfig {

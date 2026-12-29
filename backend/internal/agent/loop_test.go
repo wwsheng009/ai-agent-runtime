@@ -2099,7 +2099,7 @@ func TestReActLoop_Run_PromptBudgetCompactsActiveTurnReplayBeforeThirdRequest(t 
 	require.Len(t, provider.requests, 3)
 	require.Equal(t, 0, intValue(provider.requests[0].Metadata["prompt_cache_epoch"]))
 	require.Equal(t, 0, intValue(provider.requests[1].Metadata["prompt_cache_epoch"]))
-	require.Equal(t, 1, intValue(provider.requests[2].Metadata["prompt_cache_epoch"]))
+	require.Equal(t, 0, intValue(provider.requests[2].Metadata["prompt_cache_epoch"]))
 	require.NotEqual(t,
 		provider.requests[0].Metadata["prompt_cache_key"],
 		provider.requests[2].Metadata["prompt_cache_key"],
@@ -2201,15 +2201,22 @@ func TestReActLoop_RunWithSession_PromptOnlyActiveTurnCompactionDoesNotPersist(t
 	require.Equal(t, "已完成分析。", messages[5].Content)
 }
 
-// TestReActLoop_RunWithSession_PersistsPromptCacheEpochAdvance pins the durable
-// prompt-cache generation contract: a run-local epoch advance (here the
-// active-turn replay compaction break) must be written back to the session, so
-// the next run resumes at the advanced generation. Before the fix the advance
-// existed only in request metadata, so a following turn restarted from the
-// stale value and reused "session#prompt-cache-epoch-1" for *different* prefix
-// bytes (observed on disk: a turn at generation 3 followed by a turn issuing
-// #prompt-cache-epoch-1 again with a rewritten prefix).
-func TestReActLoop_RunWithSession_PersistsPromptCacheEpochAdvance(t *testing.T) {
+func TestPromptProjectionCacheIsolation(t *testing.T) {
+	var c promptProjectionCache
+	base := promptCacheKeyForEpoch("s", 3)
+	temp := c.key(base, "p", "a", true)
+	require.NotEmpty(t, temp)
+	require.NotEqual(t, base, temp)
+	require.Equal(t, temp, c.key(base, "p", "a", false))
+	require.Equal(t, base, c.key(base, "p", "b", false))
+	require.Equal(t, base, c.key(base, "q", "a", false))
+	require.NotEqual(t, temp, c.key(base, "p", "a", true))
+	next := promptCacheKeyForEpoch("s", 4)
+	require.Equal(t, next, c.key(next, "p", "a", false))
+	require.Empty(t, c.key("", "p", "a", true))
+}
+
+func TestReActLoop_RunWithSession_PromptOnlyKeepsDurableEpoch(t *testing.T) {
 	large := strings.Repeat("abcdefghijklmnopqrstuvwxyz0123456789", 40)
 	llmRuntime := llm.NewLLMRuntime(nil)
 	provider := &SequenceLLMProvider{
@@ -2258,20 +2265,25 @@ func TestReActLoop_RunWithSession_PersistsPromptCacheEpochAdvance(t *testing.T) 
 	})
 	session := &testContextHistorySession{
 		testHistorySession: newTestHistorySession("session-persist-epoch"),
-		context:            map[string]interface{}{},
+		context:            map[string]interface{}{PromptCacheEpochSessionContextKey: 3},
 	}
 
 	result, err := loop.RunWithSession(context.Background(), "继续处理", session)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Len(t, provider.requests, 3)
-	require.Equal(t, 1, intValue(provider.requests[2].Metadata["prompt_cache_epoch"]))
-	require.Equal(
-		t,
-		1,
-		sessionPromptCacheEpoch(session),
-		"the advanced cache generation must be persisted on the session",
-	)
+	temp := provider.requests[2].Metadata["prompt_cache_key"]
+	require.NotEmpty(t, temp)
+	require.NotEqual(t, provider.requests[0].Metadata["prompt_cache_key"], temp)
+	require.NotEqual(t, promptCacheKeyForEpoch("session-persist-epoch", 4), temp)
+	require.Equal(t, 3, intValue(provider.requests[2].Metadata["prompt_cache_epoch"]))
+	require.Equal(t, 3, sessionPromptCacheEpoch(session))
+	agent.config.Options["context_max_prompt_tokens"] = 32000
+	provider.responses = append(provider.responses, &llm.LLMResponse{Content: "ok", Model: "test-model"})
+	_, err = loop.RunWithSession(t.Context(), "next", session)
+	require.NoError(t, err)
+	require.Len(t, provider.requests, 4)
+	require.Equal(t, provider.requests[0].Metadata["prompt_cache_key"], provider.requests[3].Metadata["prompt_cache_key"])
 }
 
 func TestReActLoop_MidTurnSemanticCompactionReplacesPromptAndCheckpointsTranscript(t *testing.T) {

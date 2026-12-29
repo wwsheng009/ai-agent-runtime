@@ -1018,24 +1018,26 @@ func TestRestoreChatStateFromRuntimeSession_PreservesStableToolSurfaceWithinSame
 		t.Fatalf("manager.Create: %v", err)
 	}
 	session := &ChatSession{
-		SessionManager:            manager,
-		SessionUserID:             userID,
-		RuntimeSession:            runtimeSession.Clone(),
-		stableSharedToolSessionID: runtimeSession.ID,
-		stableSharedToolSelection: &aicliFunctionSelection{
-			FinalFunctionNames: []string{"get_goal", "update_goal"},
-		},
+		SessionManager: manager,
+		SessionUserID:  userID,
+		RuntimeSession: runtimeSession.Clone(),
 	}
+	registerGoalFunctions(session)
+	stableSharedFunctionSelection(session, session)
+	if len(session.sharedPrefixes.entries) != 1 {
+		t.Fatal("expected one warm route")
+	}
+	before := session.sharedPrefixes.entries[0].selection
 
 	updated := runtimeSession.Clone()
 	updated.ReplaceHistory([]runtimetypes.Message{{Role: "user", Content: "goal update", Metadata: runtimetypes.NewMetadata()}})
 	if err := restoreChatStateFromRuntimeSession(session, updated); err != nil {
 		t.Fatalf("restoreChatStateFromRuntimeSession: %v", err)
 	}
-	if session.stableSharedToolSelection == nil {
+	if len(session.sharedPrefixes.entries) != 1 || session.sharedPrefixes.entries[0].selection != before {
 		t.Fatal("expected stable tool selection to be preserved for same session")
 	}
-	if got := session.stableSharedToolSelection.FinalFunctionNames; len(got) != 2 || got[0] != "get_goal" || got[1] != "update_goal" {
+	if got := before.FinalFunctionNames; len(got) != 2 || got[0] != "get_goal" || got[1] != "update_goal" {
 		t.Fatalf("unexpected stable tool selection: %#v", got)
 	}
 
@@ -1046,7 +1048,7 @@ func TestRestoreChatStateFromRuntimeSession_PreservesStableToolSurfaceWithinSame
 	if err := restoreChatStateFromRuntimeSession(session, otherSession); err != nil {
 		t.Fatalf("restoreChatStateFromRuntimeSession other: %v", err)
 	}
-	if session.stableSharedToolSelection != nil {
+	if len(session.sharedPrefixes.entries) != 0 {
 		t.Fatal("expected stable tool selection to be cleared when switching sessions")
 	}
 }

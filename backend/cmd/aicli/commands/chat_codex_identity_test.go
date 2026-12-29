@@ -316,7 +316,8 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 				case "preflight_persist_failure":
 					require.ErrorContains(t, err, "injected shared compaction write failure")
 				case "preflight_oversize":
-					require.ErrorContains(t, err, "当前会话已自动保存压缩后的上下文")
+					require.Error(t, err)
+					require.NotContains(t, err.Error(), "当前会话已自动保存压缩后的上下文")
 				}
 				require.Len(t, got, 1)
 			} else {
@@ -325,7 +326,7 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 			}
 			compact := <-got
 			require.True(t, strings.HasSuffix(compact.Path, "/compact"))
-			require.Equal(t, current.ID, compact.Key)
+			require.Equal(t, current.ID+"#prompt-cache-epoch-4", compact.Key)
 			require.Equal(t, compact.Key, compact.Header.Get("Session-Id"))
 			require.Equal(t, current.ID+":4", compact.Client["x-codex-window-id"])
 			require.Equal(t, "turn-compact", compact.Client["turn_id"])
@@ -340,7 +341,7 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 			require.Contains(t, string(compact.Input), "prefix-before-compact")
 
 			epoch := 5
-			if store.fail || scenario == "cancel" {
+			if store.fail || scenario == "cancel" || scenario == "preflight_oversize" {
 				epoch = 4
 			}
 			checkTurn := func(turn string) {

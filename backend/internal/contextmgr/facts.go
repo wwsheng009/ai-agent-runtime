@@ -42,6 +42,13 @@ func (m *Manager) persistStructuredFacts(ctx context.Context, workspaceID, sessi
 	if ledger == nil {
 		return
 	}
+	for _, fact := range structuredFacts(workspaceID, sessionID, goalID, entries) {
+		_, _ = ledger.Append(ctx, fact)
+	}
+}
+
+func structuredFacts(workspaceID, sessionID, goalID string, entries []artifact.MemoryEntry) []factledger.Fact {
+	var facts []factledger.Fact
 	for _, entry := range entries {
 		summary := strings.TrimSpace(fmt.Sprintf("%v", entry.Content["summary"]))
 		if summary == "" || strings.TrimSpace(entry.SourceHash) == "" {
@@ -63,7 +70,7 @@ func (m *Manager) persistStructuredFacts(ctx context.Context, workspaceID, sessi
 		if strings.TrimSpace(goalID) != "" {
 			scope = factledger.ScopeGoal
 		}
-		_, _ = ledger.Append(ctx, factledger.Fact{
+		facts = append(facts, factledger.Fact{
 			FactID:        "fact_" + truncateHash(entry.SourceHash, 24),
 			WorkspaceID:   strings.TrimSpace(workspaceID),
 			SessionID:     strings.TrimSpace(sessionID),
@@ -80,6 +87,7 @@ func (m *Manager) persistStructuredFacts(ctx context.Context, workspaceID, sessi
 			UpdatedAt:     entry.CreatedAt,
 		})
 	}
+	return facts
 }
 
 // injectableFactKinds is the entire ledger payload after the process/conclusion
@@ -120,8 +128,21 @@ func declarativeFactKinds() []string {
 // to remove. Returns the number of facts appended.
 func (m *Manager) PersistCompactionFacts(ctx context.Context, workspaceID, sessionID, taskID string, segment []types.Message) int {
 	ledger := m.factLedger()
-	if ledger == nil || strings.TrimSpace(sessionID) == "" || len(segment) == 0 {
+	if ledger == nil {
 		return 0
+	}
+	var count int
+	for _, fact := range compactionFacts(workspaceID, sessionID, taskID, segment) {
+		if _, err := ledger.Append(ctx, fact); err == nil {
+			count++
+		}
+	}
+	return count
+}
+
+func compactionFacts(workspaceID, sessionID, taskID string, segment []types.Message) []factledger.Fact {
+	if strings.TrimSpace(sessionID) == "" || len(segment) == 0 {
+		return nil
 	}
 	normalizedTaskID := firstNonEmpty(strings.TrimSpace(taskID), strings.TrimSpace(sessionID))
 	// Harvest only what the conversation actually asserted. Injected prompt
@@ -141,25 +162,10 @@ func (m *Manager) PersistCompactionFacts(ctx context.Context, workspaceID, sessi
 		}
 	}
 	if len(source) == 0 {
-		return 0
+		return nil
 	}
 	entries := deriveMemoryEntries(strings.TrimSpace(sessionID), normalizedTaskID, ledgerCheckpointSegmentReason, source, nil)
-	if len(entries) == 0 {
-		return 0
-	}
-	pending := make([]artifact.MemoryEntry, 0, len(entries))
-	for _, entry := range entries {
-		kind, _, _ := structuredFactClassification(entry.Kind, entry.Content)
-		if _, injectable := injectableFactKinds[kind]; !injectable {
-			continue
-		}
-		pending = append(pending, entry)
-	}
-	if len(pending) == 0 {
-		return 0
-	}
-	m.persistStructuredFacts(ctx, workspaceID, strings.TrimSpace(sessionID), "", pending)
-	return len(pending)
+	return structuredFacts(workspaceID, sessionID, "", entries)
 }
 
 // buildFactLedgerMessage renders the declarative residue as one short block.

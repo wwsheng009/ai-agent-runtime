@@ -362,7 +362,7 @@ func toolDefinitionForCatalogSchema(schemas map[string]map[string]interface{}, n
 }
 
 // overlayPinnedFunctions 把 pin 叠加到本回合函数选择上，返回新副本；稳定快照
-// （session.stableSharedToolSelection）始终不被修改。
+// （session.sharedPrefixes）始终不被修改。
 //
 // tools-pin 废除后本函数只剩**收窄**职责：pin 不再携带工具定义（PinnedTools
 // 已删除），skill 函数与程序函数本就在稳定选区（SelectStableSessionFunctions

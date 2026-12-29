@@ -1,6 +1,10 @@
 package commands
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,8 +47,11 @@ func TestChatRequestProgressLiveToolContinuation(t *testing.T) {
 					payload["success"] = success
 					if success {
 						payload["compact_request_count"] = n
+					} else {
+						committed = chatRequestProgress(s).Get("p", "a/b").Count
 					}
 				}
+				payload["window_id"], payload["window_revision"] = generation, committed
 				if committed > 0 && generation == 0 {
 					payload["compact_user_requests"] = 1
 					payload["compact_assistant_requests"] = committed - 1
@@ -62,8 +69,8 @@ func TestChatRequestProgressLiveToolContinuation(t *testing.T) {
 					require.Contains(t, line, split+" "+want+"/80 req")
 					require.NotContains(t, line, "/80 turn")
 				} else {
-					require.Contains(t, line, "1/80 turn")
-					require.Contains(t, line, want+" req")
+					require.Contains(t, line, "[1+0] 1/80 turn")
+					require.NotContains(t, line, " req")
 				}
 				require.Equal(t, committed, chatRequestProgress(s).Get("p", "a/b").Count)
 			}
@@ -88,8 +95,109 @@ func TestChatRequestProgressLiveToolContinuation(t *testing.T) {
 			check("[0+1]", "1", 0)
 			emit("llm.request.finished", "reset", 1, 1, true)
 			check("[0+1]", "1", 1)
+			emit("llm.request.started", "tenth", 10, 1, false)
+			emit("llm.request.finished", "old", 80, 0, true)
+			check("[0+10]", "10", 9)
+			emit("llm.request.finished", "tenth", 0, 1, false)
+			check("[0+9]", "9", 9)
+			emit("llm.request.finished", "retry", 10, 1, true)
+			emit("llm.request.finished", "retry", 10, 1, true)
+			check("[0+10]", "10", 10)
+			if mode == "request" {
+				// The next checkpoint must be visible even if the turn stops
+				// before another model call. A late replay must not rewind it.
+				checkpoint := events.Event{Type: "context.mid_turn_compact.completed", SessionID: s.RuntimeSession.ID, Payload: map[string]any{
+					"provider": "p", "model": "a/b", "compact_request_generation": 2,
+					"window_id": 2, "window_revision": 0,
+				}}
+				bridge.applySessionCompactStatus(checkpoint)
+				emit("llm.request.finished", "late", 80, 1, true)
+				check("[0+0]", "0", 0)
+				emit("llm.request.started", "after", 1, 2, false)
+				bridge.applySessionCompactStatus(checkpoint)
+				check("[0+1]", "1", 0)
+				emit("llm.request.finished", "after", 1, 2, true)
+				bridge.applySessionCompactStatus(checkpoint)
+				check("[0+1]", "1", 1)
+			}
 		})
 	}
+}
+
+func TestChatRequestProgressTurnWindowDuringActorCompaction(t *testing.T) {
+	s := &ChatSession{
+		RuntimeSession: runtimechat.NewSession("test"),
+		Model:          "m", ProviderName: "p",
+		Provider: config.Provider{ModelCapabilities: map[string]config.ModelCapabilitySpec{
+			"m": {AutoCompactRoundLimit: 80, AutoCompactRoundMode: "turn"},
+		}},
+	}
+	s.setPromptMessages([]types.Message{*types.NewUserMessage("old"), *types.NewAssistantMessage("old")})
+	b := newChatRuntimeEventBridge(s)
+	event := func(kind string, window, rev, users, assistants int) events.Event {
+		payload := map[string]any{
+			"provider": "p", "model": "m", "window_id": window, "window_revision": rev,
+			"compact_request_count": rev, "compact_assistant_requests": rev,
+		}
+		historyguard.ConversationWindow{Users: users, Assistants: assistants}.AddEventSnapshot(payload)
+		return events.Event{Type: kind, SessionID: s.RuntimeSession.ID, Payload: payload}
+	}
+	check := func(want string) {
+		t.Helper()
+		require.Equal(t, want, chatSurfaceCompactTurnsStatusSegment(s).full)
+	}
+	check("[1+1] 2/80 turn")
+	first := event("context.mid_turn_compact.completed", 1, 0, 0, 0)
+	first.Payload["token_after"] = 43
+	b.applySessionCompactStatus(first)
+	check("[0+0] 0/80 turn")
+	late := event("llm.request.finished", 0, 8, 1, 8)
+	late.Payload["usage_prompt_tokens"] = 9000
+	late.Payload["success"] = true
+	b.applyLLMRequestStatus(late)
+	require.Equal(t, 43, s.ContextTokenCount)
+	update := event("context.window.updated", 1, 1, 0, 1)
+	b.applyLLMRequestStatus(update)
+	b.applyLLMRequestStatus(update)
+	b.applySessionCompactStatus(first)
+	check("[0+1] 1/80 turn")
+	b.applySessionCompactStatus(event("context.pre_turn_compact.completed", 2, 0, 2, 0))
+	b.applyLLMRequestStatus(update)
+	check("[2+0] 2/80 turn")
+	require.Equal(t, "old", s.Messages[0].Content)
+	s.setPromptMessages([]types.Message{*types.NewUserMessage("actual")})
+	check("[1+0] 1/80 turn")
+}
+
+func TestChatRequestProgressMissedCheckpointUsesOwnerRevision(t *testing.T) {
+	s := &ChatSession{RuntimeSession: runtimechat.NewSession("test")}
+	id := s.RuntimeSession.ID
+	emit := func(model string, revision int) {
+		payload := map[string]any{
+			"window_id": 3, "window_revision": revision, "retained_turns": 2,
+			"provider": "p", "model": model, "success": true,
+			"compact_request_count": 1, "compact_assistant_requests": 1,
+		}
+		applyChatRequestProgress(s, events.Event{Type: "llm.request.finished", SessionID: id, Payload: payload})
+	}
+	emit("a", 7)
+	emit("a", 7)
+	emit("b", 4)
+	for _, payload := range []map[string]any{
+		{"compact_request_generation": 9},
+		{"window_id": 9},
+		{"window_id": 3, "window_revision": 8, "compact_request_generation": 4},
+	} {
+		payload["provider"], payload["model"], payload["success"] = "p", "b", true
+		payload["compact_request_count"] = 50
+		applyChatRequestProgress(s, events.Event{Type: "llm.request.finished", SessionID: id, Payload: payload})
+	}
+	p := chatRequestProgress(s)
+	require.Equal(t, 3, p.WindowID)
+	require.Equal(t, 7, p.Revision)
+	require.Equal(t, 2, p.RetainedTurns)
+	require.Equal(t, 1, p.Get("p", "a").AssistantRequests)
+	require.Zero(t, p.Get("p", "b").Count)
 }
 
 func TestChatRequestProgressStatusAndEventOrdering(t *testing.T) {
@@ -104,11 +212,12 @@ func TestChatRequestProgressStatusAndEventOrdering(t *testing.T) {
 		return style.StatusLineDocument(buildChatPersistentStatusModelForWidth(s, 160), 160).PlainText()
 	}
 	emit := func(id string, count, generation int, success bool) {
-		applyChatRequestProgress(s, id, map[string]any{
+		applyChatRequestProgress(s, events.Event{Type: "llm.request.finished", SessionID: id, Payload: map[string]any{
 			"provider": "p", "model": "a/b", "success": success,
+			"window_id": generation, "window_revision": count,
 			"compact_request_count": count, "compact_request_generation": generation,
 			"compact_user_requests": 1, "compact_assistant_requests": count - 1,
-		})
+		}})
 	}
 	id := s.RuntimeSession.ID
 	require.Contains(t, status(), "[0+0] 0/80 req")
@@ -131,7 +240,14 @@ func TestChatRequestProgressStatusAndEventOrdering(t *testing.T) {
 	appendRuntimeMessage(s, *summary)
 	emit(id, 1, 1, true)
 	emit(id, 80, 0, true)
+	require.Equal(t, "[1+0] 1/80 req", chatSurfaceCompactTurnsStatusSegment(s).full)
+	applyChatRequestProgress(s, events.Event{Type: "llm.request.finished", SessionID: id, Payload: map[string]any{
+		"provider": "p", "model": "a/b", "success": true,
+		"compact_request_count": 1, "compact_request_generation": 1,
+	}})
 	require.Contains(t, status(), "[1+0] 1/80 req")
+	emit(id, 2, 1, true)
+	require.Contains(t, status(), "[1+1] 2/80 req")
 }
 
 func TestChatRequestProgressBreakdownAndWidth(t *testing.T) {
@@ -145,15 +261,15 @@ func TestChatRequestProgressBreakdownAndWidth(t *testing.T) {
 	appendRuntimeMessage(s, *types.NewUserMessage("first"))
 	appendRuntimeMessage(s, *types.NewAssistantMessage("answer"))
 	appendRuntimeMessage(s, *types.NewUserMessage("second"))
-	applyChatRequestProgress(s, s.RuntimeSession.ID, map[string]any{
+	applyChatRequestProgress(s, events.Event{Type: runtimechat.EventLLMRequestFinished, SessionID: s.RuntimeSession.ID, Payload: map[string]any{
 		"provider": "p", "model": "a/b", "success": true, "compact_request_count": 3,
-	})
+	}})
 	// Legacy totals cannot be split using the number of messages.
 	require.Equal(t, "3/10 req", chatSurfaceCompactTurnsStatusSegment(s).full)
-	applyChatRequestProgress(s, s.RuntimeSession.ID, map[string]any{
+	applyChatRequestProgress(s, events.Event{Type: runtimechat.EventLLMRequestFinished, SessionID: s.RuntimeSession.ID, Payload: map[string]any{
 		"provider": "p", "model": "a/b", "success": true, "compact_request_count": 3,
 		"compact_user_requests": 2, "compact_assistant_requests": 1,
-	})
+	}})
 	for _, width := range []int{80, 160} {
 		model := buildChatPersistentStatusModelForWidth(s, width)
 		doc := style.StatusLineDocument(model, width)
@@ -184,7 +300,92 @@ func TestLegacyRequestWindowExcludesCheckpointAndRetainedTail(t *testing.T) {
 		*types.NewToolMessage("call", "evidence"),
 		*types.NewAssistantMessage("done"),
 	}
-	require.Zero(t, legacyRequestWindow(messages[:4]))
-	require.Equal(t, 2, legacyRequestWindow(messages))
+	index := historyguard.IndexWindow(messages[1:])
+	require.Equal(t, 2, index.Users)
+	require.Equal(t, 3, index.Assistants)
 	require.Equal(t, 1, historyguard.CountUserTurnsSinceCompaction(messages))
+}
+
+func TestChatRequestProgressLegacyResume(t *testing.T) {
+	ctx := context.Background()
+	store := runtimechat.NewInMemoryStorage()
+	manager := runtimechat.NewSessionManager(store, nil)
+	t.Cleanup(manager.Stop)
+	loaded := runtimechat.NewSession("tester")
+	loaded.AddMessage(*types.NewUserMessage("summary"))
+	item := historyguard.RequestCount{
+		Provider: "p", Model: "a/b", Generation: 1, Count: 10, AssistantRequests: 10,
+	}
+	loaded.SetContext(historyguard.RequestProgressKey, loaded.RequestProgress().With(item))
+	require.NoError(t, store.Save(ctx, loaded))
+	logger := NewChatLogger("p", "", "a/b", false, "")
+	require.NoError(t, logger.SetSessionID(loaded.ID))
+	require.NoError(t, logger.SetLogDir(t.TempDir()))
+	path := chatRuntimeEventLogPath(logger)
+	event := func(id, kind string, payload map[string]any) string {
+		t.Helper()
+		payload["provider"], payload["model"] = "p", "a/b"
+		line, err := json.Marshal(events.Event{SessionID: id, Type: kind, Payload: payload})
+		require.NoError(t, err)
+		return string(line) + "\n"
+	}
+	finish := func(generation, users, assistants int) string {
+		return event(loaded.ID, "llm.request.finished", map[string]any{
+			"success": true, "compact_request_count": users + assistants, "compact_request_generation": generation,
+			"compact_user_requests": users, "compact_assistant_requests": assistants,
+		})
+	}
+	closed, open := finish(0, 2, 78), finish(1, 0, 10)
+	checkpoint := event(loaded.ID, "context.mid_turn_compact.completed", map[string]any{
+		"trigger_reason": "request_round_limit", "model_capability_auto_compact_round_limit": 80,
+	})
+	s := &ChatSession{
+		Logger: logger, Ephemeral: true, Model: "a/b", ProviderName: "p",
+		Provider: config.Provider{ModelCapabilities: map[string]config.ModelCapabilitySpec{
+			"a/b": {AutoCompactRoundLimit: 80, AutoCompactRoundMode: "request"},
+		}},
+	}
+	for name, lines := range map[string]string{
+		"missing log":        "",
+		"missing checkpoint": closed + open,
+		"short tail":         finish(0, 2, 77) + checkpoint + open,
+		"other model":        strings.Replace(closed, `"a/b"`, `"b"`, 1) + checkpoint + open,
+		"missing generation": finish(1, 2, 78) + checkpoint + open,
+		"stale":              closed + checkpoint + finish(1, 0, 9),
+		"split mismatch":     closed + checkpoint + finish(1, 1, 9),
+		"corrupt":            closed + checkpoint + open + `{"compact_request_count":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if lines != "" {
+				require.NoError(t, os.WriteFile(path, []byte(lines), 0600))
+				t.Cleanup(func() { require.NoError(t, os.Remove(path)) })
+			}
+			s.RuntimeSession = loaded.CloneWithoutHistory()
+			require.Equal(t, "[0+10] 10/80 req", chatSurfaceCompactTurnsStatusSegment(s).full)
+			require.Equal(t, item, chatRequestProgress(s).Get("p", "a/b"))
+		})
+	}
+
+	t.Run("two checkpoints and an empty open window", func(t *testing.T) {
+		preTurn := event(loaded.ID, runtimechat.EventSessionCompactCompleted, map[string]any{
+			"trigger_reason": "round_limit", "auto_compact_round_mode": "request", "auto_compact_round_limit": 80,
+		})
+		require.NoError(t, os.WriteFile(path, []byte(closed+checkpoint+finish(1, 1, 79)+preTurn), 0600))
+		s.RuntimeSession = loaded.CloneWithoutHistory()
+		reset := historyguard.RequestCount{Provider: "p", Model: "a/b", Generation: 2}
+		saveChatRequestProgress(s, loaded.RequestProgress().With(reset))
+		require.Equal(t, "[0+0] 0/80 req", chatSurfaceCompactTurnsStatusSegment(s).full)
+	})
+
+	child := strings.ReplaceAll(closed, loaded.ID, "child")
+	failed := strings.Replace(closed, `"success":true`, `"success":false`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(closed+closed+checkpoint+child+failed+open), 0600))
+	s.SessionManager, s.RuntimeSession = manager, nil
+	require.NoError(t, logger.SetSessionID("previous"))
+	require.NoError(t, restoreChatPersistenceState(s, &chatPersistenceState{loadedRuntimeSession: loaded}, &chatCommandOptions{}))
+	require.Equal(t, "[0+10] 10/80 req", chatSurfaceCompactTurnsStatusSegment(s).full)
+	require.NoError(t, os.Remove(path))
+	saved, err := store.Load(ctx, loaded.ID)
+	require.NoError(t, err)
+	require.Equal(t, item, saved.RequestProgress().Get("p", "a/b"))
 }

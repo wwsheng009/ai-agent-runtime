@@ -284,7 +284,7 @@ func TestCodexIdentityManualCompact(t *testing.T) {
 			requests := strings.Fields(test.requests)
 			require.Len(t, fixture.wire, len(requests))
 			for _, implementation := range requests {
-				fixture.checkRequest(t, 4, "", implementation, id)
+				fixture.checkRequest(t, 4, "", implementation, id+"#prompt-cache-epoch-4")
 			}
 			fixture.checkCompactOutcome(t, ctx, actor, before, test.epoch, test.source)
 		})
@@ -294,7 +294,12 @@ func TestCodexIdentityManualCompact(t *testing.T) {
 func TestCodexIdentityAPIAutoCompact(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("persist_failure=%t", fail), func(t *testing.T) {
-			fixture := newCompactWireFixture(t, 1000, nil)
+			// The full frozen instruction prefix must fit *after* compact.
+			// Only the old conversation should take this fixture over budget.
+			fixture := newCompactWireFixture(t, 8192, nil)
+			fixture.session.AddMessage(*types.NewUserMessage("review evidence"))
+			fixture.session.AddMessage(*types.NewAssistantMessage(strings.Repeat("old evidence ", 6000)))
+			require.NoError(t, fixture.store.Update(t.Context(), fixture.session))
 			fixture.store.failReplacement = fail
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -307,22 +312,28 @@ func TestCodexIdentityAPIAutoCompact(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), "event: result")
 			require.Len(t, fixture.wire, 2)
-			fixture.checkRequest(t, 4, "auto-turn", "native", id)
+			fixture.checkRequest(t, 4, "auto-turn", "native", id+"#prompt-cache-epoch-4")
 			epoch := 5
 			if fail {
 				require.NotNil(t, fixture.store.rejected)
 				require.False(t, fixture.store.rejected.HistoryReplaced)
 				epoch = 4
 			}
-			next := fixture.checkRequest(t, epoch, "auto-turn", "", id)
+			next := fixture.checkRequest(t, epoch, "auto-turn", "", llm.PromptCacheKeyForEpoch(id, epoch))
 			require.Equal(t, !fail, strings.Contains(string(next.Input), "wire-checkpoint"))
 			require.Equal(t, fail, strings.Contains(string(next.Input), "prior context"))
 			stored, err := fixture.store.Load(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, epoch, chat.RequestSession(ctx, stored).Epoch)
+			p := stored.RequestProgress()
+			require.Equal(t, epoch-4, p.WindowID)
+			require.Equal(t, 1, p.Get("chosen", "shared").UserRequests)
 			projection, err := json.Marshal(stored.GetMessages())
 			require.NoError(t, err)
-			require.Equal(t, fail, strings.Contains(string(projection), "prior context"))
+			// The same durable row carries a portable synopsis, not a second
+			// copy of the full source. Only the native item goes to Codex.
+			require.Equal(t, fail, strings.Contains(string(projection), strings.Repeat("prior context ", 100)))
+			require.Equal(t, !fail, strings.Contains(string(projection), `"portable_checkpoint":true`))
 			require.Equal(t, !fail, strings.Contains(string(projection), "wire-checkpoint"))
 		})
 	}

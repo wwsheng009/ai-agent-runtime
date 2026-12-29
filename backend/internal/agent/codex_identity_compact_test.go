@@ -91,6 +91,10 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 	t.Helper()
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
 	session.SetContext(PromptCacheEpochSessionContextKey, 4)
+	committed := 4
+	if scenario == "mid_turn" {
+		committed++
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	run := func(turn, prompt string) {
@@ -100,8 +104,9 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		require.NoError(t, err)
 		require.True(t, result.Success)
 		require.Equal(t, "done", result.Output)
-		require.Equal(t, 5, sessionPromptCacheEpoch(session))
+		require.Equal(t, committed, sessionPromptCacheEpoch(session))
 	}
+	projected := false
 	check := func(epoch int, turn, implementation string) compactStepWire {
 		t.Helper()
 		require.NotEmpty(t, wire)
@@ -112,7 +117,6 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		require.JSONEq(t, metadata, request.Header.Get("X-Codex-Turn-Metadata"))
 		require.NoError(t, json.Unmarshal([]byte(metadata), &detail))
 		if implementation != "" {
-			key = "thread"
 			if implementation == "native" {
 				path += "/compact"
 			}
@@ -125,8 +129,12 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		require.Equal(t, path, request.Path)
 		require.Equal(t, turn, request.Client["turn_id"])
 		require.Equal(t, turn, detail["turn_id"])
-		require.Equal(t, key, request.Key)
-		require.Equal(t, key, request.Header.Get("Session-Id"))
+		if projected {
+			require.True(t, strings.HasPrefix(request.Key, "projection_"))
+		} else {
+			require.Equal(t, key, request.Key)
+		}
+		require.Equal(t, request.Key, request.Header.Get("Session-Id"))
 		require.Equal(t, "thread", request.Header.Get("Thread-Id"))
 		require.Equal(t, float64(epoch), detail["window_number"])
 		window := fmt.Sprintf("thread:%d", epoch)
@@ -144,7 +152,8 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		check(4, "first-turn", "native")
 		check(4, "first-turn", "summary")
 	}
-	continuation := check(5, "first-turn", "")
+	projected = scenario == "prompt_rewrite"
+	continuation := check(committed, "first-turn", "")
 	require.Empty(t, wire)
 	if scenario == "mid_turn" {
 		run("next-turn", "Continue")

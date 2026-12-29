@@ -137,7 +137,9 @@ func BuildRuleSummary(history []types.Message, opts RuleSummaryOptions) string {
 	for i, m := range history {
 		stage := strings.ToLower(strings.TrimSpace(m.Metadata.GetString("context_stage", "")))
 		if types.IsCompactionMessage(m) {
-			if !strings.EqualFold(strings.TrimSpace(m.Metadata.GetString("compact_mode", "")), "native") && (!opts.Handoff || m.Role == "user") {
+			portable := m.Metadata.GetBool("portable_checkpoint", false)
+			native := strings.EqualFold(strings.TrimSpace(m.Metadata.GetString("compact_mode", "")), "native")
+			if portable || (!native && (!opts.Handoff || m.Role == "user")) {
 				d.importSummary(m.Content)
 			}
 		} else if IsDurablePromptStage(stage) {

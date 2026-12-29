@@ -1,61 +1,49 @@
 package commands
 
-import (
-	"strings"
+import runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 
-	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
-)
-
-func stableSharedFunctionSelectionForRequest(session *ChatSession, _ string) (*aicliFunctionSelection, *skillExposureDetails) {
-	if session == nil {
-		return nil, nil
-	}
+func stableSharedFunctionSelection(session, route *ChatSession) *aicliFunctionSelection {
 	catalog := ensureFunctionCatalog(session)
-	if catalog == nil || catalog.Registry() == nil {
-		return nil, nil
+	visible, version := catalog.stableSessionSurface(session)
+	if visible == nil {
+		resetStableSharedToolSurface(session)
+		return nil
 	}
-	sessionID := currentRuntimeSessionID(session)
-	if session.stableSharedToolSelection != nil && strings.EqualFold(session.stableSharedToolSessionID, sessionID) {
-		return cloneFunctionSelection(session.stableSharedToolSelection), nil
-	}
-
-	selection := catalog.SelectStableSessionFunctions(session)
-	if selection == nil {
-		return nil, nil
-	}
-	session.stableSharedToolSessionID = sessionID
-	session.stableSharedToolSelection = cloneFunctionSelection(selection)
-	return cloneFunctionSelection(selection), nil
+	return session.sharedPrefixes.selectTools(currentPrefixWindow(session), chatPrefixRoute(route), version, visible)
 }
 
 func stableSharedToolDefinitions(session *ChatSession) []runtimetypes.ToolDefinition {
-	if session == nil || session.stableSharedToolSelection == nil {
+	if session == nil || (session.FunctionCatalog == nil && session.FunctionRegistry == nil) {
 		return nil
 	}
-	if !strings.EqualFold(session.stableSharedToolSessionID, currentRuntimeSessionID(session)) {
-		return nil
-	}
-	return toolDefinitionsFromSelection(session.stableSharedToolSelection)
+	// A checkpoint may run without a preceding business request, or after
+	// a policy change. It must pass the same visibility check as chat.
+	return toolDefinitionsFromSelection(stableSharedFunctionSelection(session, session))
 }
 
 func resetStableSharedToolSurface(session *ChatSession) {
 	if session == nil {
 		return
 	}
-	session.stableSharedToolSessionID = ""
-	session.stableSharedToolSelection = nil
+	c := &session.sharedPrefixes
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries, c.version, c.window = nil, nil, chatPrefixWindow{}
 }
 
 func cloneFunctionSelection(input *aicliFunctionSelection) *aicliFunctionSelection {
 	if input == nil {
 		return nil
 	}
-	return &aicliFunctionSelection{
+	out := &aicliFunctionSelection{
 		Mode:               input.Mode,
 		IncludeBuiltin:     input.IncludeBuiltin,
 		BuiltinFunctions:   append([]string(nil), input.BuiltinFunctions...),
 		SkillFunctions:     append([]string(nil), input.SkillFunctions...),
 		FinalFunctionNames: append([]string(nil), input.FinalFunctionNames...),
-		Schemas:            cloneFunctionSchemas(input.Schemas),
 	}
+	for _, schema := range input.Schemas {
+		out.Schemas = append(out.Schemas, runtimetypes.CloneJSONMap(schema))
+	}
+	return out
 }

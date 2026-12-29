@@ -59,6 +59,10 @@ type SessionMetadata struct {
 	LastModel   string                 `json:"lastModel" yaml:"lastModel"`
 	CreatedBy   string                 `json:"createdBy" yaml:"createdBy"`
 	Context     map[string]interface{} `json:"context" yaml:"context"`
+	// Storage-owned. Local appends and prompt rewrites never advance these.
+	// HistoryFloor rejects even ordinary display syncs predating a deletion.
+	HistoryRevision int64 `json:"historyRevision,omitempty" yaml:"-"`
+	HistoryFloor    int64 `json:"historyFloor,omitempty" yaml:"-"`
 }
 
 // Session 用户会话
@@ -102,6 +106,7 @@ type Session struct {
 	// the removed messages stay in session_messages — resurrecting on the next
 	// GET /history or Load. It only applies to the next successful Update.
 	HistoryTruncated bool `json:"-" yaml:"-"`
+	withdrawPrompt   bool
 
 	// HistoryReplaced is a transient flag (never persisted) declaring that the
 	// in-memory history is a deliberate compaction replacement (summary +
@@ -118,6 +123,9 @@ type Session struct {
 	// storage write. It includes any rows skipped by checkpoint throttling.
 	// Only the compacted History is a prompt, never this slice.
 	compactionTranscript []types.Message
+	// Frozen before staging a replacement or a direct provider reply. The
+	// candidate's own history length is not evidence of its source revision.
+	writeSource *windowSource
 
 	// HistoryTruncateAnchor identifies the visible-history message at which a
 	// deliberate rewind cuts the canonical transcript. It is only meaningful
@@ -278,6 +286,7 @@ func (s *Session) GetMessages() []types.Message {
 
 // ClearHistory 清空历史消息
 func (s *Session) ClearHistory() {
+	s.ClearHistoryReplaced()
 	s.History = make([]types.Message, 0)
 	s.HeadOffset = 0
 	s.CanonicalMessageCount = 0
@@ -287,7 +296,7 @@ func (s *Session) ClearHistory() {
 	}
 	s.Metadata.TotalTurns = 0
 	s.Metadata.Summary = ""
-	delete(s.Metadata.Context, historyguard.RequestProgressKey)
+	s.advanceWindow(nil)
 	// The next turn should emit SessionStart with source=clear.
 	s.SetContext(ContextPendingSessionStartSource, "clear")
 	s.SetContext(sessionHookStartedContextKey, nil)
@@ -297,18 +306,13 @@ func (s *Session) RequestProgress() historyguard.RequestProgress {
 	return historyguard.DecodeRequestProgress(s.ID, s.Metadata.Context[historyguard.RequestProgressKey])
 }
 
-// ResetRequestProgress returns the rollback for the same transaction as the
-// compacted prompt. Other provider/model pairs retain their own counters.
-func (s *Session) ResetRequestProgress(provider, model string) func() {
-	old, present := s.GetContext(historyguard.RequestProgressKey)
-	s.SetContext(historyguard.RequestProgressKey, s.RequestProgress().Reset(provider, model))
-	return func() {
-		if present {
-			s.SetContext(historyguard.RequestProgressKey, old)
-		} else {
-			delete(s.Metadata.Context, historyguard.RequestProgressKey)
-		}
-	}
+// AdoptHistoryCommit synchronizes a successful cloned checkpoint without
+// replacing the history still owned by the running loop.
+func (s *Session) AdoptHistoryCommit(from *Session) {
+	s.CanonicalMessageCount = from.CanonicalMessageCount
+	s.Metadata.HistoryRevision = from.Metadata.HistoryRevision
+	s.Metadata.HistoryFloor = from.Metadata.HistoryFloor
+	s.SessionGeneration = from.SessionGeneration
 }
 
 // ReplaceHistory 替换会话历史
@@ -401,6 +405,7 @@ func (s *Session) ClearHistoryReplaced() {
 	}
 	s.HistoryReplaced = false
 	s.compactionTranscript = nil
+	s.writeSource = nil
 }
 
 // EnsureMessageIdentities backfills stable message_id / turn_id on loaded history.
@@ -958,6 +963,8 @@ func (s *Session) CloneWithoutHistory() *Session {
 
 	clone := &Session{
 		ID:                         s.ID,
+		writeSource:                s.writeSource,
+		SessionGeneration:          s.SessionGeneration,
 		UserID:                     s.UserID,
 		State:                      s.State,
 		HeadOffset:                 s.HeadOffset,
@@ -969,6 +976,7 @@ func (s *Session) CloneWithoutHistory() *Session {
 		ExpiresAt:                  expiresAt,
 		PreserveUpdatedAt:          s.PreserveUpdatedAt,
 		HistoryTruncated:           s.HistoryTruncated,
+		withdrawPrompt:             s.withdrawPrompt,
 		HistoryReplaced:            s.HistoryReplaced,
 		HistoryTruncateKeepAnchor:  s.HistoryTruncateKeepAnchor,
 		HistoryTruncateSearchLimit: s.HistoryTruncateSearchLimit,

@@ -4093,22 +4093,22 @@ func chatSurfaceCompactTurnsStatusSegment(session *ChatSession) chatStatusSegmen
 		return chatStatusSegment{}
 	}
 	requests := chatDisplayRequestCount(session, budget.ResolvedProvider, budget.ResolvedModel)
-	if historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) {
-		total := fmt.Sprintf("%d/%d req", requests.Count, limit)
-		if !requests.HasBreakdown() {
-			return chatStatusSegment{full: total}
-		}
-		prefix := fmt.Sprintf("[%d+%d] ", requests.UserRequests, requests.AssistantRequests)
-		return chatStatusSegment{full: prefix + total, compact: total, mutedPrefix: prefix}
+	session.promptMessagesMu.Lock()
+	if session.promptWindow.Rows != len(session.Messages) {
+		session.promptWindow = historyguard.IndexWindow(session.Messages)
 	}
-	// Turn mode measures user messages, not the origin of model requests.
-	session.promptMessagesMu.RLock()
-	turns := historyguard.CountUserTurnsSinceCompaction(session.Messages)
-	session.promptMessagesMu.RUnlock()
-	if requests.Count > 0 {
-		return chatStatusSegment{full: fmt.Sprintf("%d/%d turn · %d req", turns, limit, requests.Count)}
+	window := session.promptWindow
+	if session.actorWindow != nil {
+		window = *session.actorWindow
 	}
-	return chatStatusSegment{full: fmt.Sprintf("%d/%d turn", turns, limit)}
+	p := historyguard.SelectProgress(window, requests, budget.ModelCapabilityAutoCompactRoundMode, limit)
+	session.promptMessagesMu.Unlock()
+	total := fmt.Sprintf("%d/%d %s", p.Total, p.Limit, p.Unit)
+	if !p.SplitKnown {
+		return chatStatusSegment{full: total}
+	}
+	prefix := fmt.Sprintf("[%d+%d] ", p.Left, p.Right)
+	return chatStatusSegment{full: prefix + total, compact: total, mutedPrefix: prefix}
 }
 
 func chatSurfaceDirectoryStatusSegment(session *ChatSession) chatStatusSegment {

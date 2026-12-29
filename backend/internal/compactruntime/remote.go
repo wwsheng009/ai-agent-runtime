@@ -58,19 +58,59 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 	}
 
 	replacement := cloneMessages(response.ReplacementHistory)
+	// Store both representations on one row. Responses replays the opaque
+	// output item instead of Content. A different target sees only Content.
+	// The portable form must come from the source, never the encrypted item.
+	found := false
+	for i := range replacement {
+		msg := &replacement[i]
+		if msg.Metadata.GetString("compact_mode", "") != ModeNative || msg.Metadata.GetString(types.MetadataKeyContextStage, "") != "compaction" {
+			continue
+		}
+		if found {
+			return nil, "ambiguous_native_checkpoint", nil
+		}
+		found = true
+		input := compactionSummaryHistory(req.Phase, req.History)
+		for j := range input {
+			if input[j].Metadata.GetString("compact_mode", "") == ModeNative && !input[j].Metadata.GetBool("portable_checkpoint", false) {
+				return nil, "native_source_not_portable", nil
+			}
+		}
+		summary := buildDeterministicCompactSummary(input, "")
+		if strings.TrimSpace(summary) == "" {
+			return nil, "portable_checkpoint_empty", nil
+		}
+		msg.Content = summary
+		msg.Metadata["portable_checkpoint"] = true
+		msg.Metadata["summary_source"] = ModeDeterministic
+		msg.Metadata[localSegmentStartKey] = 0
+		msg.Metadata[localSegmentEndKey] = len(req.History)
+	}
 	// Remote providers return prose/history projections. Re-pin the latest
 	// durable world-state from the source turn so goal/todo/facts are not left
 	// only inside compacted text.
 	replacement = mergeDurableWorldState(req.Phase, req.History, replacement, counter, remoteDurableTokenBudget(req, replacement, counter))
+	if req.ReplacementTokenLimit > 0 && counter(replacement) > req.ReplacementTokenLimit {
+		return nil, "replacement_budget_exceeded", nil
+	}
+	if found {
+		annotateLocalReplacementTail(replacement)
+	}
 	// Anything the provider removed and did not re-pin is invisible to the next
 	// request. Record its declarative residue at this boundary; the ledger only
 	// ever reads it back once the transcript has crossed a compaction.
-	a.persistDeclarativeResidue(ctx, req, req.History, replacement)
+	var ledger *contextmgr.CompactionLedgerIntent
+	if a.contextManager != nil {
+		dropped := droppedCompactionInput(req.History, replacement)
+		ledger = a.contextManager.PrepareCompactionLedger(req.OperationID, req.SessionID, req.TaskID, dropped, nil)
+	}
 	var usage *types.TokenUsage
 	if response.Usage != nil {
 		usage = response.Usage.Clone()
 	}
 	return &Result{
+		LedgerIntent:       ledger,
 		Mode:               ModeNative,
 		Phase:              normalizedPhase(req.Phase),
 		ResolvedProvider:   limit.ResolvedProvider,
@@ -85,32 +125,6 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 		CheckpointIDs:      append([]string(nil), response.CheckpointIDs...),
 		ReplacementHistory: replacement,
 	}, "", nil
-}
-
-// persistDeclarativeResidue records what the remote replacement destroyed.
-//
-// A remote provider owns its own summary and hands back a projection, so the
-// local store never sees that prose. Comparing by message substance identity
-// keeps the record honest: only statements the model can no longer read are
-// persisted. A turn the provider kept, or one mergeDurableWorldState re-pinned,
-// is still visible and must not be duplicated as a "fact".
-func (a *NativeAdapter) persistDeclarativeResidue(ctx context.Context, req Request, input, replacement []types.Message) {
-	if a == nil || a.contextManager == nil || strings.TrimSpace(req.SessionID) == "" {
-		return
-	}
-	dropped := droppedCompactionInput(input, replacement)
-	if len(dropped) == 0 {
-		return
-	}
-	a.contextManager.PersistCompactionFacts(
-		ctx,
-		// Request carries no workspace identity; the ledger scopes by session, and
-		// an empty workspace id matches every query filter.
-		"",
-		strings.TrimSpace(req.SessionID),
-		strings.TrimSpace(req.TaskID),
-		dropped,
-	)
 }
 
 // droppedCompactionInput returns the input messages with no surviving identity

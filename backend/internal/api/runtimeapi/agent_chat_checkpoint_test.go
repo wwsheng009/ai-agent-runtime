@@ -118,7 +118,7 @@ func TestAgentChatHistoryCompactionSurvivesFinalWrite(t *testing.T) {
 			summary.Metadata.Set(types.MetadataKeyContextStage, "compaction")
 			cp := agent.CompactionCheckpoint{
 				Before: exec.GetMessages(), History: []types.Message{prefix[0], *summary, *exec.LastMessage()},
-				Epoch: 2, Progress: exec.RequestProgress().Reset("p", "m"),
+				Epoch: 2, Progress: exec.RequestProgress().NextWindow(),
 			}
 			h.storage.failUpdates = 1
 			require.ErrorContains(t, cfg.CommitCompaction(h.ctx, cp), "storage unavailable")

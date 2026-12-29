@@ -27,6 +27,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/embedding"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/isolation/worktree"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	mcpconfig "github.com/wwsheng009/ai-agent-runtime/internal/mcp/config"
@@ -875,7 +876,9 @@ func newAgentChatCompactFixture(t *testing.T) (*mux.Router, *testLLMProvider, *c
 		name:    "provider-a",
 		content: "hello from llm",
 		capabilities: map[string]agentconfig.ModelCapabilitySpec{
-			"gpt-5": {AutoCompactTokenLimit: 120},
+			// Budget the frozen system and session context, not just the
+			// summary text. Only the old history is too large to send.
+			"gpt-5": {AutoCompactTokenLimit: 8192},
 		},
 	}
 	require.NoError(t, runtime.RegisterProvider("provider-a", provider))
@@ -902,7 +905,7 @@ func newAgentChatCompactFixture(t *testing.T) (*mux.Router, *testLLMProvider, *c
 	session.ReplaceHistory([]types.Message{
 		*types.NewSystemMessage("You are a helpful assistant."),
 		*types.NewUserMessage(strings.Repeat("older user context ", 80)),
-		*types.NewAssistantMessage(strings.Repeat("older assistant context ", 80)),
+		*types.NewAssistantMessage(strings.Repeat("older assistant context ", 4000)),
 		*types.NewUserMessage(strings.Repeat("recent user context ", 80)),
 		*types.NewAssistantMessage(strings.Repeat("recent assistant context ", 80)),
 	})
@@ -932,7 +935,92 @@ func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 	assert.NotContains(t, updated.GetMessages()[1].Content, "older assistant context older assistant context")
 	require.Contains(t, updated.GetMessages()[2].Content, "recent user context")
 	require.Equal(t, "continue from here", updated.GetMessages()[3].Content)
+	id := types.MessageID(updated.GetMessages()[3])
+	require.NotEmpty(t, id)
+	require.True(t, updated.RequestProgress().Inputs[id])
+	sent := provider.requests[1].Messages
+	require.Equal(t, id, types.MessageID(sent[len(sent)-1]))
 	require.Equal(t, "assistant", updated.GetMessages()[4].Role)
+	require.Equal(t, 1, updated.RequestProgress().WindowID)
+	require.Equal(t, 1, updated.RequestProgress().Get("provider-a", "gpt-5").UserRequests)
+}
+
+func TestAgentChat_UserBatchIsOneSuccessfulRequest(t *testing.T) {
+	for _, tc := range []struct{ stream, actor bool }{{}, {stream: true}, {actor: true}} {
+		t.Run(fmt.Sprintf("stream=%t/actor=%t", tc.stream, tc.actor), func(t *testing.T) {
+			router, provider, manager, s := newAgentChatCompactFixture(t)
+			s.ReplaceHistory([]types.Message{*types.NewUserMessage("old"), *types.NewAssistantMessage("prior")})
+			require.NoError(t, manager.Update(t.Context(), s))
+			body := fmt.Sprintf(`{"messages":[{"role":"user","content":"same"},{"role":"user","content":"same"},{"role":"user","content":"batch end"}],"session_id":%q,"user_id":"user-compact","stream":%t,"enable_react":%t}`, s.ID, tc.stream, tc.actor)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(body)))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, provider.requests, 1)
+			updated, err := manager.GetSession(t.Context(), s.ID)
+			require.NoError(t, err)
+			progress := updated.RequestProgress()
+			require.Zero(t, progress.WindowID)
+			require.Equal(t, 1, progress.Get("provider-a", "gpt-5").UserRequests)
+			require.Len(t, progress.Inputs, 3)
+			var ids []string
+			var turn string
+			for _, history := range [][]types.Message{updated.GetMessages(), provider.requests[0].Messages} {
+				var texts, batch []string
+				for _, msg := range history {
+					if types.ConversationRole(msg) != "user" {
+						continue
+					}
+					texts = append(texts, msg.Content)
+					if msg.Content != "old" {
+						id := types.MessageID(msg)
+						require.True(t, progress.Inputs[id])
+						batch = append(batch, id)
+						if turn == "" {
+							turn = types.TurnID(msg)
+							require.NotEmpty(t, turn)
+						}
+						require.Equal(t, turn, types.TurnID(msg))
+					}
+				}
+				require.Equal(t, []string{"old", "same", "same", "batch end"}, texts)
+				if ids == nil {
+					ids = batch
+				}
+				require.Equal(t, ids, batch)
+			}
+			w := historyguard.IndexWindow(updated.GetMessages())
+			require.Equal(t, 4, w.Users)
+			require.Equal(t, 2, w.Assistants)
+		})
+	}
+}
+
+func TestAgentChat_DirectContinuationDoesNotResubmitLastQuestion(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			router, provider, manager, s := newAgentChatCompactFixture(t)
+			s.ReplaceHistory([]types.Message{*types.NewUserMessage("first question"), *types.NewAssistantMessage("first answer")})
+			require.NoError(t, manager.Update(t.Context(), s))
+			body := fmt.Sprintf(`{"messages":[{"role":"user","content":"first question"},{"role":"assistant","content":"first answer"}],"session_id":%q,"user_id":"user-compact","stream":%t}`, s.ID, stream)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(body)))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, provider.requests, 1)
+			sent := provider.requests[0].Messages
+			require.GreaterOrEqual(t, len(sent), 2)
+			require.Equal(t, "first question", sent[len(sent)-2].Content)
+			require.Equal(t, "first answer", sent[len(sent)-1].Content)
+			updated, err := manager.GetSession(t.Context(), s.ID)
+			require.NoError(t, err)
+			w := historyguard.IndexWindow(updated.GetMessages())
+			require.Equal(t, 1, w.Users)
+			require.Equal(t, 2, w.Assistants)
+			require.Equal(t, "assistant", updated.LastMessage().Role)
+			item := updated.RequestProgress().Get("provider-a", "gpt-5")
+			require.Zero(t, item.UserRequests)
+			require.Equal(t, 1, item.AssistantRequests)
+		})
+	}
 }
 
 func TestAgentChat_CompactRejectionStopsDirectTurn(t *testing.T) {
@@ -2744,7 +2832,7 @@ func TestStreamLLMChat_AttachesSessionMetadataForPromptCaching(t *testing.T) {
 		"agent-1",
 		"test-model",
 		"test-model",
-		"hello",
+		[]types.Message{*types.NewUserMessage("hello")},
 		[]types.Message{{Role: "user", Content: "hello"}},
 		"",
 		nil,
@@ -2789,7 +2877,7 @@ func TestStreamLLMChat_PublishesPromptLayoutRuntimeEvents(t *testing.T) {
 		"agent-1",
 		"",
 		"test-model",
-		"hello",
+		[]types.Message{*types.NewUserMessage("hello")},
 		[]types.Message{
 			*types.NewSystemMessage("Base prompt."),
 			*types.NewUserMessage("hello"),

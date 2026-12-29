@@ -5,11 +5,41 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
+	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+type windowSource struct {
+	window, revision, epoch int
+	historyRevision         int64
+	inputs                  historyguard.InputConsumption
+	refresh                 *contextmgr.MemoryRefreshRequest
+	ledger                  *contextmgr.CompactionLedgerIntent
+}
+
+func (s *Session) sourceWindow() *windowSource {
+	p := s.RequestProgress()
+	return &windowSource{window: p.WindowID, revision: p.Revision, historyRevision: s.Metadata.HistoryRevision, inputs: p.Inputs,
+		epoch: contextIntValue(s.Metadata.Context, agent.PromptCacheEpochSessionContextKey)}
+}
+
+// DirectReplySnapshot stages the reply and its successful logical request in
+// one write. sent is the actual request view, messages are only the identified
+// new input (if any) and reply. ReAct accounts separately at each call.
+func (s *Session) DirectReplySnapshot(provider, model string, sent []types.Message, messages ...types.Message) *Session {
+	snapshot := s.CloneForMetadataUpdate()
+	snapshot.writeSource = s.sourceWindow()
+	for _, msg := range messages {
+		snapshot.AddMessage(msg)
+	}
+	p := s.RequestProgress().AdmitInputs(messages...)
+	snapshot.SetContext(historyguard.RequestProgressKey, p.CommitRequest(p.BindRequest(provider, model, sent)))
+	return snapshot
+}
 
 // CompactionSnapshot stages a model window and the metadata that describes
 // it without changing the live session until the store accepts the write.
@@ -17,6 +47,9 @@ func (s *Session) CompactionSnapshot(checkpoint agent.CompactionCheckpoint) *Ses
 	snapshot := s.CloneWithoutHistory()
 	snapshot.HeadOffset = 0
 	snapshot.ReplaceHistory(checkpoint.History)
+	snapshot.writeSource = s.sourceWindow()
+	snapshot.writeSource.refresh = checkpoint.RefreshIntent
+	snapshot.writeSource.ledger = checkpoint.LedgerIntent
 	snapshot.MarkHistoryReplaced()
 	snapshot.compactionTranscript = checkpoint.Before
 	snapshot.SetContext(agent.PromptCacheEpochSessionContextKey, checkpoint.Epoch)
@@ -24,22 +57,62 @@ func (s *Session) CompactionSnapshot(checkpoint agent.CompactionCheckpoint) *Ses
 	return snapshot
 }
 
+func (s *Session) advanceWindow(messages []types.Message) {
+	epoch := contextIntValue(s.Metadata.Context, agent.PromptCacheEpochSessionContextKey)
+	s.SetContext(agent.PromptCacheEpochSessionContextKey, epoch+1)
+	s.SetContext(historyguard.RequestProgressKey, s.RequestProgress().Replaced(messages))
+}
+
+// ApplyCompactHistory stages the entire transition. Callers must use the
+// returned rollback if persistence fails; there is no separate counter reset.
 func (s *Session) ApplyCompactHistory(messages []types.Message) func() {
+	return s.ApplyCompactHistoryWithRefresh(messages, nil)
+}
+
+// ApplyCompactResult stages the host-filtered projection and both independent
+// deliveries. Neither intent belongs in the conversation or session metadata.
+func (s *Session) ApplyCompactResult(messages []types.Message, result *compactruntime.Result) func() {
+	undo := s.ApplyCompactHistoryWithRefresh(messages, result.RefreshIntent)
+	if len(messages) > 0 {
+		s.writeSource.ledger = result.LedgerIntent
+	}
+	return undo
+}
+
+// ApplyCompactHistoryWithRefresh stages only the intent. No memory writes
+// are made until the session transaction has committed.
+func (s *Session) ApplyCompactHistoryWithRefresh(messages []types.Message, intent *contextmgr.MemoryRefreshRequest) func() {
+	if len(messages) == 0 {
+		return func() {}
+	}
 	history, offset, count := s.History, s.HeadOffset, s.CanonicalMessageCount
 	replaced, loaded := s.HistoryReplaced, s.HistoryLoaded
 	transcript := s.compactionTranscript
+	source := s.writeSource
+	s.writeSource = s.sourceWindow()
+	s.writeSource.refresh = intent
 	epoch, present := s.GetContext(agent.PromptCacheEpochSessionContextKey)
+	progress, hadProgress := s.GetContext(historyguard.RequestProgressKey)
+	updated := s.UpdatedAt
 	// Pre-turn and explicit compaction also write two different views. A
 	// detached metadata-only candidate has no pending transcript to append.
 	s.compactionTranscript = append([]types.Message{}, s.visibleHistory()...)
 	s.HeadOffset = 0
-	replaceSessionHistoryAndAdvancePromptCacheEpoch(s, messages)
+	s.ReplaceHistory(messages)
+	s.advanceWindow(s.visibleHistory())
 	s.MarkHistoryReplaced()
 	return func() {
 		s.History, s.HeadOffset, s.CanonicalMessageCount = history, offset, count
 		s.HistoryReplaced, s.HistoryLoaded = replaced, loaded
 		s.compactionTranscript = transcript
+		s.writeSource = source
 		s.refreshDerivedMetadata()
+		s.UpdatedAt = updated
+		if hadProgress {
+			s.SetContext(historyguard.RequestProgressKey, progress)
+		} else {
+			delete(s.Metadata.Context, historyguard.RequestProgressKey)
+		}
 		if present {
 			s.SetContext(agent.PromptCacheEpochSessionContextKey, epoch)
 		} else {
@@ -56,8 +129,12 @@ func (s *Session) CloneForAgentFork() *Session {
 	if child == nil {
 		return nil
 	}
+	child.ClearHistoryReplaced()
+	child.SessionGeneration = 0
+	child.Metadata.HistoryRevision, child.Metadata.HistoryFloor = 0, 0
 	for _, key := range []string{
 		agent.PromptCacheEpochSessionContextKey,
+		historyguard.RequestProgressKey,
 		agentcontrol.SessionContextParentToolCallID,
 		agentcontrol.SessionContextParentTurnID,
 		agentcontrol.SessionContextParentEpisodeID,
