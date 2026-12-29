@@ -2,6 +2,7 @@ package compactruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -643,6 +644,51 @@ func TestMaybeCompactCodexHistoryRejectionOnWire(t *testing.T) {
 			require.Equal(t, compactTestHistory(), history)
 		})
 	}
+}
+
+func TestGeminiMidTurnCompactObservationOnWire(t *testing.T) {
+	// Once the checkpoint replaces the tool replay, the context manager
+	// appends recent observations to the retained user input.
+	checkpoint := buildCompactionMessage("earlier progress", "checkpoint", 0, 3, PhaseMidTurn)
+	manager := contextmgr.NewManager(contextmgr.DefaultBudget(), nil)
+	manager.Strategy.ObservationMode = contextmgr.ObservationModeAll
+	prompt := manager.Build(t.Context(), contextmgr.BuildInput{
+		History:      []types.Message{*checkpoint, *types.NewUserMessage("continue")},
+		Observations: []types.Observation{{Tool: "view", Success: true, Output: "file contents"}},
+	})
+	require.Equal(t, true, prompt.Metadata["observation_injected"])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Contents []struct {
+				Role  string
+				Parts []map[string]any
+			}
+		}
+		if assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			var parts []map[string]any
+			for _, item := range body.Contents {
+				assert.Equal(t, "user", item.Role)
+				parts = append(parts, item.Parts...)
+			}
+			assert.Equal(t, []map[string]any{
+				{"text": "earlier progress"},
+				{"text": "continue"},
+				{"text": "Recent observations:\n- [ok] view: file contents"},
+			}, parts)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}]}`)
+		fmt.Fprintln(w)
+	}))
+	defer server.Close()
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Type: "gemini", BaseURL: server.URL, APIPath: "/stream", DefaultModel: "gemini-4-neon-high",
+	})
+	require.NoError(t, err)
+	resp, err := provider.Call(t.Context(), &llm.LLMRequest{Stream: true, Messages: prompt.Messages})
+	require.NoError(t, err)
+	require.Equal(t, "done", resp.Content)
 }
 
 func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {

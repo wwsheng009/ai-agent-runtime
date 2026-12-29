@@ -3,8 +3,36 @@ package llm
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestGeminiContextRolesAreMetadataDriven(t *testing.T) {
+	const text = "Recent observations:\n- [ok] view"
+	for _, metadata := range []types.Metadata{
+		{types.MetadataKeyContextStage: "warm_memory"},
+		{types.MetadataKeyContextStage: "fact_ledger"},
+		{types.MetadataKeyContextStage: "compaction"},
+		{types.MetadataKeyContextSnapshot: true},
+		{"active_turn_compaction": true},
+	} {
+		history := []types.Message{
+			*types.NewUserMessage("first"),
+			*types.NewAssistantMessage(text), // A quoted heading is still an answer.
+			{Role: "assistant", Content: text, Metadata: metadata},
+		}
+		cfg := adapter.RequestConfig{Messages: RuntimeMessagesToProtocolMessages(history, "gemini")}
+		body := wireRequest(t, (&adapter.GeminiAdapter{}).BuildRequest(cfg))
+		require.Equal(t, []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "first"}}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"text": text}}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": text}}},
+		}, body["contents"], "metadata=%v", metadata)
+		require.Equal(t, "assistant", history[2].Role)
+	}
+}
 
 func TestGeminiToolResponseIsSerializedAsFunctionResponse(t *testing.T) {
 	message := providerMessageToAdapterMessage(Message{

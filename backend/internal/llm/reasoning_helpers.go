@@ -1476,6 +1476,20 @@ func anthropicToolUseBlock(toolCall map[string]interface{}) map[string]interface
 }
 
 func buildGeminiProtocolMessage(role, content string, toolCalls []map[string]interface{}, toolCallID string, reasoning *types.ReasoningBlock, messageMetadata map[string]interface{}) map[string]interface{} {
+	// Host context (e.g. observations appended after compaction) is input,
+	// not model prefill. Classify by metadata, never by quoted headings.
+	// Keep each block intact for ProjectMemoryAttempt.observe.
+	isAssistant := strings.EqualFold(strings.TrimSpace(role), "assistant")
+	msg := types.Message{Role: role, Metadata: messageMetadata}
+	isContext := isAssistant && (types.IsRequestScopedContextMessage(msg) ||
+		types.IsCompactionMessage(msg) || msg.Metadata.GetBool("active_turn_compaction", false))
+	if len(toolCalls) == 0 && toolCallID == "" && reasoning == nil &&
+		(isContext || types.IsProjectMemoryProjection(msg)) {
+		return map[string]any{
+			"role":  "user",
+			"parts": []map[string]any{{"text": content}},
+		}
+	}
 	message := map[string]interface{}{
 		"role": role,
 	}
@@ -1488,7 +1502,7 @@ func buildGeminiProtocolMessage(role, content string, toolCalls []map[string]int
 			return message
 		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(role), "assistant") {
+	if !isAssistant {
 		// Gemini function responses are sent as a user Content part. The
 		// function name is the correlation key; Gemini does not require an id.
 		if strings.EqualFold(strings.TrimSpace(role), "tool") || strings.EqualFold(strings.TrimSpace(role), "function") {
