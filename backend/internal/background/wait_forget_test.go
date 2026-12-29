@@ -2,10 +2,13 @@ package background
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestWaitJobReturnsTerminalSnapshot(t *testing.T) {
@@ -110,4 +113,36 @@ func TestForgetJobDeletesPersistedTerminalJob(t *testing.T) {
 	if _, err := manager.GetJob(context.Background(), job.ID); err == nil {
 		t.Fatal("persisted job still exists after ForgetJob")
 	}
+	entries, err := os.ReadDir(manager.logDir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "a foreground command must leave no output or runner files")
+	events, err := manager.ListEvents(context.Background(), job.ID, 0, 0)
+	require.NoError(t, err)
+	require.Empty(t, events)
+}
+
+func TestForgetJobDiscardsLateEventsAcrossInstances(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "background.sqlite")
+	store, err := NewSQLiteStore(&StoreConfig{Path: path})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	peer, err := NewSQLiteStore(&StoreConfig{Path: path})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, peer.Close()) })
+	for _, id := range []string{"job_quick", "job_keep"} {
+		require.NoError(t, store.SaveJob(ctx, Job{
+			ID: id, SessionID: "owner", Kind: "shell", Status: StatusCompleted, CreatedAt: time.Now().UTC(),
+		}))
+		require.NoError(t, peer.AppendEvent(ctx, id, "queued", nil))
+	}
+	require.NoError(t, store.ForgetJob(ctx, "job_quick"))
+	// A waiter may forget a job before the producer publishes its last event.
+	require.NoError(t, peer.AppendEvent(ctx, "job_quick", "completed", nil))
+	events, err := store.ListEvents(ctx, "job_quick", 0, 0)
+	require.NoError(t, err)
+	require.Empty(t, events)
+	events, err = store.ListEvents(ctx, "job_keep", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
 }

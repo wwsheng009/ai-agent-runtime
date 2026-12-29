@@ -3,6 +3,7 @@ package sessionpurge
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/background/jobfiles"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
@@ -506,22 +508,68 @@ func purgeAgentControlStore(ctx context.Context, path string, ids []string, opts
 	}, nil)
 }
 
-func purgeBackgroundStore(ctx context.Context, path string, ids []string, opts Options) (StoreResult, error) {
+func purgeBackgroundStore(ctx context.Context, path, logDir string, ids []string, opts Options) (StoreResult, error) {
+	var files []jobfiles.Files
 	return withStore(ctx, path, opts, "background", func(r *purgeRunner) error {
-		jobIDs, err := r.queryIDs("background_jobs", "id", []string{"session_id"}, ids)
+		ok, err := r.hasTable("background_jobs")
+		if err != nil || !ok || len(ids) == 0 {
+			return err
+		}
+		predicate, args, err := idSetPredicate([]string{"session_id"}, ids)
 		if err != nil {
 			return err
 		}
-		if len(jobIDs) > 0 {
-			if err := r.delete("background_job_events", []string{"job_id"}, jobIDs); err != nil {
+		// Read only files belonging to the rows selected in this transaction.
+		// Older schemas may have no file metadata. Never guess from a directory scan.
+		columns := "id, status, '', ''"
+		if !r.dryRun && logDir != "" {
+			var count int
+			if err := r.queryer().QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('background_jobs')
+				WHERE name IN ('log_path','metadata_json')`).Scan(&count); err != nil {
 				return err
 			}
+			if count == 2 {
+				columns = "id, status, COALESCE(log_path,''), COALESCE(metadata_json,'')"
+			}
 		}
-		if err := r.delete("background_jobs", []string{"id"}, jobIDs); err != nil {
+		rows, err := r.queryer().QueryContext(ctx, "SELECT "+columns+" FROM background_jobs WHERE "+predicate, args...)
+		if err != nil {
 			return err
 		}
-		return nil
-	}, nil)
+		defer rows.Close()
+		var jobIDs []string
+		for rows.Next() {
+			var f jobfiles.Files
+			var status, metadata string
+			if err := rows.Scan(&f.ID, &status, &f.Log, &metadata); err != nil {
+				return err
+			}
+			// A job may have started after the candidate protection pass.
+			if !isTerminalBackgroundStatus(status) {
+				return fmt.Errorf("background job %s is still active", f.ID)
+			}
+			jobIDs = append(jobIDs, f.ID)
+			if f.Log != "" || metadata != "" {
+				_ = json.Unmarshal([]byte(metadata), &f)
+				files = append(files, f)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := r.delete("background_job_events", []string{"job_id"}, jobIDs); err != nil {
+			return err
+		}
+		return r.delete("background_jobs", []string{"id"}, jobIDs)
+	}, func() error {
+		var failures []error
+		for _, f := range files {
+			if err := f.Remove(logDir); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		return errors.Join(failures...)
+	})
 }
 
 func purgeScheduleStore(ctx context.Context, path string, ids []string, opts Options) (StoreResult, error) {

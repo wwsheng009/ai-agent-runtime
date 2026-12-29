@@ -392,6 +392,9 @@ func (m *Manager) monitorDetachedJob(ctx context.Context, managed *managedJob, p
 	missingStatusSince := time.Time{}
 	startedMonitoringAt := time.Now()
 	heartbeatMonitor := newDetachedHeartbeatMonitor(startedMonitoringAt)
+	managed.mu.RLock()
+	heartbeatPath, _ := stringMetadataValue(managed.info.Metadata, backgroundMetaHeartbeatPath)
+	managed.mu.RUnlock()
 	for {
 		if ctx != nil {
 			select {
@@ -408,7 +411,8 @@ func (m *Manager) monitorDetachedJob(ctx context.Context, managed *managedJob, p
 			m.markTimedOut(managed, "command timed out")
 			return
 		}
-		if exitCode, ok := readDetachedExitCode(statusPath); ok {
+		state := readDetachedControl(statusPath)
+		if exitCode, ok := parseDetachedExitCode(state); ok {
 			m.emitLogOutput(context.Background(), managed)
 			m.completeJob(managed, exitCode)
 			return
@@ -433,7 +437,12 @@ func (m *Manager) monitorDetachedJob(ctx context.Context, managed *managedJob, p
 			}
 		} else {
 			missingStatusSince = time.Time{}
-			if m.detachedHeartbeatStalledWithMonitor(managed, heartbeatMonitor, time.Now()) {
+			// Older runners keep the heartbeat in a separate file. New ones
+			// publish it in the status file already read on this tick.
+			if heartbeatPath != "" && heartbeatPath != statusPath {
+				state = readDetachedControl(heartbeatPath)
+			}
+			if heartbeatPath != "" && heartbeatMonitor.stalled(state, time.Now(), m.config.HeartbeatTimeout) {
 				_ = terminateManagedProcess(managed, pid)
 				m.markDetachedWatchdogFailure(managed, watchdogStateStalled, "background process heartbeat stalled")
 				return
@@ -538,27 +547,15 @@ func newDetachedHeartbeatMonitor(startedAt time.Time) *detachedHeartbeatMonitor 
 	return &detachedHeartbeatMonitor{lastAdvance: startedAt}
 }
 
-func (m *Manager) detachedHeartbeatStalledWithMonitor(managed *managedJob, monitor *detachedHeartbeatMonitor, now time.Time) bool {
-	if m == nil || managed == nil || monitor == nil || m.config.HeartbeatTimeout <= 0 {
+func (monitor *detachedHeartbeatMonitor) stalled(value string, now time.Time, timeout time.Duration) bool {
+	if timeout <= 0 {
 		return false
 	}
-	if now.IsZero() {
-		now = time.Now()
+	if value != "" && value != monitor.lastValue {
+		monitor.lastValue = value
+		monitor.lastAdvance = now
 	}
-	managed.mu.RLock()
-	heartbeatPath, _ := stringMetadataValue(managed.info.Metadata, backgroundMetaHeartbeatPath)
-	managed.mu.RUnlock()
-	if heartbeatPath == "" {
-		return false
-	}
-	if data, err := os.ReadFile(heartbeatPath); err == nil {
-		value := strings.TrimSpace(string(data))
-		if value != "" && value != monitor.lastValue {
-			monitor.lastValue = value
-			monitor.lastAdvance = now
-		}
-	}
-	return now.Sub(monitor.lastAdvance) > m.config.HeartbeatTimeout
+	return now.Sub(monitor.lastAdvance) > timeout
 }
 
 func (m *Manager) markDetachedWatchdogFailure(managed *managedJob, state, message string) {
@@ -849,7 +846,6 @@ func launchDetachedShellWithRuntime(runtime *runtimeexecutor.ShellRuntime, comma
 		}
 	}
 	statusPath := strings.TrimSuffix(logPath, filepath.Ext(logPath)) + ".status"
-	heartbeatPath := statusPath + ".heartbeat"
 	runnerPath := strings.TrimSuffix(logPath, filepath.Ext(logPath))
 	// One host decision drives both the runner format and the process that
 	// starts it, so a Windows box on Git Bash gets a .sh runner hosted by bash
@@ -870,21 +866,23 @@ func launchDetachedShellWithRuntime(runtime *runtimeexecutor.ShellRuntime, comma
 	if err := os.Remove(statusPath); err != nil && !os.IsNotExist(err) {
 		return nil, &detachedLaunchError{err: err, retryable: true}
 	}
-	if err := os.Remove(heartbeatPath); err != nil && !os.IsNotExist(err) {
-		return nil, &detachedLaunchError{err: err, retryable: true}
-	}
 	if err := writeDetachedRunner(runnerPath, commandShell, posixHost, command, cwd, logPath, statusPath, delivery); err != nil {
 		return nil, &detachedLaunchError{err: err, retryable: true}
 	}
 	pid, err := startDetachedRunner(runnerPath, hostShell, posixHost, runtime)
 	if err != nil {
-		return nil, &detachedLaunchError{err: err, retryable: detachedRunnerStartRetryable(err)}
+		// Before a successful launch no job metadata points to this file.
+		retryable := detachedRunnerStartRetryable(err)
+		if retryable {
+			_ = os.Remove(runnerPath)
+		}
+		return nil, &detachedLaunchError{err: err, retryable: retryable}
 	}
 	return &detachedLaunch{
 		PID:           pid,
 		StatusPath:    statusPath,
 		RunnerPath:    runnerPath,
-		HeartbeatPath: heartbeatPath,
+		HeartbeatPath: statusPath,
 	}, nil
 }
 
@@ -954,15 +952,9 @@ func writeUnixDetachedRunner(path string, shell runtimeexecutor.Shell, command, 
 		logPath = filepath.ToSlash(logPath)
 		statusPath = filepath.ToSlash(statusPath)
 	}
-	heartbeatPath := statusPath + ".heartbeat"
 	lines := []string{
 		"#!/bin/sh",
 		"set +e",
-		fmt.Sprintf("heartbeat_path=%s", shellQuote(heartbeatPath)),
-		"printf '%s' \"$(date +%s)\" > \"$heartbeat_path\"",
-		"(while kill -0 $$ 2>/dev/null; do printf '%s' \"$(date +%s)\" > \"$heartbeat_path\"; sleep 1; done) &",
-		"heartbeat_pid=$!",
-		"trap 'kill \"$heartbeat_pid\" 2>/dev/null || true' EXIT",
 	}
 	if strings.TrimSpace(cwd) != "" {
 		lines = append(lines,
@@ -973,6 +965,15 @@ func writeUnixDetachedRunner(path string, shell runtimeexecutor.Shell, command, 
 			"fi",
 		)
 	}
+	// Only one writer may own the file at a time. Start the heartbeat after
+	// cd (its failure writes a final code directly) and join it before exit.
+	lines = append(lines,
+		fmt.Sprintf("heartbeat_path=%s", shellQuote(statusPath)),
+		"printf 'running:0' > \"$heartbeat_path\"",
+		"(tick=0; while sleep 1 && kill -0 $$ 2>/dev/null; do tick=$((tick+1)); printf 'running:%s' \"$tick\" > \"$heartbeat_path\"; done) &",
+		"heartbeat_pid=$!",
+		"trap 'kill \"$heartbeat_pid\" 2>/dev/null || true' EXIT",
+	)
 	argv, stdinScript := posixRunnerInvocation(shell, command, delivery...)
 	commandLine := buildShellCommandLine(argv)
 	if stdinScript == "" {
@@ -987,7 +988,9 @@ func writeUnixDetachedRunner(path string, shell runtimeexecutor.Shell, command, 
 	}
 	lines = append(lines,
 		`code=$?`,
-		"printf '%s' \"$(date +%s)\" > \"$heartbeat_path\"",
+		"kill \"$heartbeat_pid\" 2>/dev/null || true",
+		"wait \"$heartbeat_pid\" 2>/dev/null || true",
+		"trap - EXIT",
 		fmt.Sprintf("printf \"%%s\" \"$code\" > %s", shellQuote(statusPath)),
 	)
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o755); err != nil {
@@ -1078,15 +1081,28 @@ func startDetachedRunner(path string, shell runtimeexecutor.Shell, posixHost boo
 }
 
 func readDetachedExitCode(path string) (int, bool) {
+	return parseDetachedExitCode(readDetachedControl(path))
+}
+
+func readDetachedControl(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return 0, false
+		return ""
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// Running tokens must never look like the bare integer exit status that
+// older managers and runners use. An empty read can race a heartbeat write.
+func parseDetachedExitCode(value string) (int, bool) {
+	if value == "" || strings.HasPrefix(value, "running:") {
 		return 0, false
 	}
-	code, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	code, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, false
 	}
@@ -1130,7 +1146,6 @@ func buildShellCommandLine(args []string) string {
 }
 
 func buildWindowsDetachedRunnerContent(shell runtimeexecutor.Shell, command, cwd, logPath, statusPath string, delivery ...runtimeexecutor.ScriptDelivery) string {
-	heartbeatPath := statusPath + ".heartbeat"
 	wrappedCommand := runtimeexecutor.WrapPowerShellExitCode(shell, command)
 	commandArgs := shell.DeriveExecArgs(wrappedCommand, false)
 	scriptFile := ""
@@ -1183,8 +1198,8 @@ func buildWindowsDetachedRunnerContent(shell runtimeexecutor.Shell, command, cwd
 	lines = append(lines,
 		`$systemRoot = [Environment]::GetEnvironmentVariable('SystemRoot')`,
 		`$env:PATH = "$systemRoot\System32\WindowsPowerShell\v1.0;$systemRoot\System32;$systemRoot;$env:PATH"`,
-		fmt.Sprintf("$heartbeatPath = %s", powershellQuote(heartbeatPath)),
-		"[System.IO.File]::WriteAllText($heartbeatPath, [DateTimeOffset]::UtcNow.Ticks.ToString())",
+		fmt.Sprintf("$heartbeatPath = %s", powershellQuote(statusPath)),
+		"[System.IO.File]::WriteAllText($heartbeatPath, 'running:0')",
 		// New-Object instead of [Type]::new(): the latter is PowerShell 5+
 		// syntax and the §7 Win7 fleet includes hosts without WMF 5.1
 		// (2026-09-29).
@@ -1194,7 +1209,7 @@ func buildWindowsDetachedRunnerContent(shell runtimeexecutor.Shell, command, cwd
 		"$heartbeatBlock = {",
 		"  param($path, $parentPid)",
 		"  while ($null -ne (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) {",
-		"    try { [System.IO.File]::WriteAllText([string]$path, [DateTimeOffset]::UtcNow.Ticks.ToString()) } catch {}",
+		"    try { [System.IO.File]::WriteAllText([string]$path, ('running:' + [DateTimeOffset]::UtcNow.Ticks.ToString())) } catch {}",
 		"    Start-Sleep -Milliseconds 500",
 		"  }",
 		"}",
@@ -1235,7 +1250,6 @@ func buildWindowsDetachedRunnerContent(shell runtimeexecutor.Shell, command, cwd
 		"    Remove-Job -Job $heartbeatJob -ErrorAction SilentlyContinue",
 		"  }",
 		"  if ($null -ne $shellScriptPath) { Remove-Item -LiteralPath $shellScriptPath -ErrorAction SilentlyContinue }",
-		"  [System.IO.File]::WriteAllText($heartbeatPath, [DateTimeOffset]::UtcNow.Ticks.ToString())",
 		"  $writer.Dispose()",
 		"}",
 		fmt.Sprintf("[System.IO.File]::WriteAllText(%s, [string]$scriptExitCode, (New-Object System.Text.UTF8Encoding $false))", powershellQuote(statusPath)),

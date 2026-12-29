@@ -272,14 +272,15 @@ func resolvePruneSessionsPaths() (sessionpurge.Paths, error) {
 		Mode:       sessionruntime.ModeCLILocal,
 	})
 	paths := sessionpurge.Paths{
-		History:        storageHistoryStorePath(config, configFile, resolved),
-		Cells:          filepath.Join(resolved.SessionDir, "session_cells.sqlite"),
-		Runtime:        resolved.SessionRuntimeStorePath,
-		UsageAnalytics: usageanalytics.DefaultDBPath(),
-		Artifacts:      resolved.ArtifactStorePath,
-		AgentControl:   resolved.AgentControlStorePath,
-		Background:     resolved.BackgroundStorePath,
-		Team:           resolved.TeamStorePath,
+		History:          storageHistoryStorePath(config, configFile, resolved),
+		Cells:            filepath.Join(resolved.SessionDir, "session_cells.sqlite"),
+		Runtime:          resolved.SessionRuntimeStorePath,
+		UsageAnalytics:   usageanalytics.DefaultDBPath(),
+		Artifacts:        resolved.ArtifactStorePath,
+		AgentControl:     resolved.AgentControlStorePath,
+		Background:       resolved.BackgroundStorePath,
+		BackgroundLogDir: resolved.BackgroundLogDir,
+		Team:             resolved.TeamStorePath,
 	}
 	paths.Schedule = resolvePruneSessionsSchedulePath(config, configFile)
 	return paths, nil

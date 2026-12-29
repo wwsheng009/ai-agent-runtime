@@ -279,9 +279,28 @@ func (s *SQLiteStore) ForgetJob(ctx context.Context, jobID string) error {
 	if jobID == "" {
 		return fmt.Errorf("job id is required")
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM background_jobs WHERE id = ?`, jobID)
+	tx, err := s.db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
-		return fmt.Errorf("forget background job: %w", err)
+		return fmt.Errorf("begin background forget tx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := deleteJobAndEvents(ctx, tx, jobID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit background forget: %w", err)
+	}
+	return nil
+}
+
+// Explicit forget and age-based pruning have the same ownership boundary.
+// Older databases have no cascading foreign key on background_job_events.
+func deleteJobAndEvents(ctx context.Context, tx *sql.Tx, jobID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM background_job_events WHERE job_id = ?`, jobID); err != nil {
+		return fmt.Errorf("delete background job events: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM background_jobs WHERE id = ?`, jobID); err != nil {
+		return fmt.Errorf("delete background job: %w", err)
 	}
 	return nil
 }
@@ -906,13 +925,9 @@ func (s *SQLiteStore) pruneJobs(ctx context.Context, before time.Time, guard fun
 		return nil, fmt.Errorf("begin background prune tx: %w", err)
 	}
 	for _, job := range expired {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM background_job_events WHERE job_id = ?`, job.ID); err != nil {
+		if err := deleteJobAndEvents(ctx, tx, job.ID); err != nil {
 			_ = tx.Rollback()
-			return nil, fmt.Errorf("delete background job events: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM background_jobs WHERE id = ?`, job.ID); err != nil {
-			_ = tx.Rollback()
-			return nil, fmt.Errorf("delete background job: %w", err)
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -960,11 +975,18 @@ func (s *SQLiteStore) AppendEvent(ctx context.Context, jobID, eventType string, 
 		return fmt.Errorf("marshal job event payload: %w", err)
 	}
 
+	// Waiters can observe a terminal job and forget it before the producer
+	// finishes publishing events. Allocate a sequence only for a live row,
+	// under the same write lock as the insert and any concurrent deletion.
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `
-        SELECT COALESCE(MAX(seq), 0) + 1 FROM background_job_events WHERE job_id = ?
+        SELECT COALESCE((SELECT MAX(seq) FROM background_job_events WHERE job_id = j.id), 0) + 1
+        FROM background_jobs AS j WHERE j.id = ?
     `, jobID).Scan(&seq); err != nil {
 		_ = tx.Rollback()
+		if err == sql.ErrNoRows {
+			return nil
+		}
 		return fmt.Errorf("next job event seq: %w", err)
 	}
 

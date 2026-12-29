@@ -2,6 +2,7 @@ package sessionpurge
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,60 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestBackgroundFilesRemovedOnlyAfterPurgeCommit(t *testing.T) {
+	ctx := context.Background()
+	fixture := newPurgeFixture(t)
+	path := fixture.paths.Background
+	logDir := t.TempDir()
+	fixture.paths.BackgroundLogDir = logDir
+	execSQL(t, path, "ALTER TABLE background_jobs ADD COLUMN log_path TEXT")
+	execSQL(t, path, "ALTER TABLE background_jobs ADD COLUMN metadata_json TEXT")
+	var old, active []string
+	for _, id := range []string{"job-old", "job-running"} {
+		base := filepath.Join(logDir, id)
+		paths := []string{base + ".log", base + ".ps1", base + ".status", base + ".status.heartbeat"}
+		for _, file := range paths {
+			require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
+		}
+		meta, err := json.Marshal(map[string]string{
+			"runner_path": paths[1], "status_path": paths[2], "heartbeat_path": paths[3],
+		})
+		require.NoError(t, err)
+		execSQL(t, path, "UPDATE background_jobs SET log_path=?, metadata_json=? WHERE id=?", paths[0], string(meta), id)
+		if id == "job-old" {
+			old = paths
+		} else {
+			active = paths
+		}
+	}
+	opts := Options{Now: fixture.now, OlderThan: 30 * 24 * time.Hour, DryRun: true}
+	_, err := Run(ctx, fixture.paths, opts)
+	require.NoError(t, err)
+	for _, file := range old {
+		require.FileExists(t, file)
+	}
+	opts.DryRun = false
+	execSQL(t, path, `CREATE TRIGGER reject_delete BEFORE DELETE ON background_jobs
+		BEGIN SELECT RAISE(ABORT, 'keep files'); END`)
+	_, err = purgeBackgroundStore(ctx, path, logDir, []string{"old-session"}, opts)
+	require.ErrorContains(t, err, "keep files")
+	for _, file := range old {
+		require.FileExists(t, file)
+	}
+	execSQL(t, path, "DROP TRIGGER reject_delete")
+	_, err = purgeBackgroundStore(ctx, path, logDir, []string{"background-protected"}, opts)
+	require.ErrorContains(t, err, "still active")
+	opts.FastCandidates = true
+	_, err = Run(ctx, fixture.paths, opts)
+	require.NoError(t, err)
+	for _, file := range old {
+		require.NoFileExists(t, file)
+	}
+	for _, file := range active {
+		require.FileExists(t, file)
+	}
+}
 
 func TestRunPurgesAcrossRelatedStoresWithProtection(t *testing.T) {
 	fixture := newPurgeFixture(t)

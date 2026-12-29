@@ -195,7 +195,7 @@ aicli storage prune-sessions \
 | analytics | `usage_requests`、`usage_sessions`、`usage_turns`、`usage_tool_calls`、`usage_session_turn_keys`、`usage_lsp_requests`、`usage_lsp_first_publish`、`usage_render_fence_drops`、`usage_routes`、`usage_subagents`、legacy 表 |
 | artifacts | `artifacts`、`checkpoints`、`checkpoint_files`、`memory_entries`；无引用的 `blobs` 会被删除，仍被其它 checkpoint 引用的 blob 保留 |
 | agent-control | `agent_control_agents`、`agent_control_agent_wake_events`、`agent_control_global_mailbox_records` |
-| background | `background_jobs`、`background_job_events` |
+| background | `background_jobs`、`background_job_events`，提交后回收这些作业在配置日志目录下的输出和运行文件 |
 | schedule | `schedule_tasks`、pending messages、job runs、delivery history/intents |
 | team（可选） | teams、teammates、team events/signals、task records、wake/mailbox 历史 |
 

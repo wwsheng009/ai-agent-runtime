@@ -260,28 +260,28 @@ func (j *managedJob) recordLateOutput(bytes int) outputdrain.Ledger {
 // the host handler: an active waiter reads the terminal snapshot within one
 // poll interval (250ms), so the model already has the evidence this event would
 // otherwise deliver through a wake turn. Marking is best-effort; a missing job
-// or store only means a redundant wake.
-func (m *Manager) markTerminalObservedByWaiter(jobID string) {
+// or store only means a redundant wake. Return the changed job to the caller
+// so normal terminal transitions can store the stamp in their single CAS.
+func (m *Manager) markTerminalObservedByWaiter(jobID string) *managedJob {
 	if m == nil {
-		return
+		return nil
 	}
 	jobID = strings.TrimSpace(jobID)
 	if jobID == "" || !m.outputWaitActive(jobID) {
-		return
+		return nil
 	}
 	managed := m.getJob(jobID)
 	if managed == nil {
-		return
+		return nil
 	}
 	managed.mu.Lock()
+	defer managed.mu.Unlock()
 	if managed.info.Metadata == nil {
 		managed.info.Metadata = map[string]interface{}{}
 	}
 	if observed, _ := managed.info.Metadata[MetadataTerminalObserved].(bool); observed {
-		managed.mu.Unlock()
-		return
+		return nil
 	}
 	managed.info.Metadata[MetadataTerminalObserved] = true
-	managed.mu.Unlock()
-	m.persistManagedJob(managed)
+	return managed
 }

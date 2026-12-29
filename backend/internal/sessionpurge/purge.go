@@ -10,15 +10,16 @@ import (
 
 // Paths 是参与会话清退的本地数据库。空路径表示该库不存在/不参与。
 type Paths struct {
-	History        string
-	Cells          string
-	Runtime        string
-	UsageAnalytics string
-	Artifacts      string
-	AgentControl   string
-	Background     string
-	Schedule       string
-	Team           string
+	History          string
+	Cells            string
+	Runtime          string
+	UsageAnalytics   string
+	Artifacts        string
+	AgentControl     string
+	Background       string
+	BackgroundLogDir string
+	Schedule         string
+	Team             string
 }
 
 // Options 控制按龄会话清退。
@@ -225,7 +226,9 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 		{"analytics", paths.UsageAnalytics, purgeAnalyticsStore},
 		{"artifacts", paths.Artifacts, purgeArtifactsStore},
 		{"agent-control", paths.AgentControl, purgeAgentControlStore},
-		{"background", paths.Background, purgeBackgroundStore},
+		{"background", paths.Background, func(ctx context.Context, path string, ids []string, opts Options) (StoreResult, error) {
+			return purgeBackgroundStore(ctx, path, paths.BackgroundLogDir, ids, opts)
+		}},
 		{"schedule", paths.Schedule, purgeScheduleStore},
 	}
 	if opts.IncludeTeam {

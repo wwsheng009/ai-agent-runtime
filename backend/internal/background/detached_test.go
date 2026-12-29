@@ -36,7 +36,9 @@ func TestBuildWindowsDetachedRunnerContentUsesDetectedShellAndCwd(t *testing.T) 
 	require.Contains(t, content, `[System.IO.File]::WriteAllText('C:\logs\job.status'`)
 	require.Contains(t, content, `$env:PATH = "$systemRoot\System32\WindowsPowerShell\v1.0`)
 	require.Contains(t, content, `Start-Job -ArgumentList $heartbeatPath, $ownerPid`)
-	require.Contains(t, content, `$heartbeatPath = 'C:\logs\job.status.heartbeat'`)
+	require.Contains(t, content, `$heartbeatPath = 'C:\logs\job.status'`)
+	require.Contains(t, content, `'running:'`)
+	require.NotContains(t, content, ".status.heartbeat")
 	require.Contains(t, content, `$scriptExitCode = 1`)
 	require.NotContains(t, content, `cmd.exe /D /S /C`)
 	// PowerShell 2.0 compatible runner syntax (Win7 hosts without WMF 5.1).
@@ -158,16 +160,14 @@ func TestDetachedHeartbeatMonitorUsesObservedProgressInsteadOfWallClockModTime(t
 	old := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(heartbeatPath, old, old))
 
-	manager := NewManager(Config{HeartbeatTimeout: 30 * time.Second})
-	defer func() { require.NoError(t, manager.Close()) }()
-	managed := &managedJob{info: Job{Metadata: map[string]interface{}{backgroundMetaHeartbeatPath: heartbeatPath}}}
+	const timeout = 30 * time.Second
 	startedAt := time.Now()
 	monitor := newDetachedHeartbeatMonitor(startedAt)
 
-	require.False(t, manager.detachedHeartbeatStalledWithMonitor(managed, monitor, startedAt))
-	require.True(t, manager.detachedHeartbeatStalledWithMonitor(managed, monitor, startedAt.Add(31*time.Second)))
+	require.False(t, monitor.stalled(readDetachedControl(heartbeatPath), startedAt, timeout))
+	require.True(t, monitor.stalled(readDetachedControl(heartbeatPath), startedAt.Add(31*time.Second), timeout))
 	require.NoError(t, os.WriteFile(heartbeatPath, []byte("tick-2"), 0o644))
-	require.False(t, manager.detachedHeartbeatStalledWithMonitor(managed, monitor, startedAt.Add(32*time.Second)))
+	require.False(t, monitor.stalled(readDetachedControl(heartbeatPath), startedAt.Add(32*time.Second), timeout))
 }
 
 func TestDetachedProcessIdentityRejectsZombieAndPIDReuse(t *testing.T) {

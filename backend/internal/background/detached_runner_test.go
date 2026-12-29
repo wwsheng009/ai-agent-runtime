@@ -241,21 +241,27 @@ func TestLaunchDetachedShellWithPosixHost(t *testing.T) {
 
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "job.log")
-	launch, err := launchDetachedShell("exit 7", dir, logPath)
+	launch, err := launchDetachedShell("sleep 2; exit 7", dir, logPath)
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(launch.RunnerPath, ".sh"), "posix host must produce a .sh runner, got %q", launch.RunnerPath)
 	require.Positive(t, launch.PID)
+
+	require.Equal(t, launch.StatusPath, launch.HeartbeatPath)
+	require.Eventually(t, func() bool {
+		token := readDetachedControl(launch.HeartbeatPath)
+		tick, err := strconv.Atoi(strings.TrimPrefix(token, "running:"))
+		_, exited := parseDetachedExitCode(token)
+		return err == nil && tick > 0 && !exited
+	}, 10*time.Second, 25*time.Millisecond, "expected a live, advancing heartbeat before exit")
 
 	code, ok := waitDetachedStatus(launch.StatusPath, 30*time.Second)
 	require.True(t, ok, "status file never appeared; log: %s", readFileOrEmpty(logPath))
 	require.Equal(t, 7, code)
 
-	// Appendix B item 5: the sh runner's `kill -0 $$` heartbeat loop must
-	// actually produce a numeric timestamp on Windows, not just on paper.
-	heartbeat, err := os.ReadFile(launch.HeartbeatPath)
-	require.NoError(t, err, "sh runner never wrote a heartbeat")
-	_, err = strconv.Atoi(strings.TrimSpace(string(heartbeat)))
-	require.NoError(t, err, "heartbeat must contain a unix timestamp, got %q", heartbeat)
+	require.NoFileExists(t, launch.StatusPath+".heartbeat")
+	require.Never(t, func() bool {
+		return readDetachedControl(launch.StatusPath) != "7"
+	}, 1100*time.Millisecond, 50*time.Millisecond, "late heartbeat overwrote the exit code")
 }
 
 // TestLaunchDetachedShellWithLongPowerShellCommand exercises the real detached

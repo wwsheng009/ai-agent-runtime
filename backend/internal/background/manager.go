@@ -934,12 +934,9 @@ func (m *Manager) ForgetJob(ctx context.Context, jobID, sessionID string) error 
 			return err
 		}
 	}
-	// A forgotten job is deliberately invisible; its output log must not become
-	// an orphan that no cleanup query can ever find again.
-	if path := strings.TrimSpace(job.LogPath); path != "" {
-		_ = os.Remove(path)
-	}
-	return nil
+	// A waiter can win the race with terminal cleanup. Reclaim the entire
+	// bundle here too, but only once the durable deletion has succeeded.
+	return filesForJob(*job).Remove(m.logDir)
 }
 
 // CancelJob requests cancellation of a background job.
@@ -1057,6 +1054,7 @@ func (m *Manager) cancelStoredJob(ctx context.Context, jobID, cancelSource strin
 			identity, _ := stringMetadataValue(stored.Metadata, backgroundMetaProcessIdentity)
 			m.killAndVerifyJobProcess(ctx, jobID, pid, identity)
 		}
+		_ = filesForJob(*stored).RemoveRunner(m.logDir)
 		return stored, nil
 	}
 	current, readErr := m.store.GetJob(ctx, jobID)
@@ -1480,48 +1478,11 @@ func (m *Manager) Cleanup(ctx context.Context) (int, error) {
 		m.mu.Lock()
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()
-		m.removeOwnedJobArtifacts(job)
-	}
-	return len(expired), nil
-}
-
-func (m *Manager) removeOwnedJobArtifacts(job Job) {
-	root := strings.TrimSpace(m.logDir)
-	if root == "" {
-		return
-	}
-	paths := []string{job.LogPath}
-	for _, key := range []string{backgroundMetaStatusPath, backgroundMetaRunnerPath, backgroundMetaHeartbeatPath} {
-		if path, ok := stringMetadataValue(job.Metadata, key); ok {
-			paths = append(paths, path)
+		if removeErr := filesForJob(job).Remove(m.logDir); removeErr != nil {
+			err = errors.Join(err, removeErr)
 		}
 	}
-	for _, path := range paths {
-		if pathWithinRoot(path, root) {
-			_ = os.Remove(path)
-		}
-	}
-}
-
-func pathWithinRoot(path, root string) bool {
-	path = strings.TrimSpace(path)
-	root = strings.TrimSpace(root)
-	if path == "" || root == "" {
-		return false
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	relative, err := filepath.Rel(absRoot, absPath)
-	if err != nil || relative == "." {
-		return false
-	}
-	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+	return len(expired), err
 }
 
 // setRunJobImpl is a test seam for injecting panic/block behavior into
@@ -2296,10 +2257,7 @@ func (m *Manager) expireQueuedJob(managed *managedJob) {
 	managed.info.ExitCode = nil
 	managed.info.FinishedAt = &finishedAt
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusExpired) {
 		m.notifyDispatcher()
 		return
@@ -2410,10 +2368,7 @@ func (m *Manager) completeJobWithMessage(managed *managedJob, exitCode int, mess
 	// Finished processes are never hard tool failures; drop any stale error_code.
 	delete(managed.info.Metadata, "error_code")
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusCompleted) {
 		m.notifyDispatcher()
 		return
@@ -2497,10 +2452,7 @@ func (m *Manager) failJobWithCodeAndError(managed *managedJob, exitCode int, cod
 		managed.info.Metadata[backgroundMetaLaunchState] = launchStateFailed
 	}
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusFailed) {
 		m.notifyDispatcher()
 		return
@@ -2536,10 +2488,7 @@ func (m *Manager) markTimedOut(managed *managedJob, message string) {
 	}
 	managed.info.Metadata["error_code"] = string(runtimeerrors.ErrToolTimeout)
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusTimedOut) {
 		m.notifyDispatcher()
 		return
@@ -2585,10 +2534,7 @@ func (m *Manager) orphanJob(managed *managedJob, message string) {
 	}
 	managed.info.Metadata["error_code"] = string(runtimeerrors.ErrProcessHealthcheck)
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusOrphaned) {
 		m.notifyDispatcher()
 		return
@@ -2644,10 +2590,7 @@ func (m *Manager) markCancelled(ctx context.Context, managed *managedJob, reason
 		delete(managed.info.Metadata, key)
 	}
 	managed.mu.Unlock()
-	m.settleTerminalTransitionEffects(managed.info.ID)
-	m.persistJobStateCAS(managed)
-	m.releaseJobTree(managed)
-	m.registerTerminalKillWatch(managed)
+	m.finishTerminalJob(managed)
 	if !m.terminalTransitionVisible(managed, StatusCancelled) {
 		m.notifyDispatcher()
 		return
@@ -2684,7 +2627,10 @@ func (m *Manager) appendJobEvent(ctx context.Context, jobID, eventType string, p
 		CreatedAt: time.Now().UTC(),
 	}
 	if IsTerminalStatus(JobStatus(eventType)) {
-		m.markTerminalObservedByWaiter(jobID)
+		// Event-only callers have no enclosing terminal write.
+		if changed := m.markTerminalObservedByWaiter(jobID); changed != nil {
+			m.persistManagedJob(changed)
+		}
 		// 终态迁移后，该 job 的 monitor 计时器不再有意义：迟到的 check 只会在
 		// 终态唤醒之后再补一次重复提示。
 		m.cancelJobMonitors(jobID)
@@ -3124,11 +3070,10 @@ func (m *Manager) reclaimStuckJob(managed *managedJob) {
 	// The scheduler_stuck event name is not a terminal status, so
 	// appendJobEvent below will not run the settle path; land the terminal
 	// side effects here explicitly for parity with the other writers.
-	m.settleTerminalTransitionEffects(managed.info.ID)
 	if cancel != nil {
 		cancel()
 	}
-	m.persistManagedJob(managed)
+	m.finishTerminalJob(managed)
 	m.appendJobEvent(context.Background(), managed.info.ID, "scheduler_stuck", map[string]interface{}{
 		"status":     StatusFailed,
 		"error_code": string(runtimeerrors.ErrToolBrokerFailure),
