@@ -25,6 +25,25 @@ import { WorkspaceViewTabBar } from "@/components/workspace/workspace-shell/view
 import { WorkspaceShellTopbar } from "@/components/workspace/workspace-shell-topbar";
 import { cn } from "@/lib/utils";
 
+// 流式正文增长时，Chrome 会在布局中反复为整列解析容器单位。
+// 只在主区宽度变化时更新列宽，侧栏拖拽也能生效，无需重渲染工作区。
+function observeChatColumn(node: HTMLDivElement | null) {
+  if (!node || typeof ResizeObserver === "undefined") {
+    return;
+  }
+  let lastWidth = 0;
+  const observer = new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (width > 0 && width !== lastWidth) {
+      lastWidth = width;
+      node.style.setProperty("--app-chat-column-width", `${width}px`);
+      node.style.containerType = "normal";
+    }
+  });
+  observer.observe(node);
+  return () => observer.disconnect();
+}
+
 export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
   const {
     backtrackError,
@@ -208,12 +227,8 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
         )}
       >
         <div
-          className={cn(
-            // 批次 F2：本容器是宽度轴（--app-chat-content-width）的查询容器，
-            // 让转录列 / 停靠卡 / 输入卡共享同一 64cqw 基准（不受滚动条宽度影响）。
-            // 新会话不单独限宽或加水平内边距，确保其 composer 与会话使用相同宽度轴。
-            "relative flex h-full min-h-0 w-full flex-col [container-type:inline-size]",
-          )}
+          ref={observeChatColumn}
+          className="app-chat-column relative flex h-full min-h-0 w-full flex-col [container-type:inline-size]"
         >
           {!isNewThread ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

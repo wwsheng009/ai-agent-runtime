@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -34,6 +35,16 @@ describe("MessageMarkdown", () => {
     expect(markup).toContain("<table");
     expect(markup).toContain('href="https://example.com/docs"');
     expect(markup).toContain('target="_blank"');
+  });
+
+  it("preserves hard breaks in plain paragraphs and parses ambiguous lines as Markdown", () => {
+    const render = (content: string) => renderToStaticMarkup(<MessageMarkdown content={content} />);
+    const plain = render("春风，吹过。\n第二行！\nDone");
+    expect(plain).toMatch(/春风，吹过。<br\s*\/?>第二行！<br\s*\/?>Done/);
+    expect(render("first\n\nsecond").match(/<p /g)).toHaveLength(2);
+    expect(render("    code")).toContain("<code");
+    expect(render("1. first\n2. second")).toContain("<ol");
+    expect(render("www.example.com")).toContain('href="http://www.example.com"');
   });
 
   it("calibrates inline code to the reference chip: 0 5px padding, no border", () => {
@@ -280,6 +291,25 @@ describe("MessageMarkdown", () => {
     expect(markup).toContain('data-line-kind="inserted"');
     expect(markup).toContain('data-line-kind="deleted"');
     expect(markup).toContain("展开剩余 1 行");
+  });
+
+  it("commits the final answer without repainting a deferred streaming prefix", () => {
+    const node = document.createElement("div");
+    const root = createRoot(node);
+    try {
+      act(() => {
+        const render = (content: string, streaming: boolean) =>
+          flushSync(() => root.render(<MessageMarkdown content={content} streaming={streaming} />));
+        render("first", true);
+        render("first second", true);
+        expect(node.textContent).toBe("first second");
+        render("first second final", false);
+        // Check the synchronous commit, before React drains any deferred work.
+        expect(node.textContent).toBe("first second final");
+      });
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("renders a stopped tail when interrupted and not streaming", () => {

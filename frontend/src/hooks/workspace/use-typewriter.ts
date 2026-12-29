@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   advanceOnTargetChange,
   advanceReveal,
+  BURST_BACKLOG,
   createTypewriterState,
   visibleTypewriterText,
   type TypewriterState,
@@ -26,10 +27,10 @@ import {
 const FRAME_FALLBACK_MS = 16;
 
 /**
- * 揭示状态的**最小提交间隔**（≈30fps）。
+ * 常规揭示状态的**最小提交间隔**（≈30fps）。
  *
  * 状态机按**真实经过时间**推进（`advanceReveal(prev, elapsed)`），揭示速率与提交
- * 频率无关：把提交降到 30fps 只是把每帧的字数从 1 个变成 2–3 个，手感不变；但
+ * 频率无关：把常规提交降到 30fps 只是把每帧的字数从 1 个变成 2–3 个，手感不变；但
  * 每提交一次都会用新的 revealed 文本重渲染整条消息——尾块的 markdown 随之重新
  * 解析一次，这才是流式期间的主要 CPU。
  *
@@ -39,6 +40,8 @@ const FRAME_FALLBACK_MS = 16;
  * ScriptDuration 7.0–7.7s（主线程约 45% 占用）。
  */
 const REVEAL_COMMIT_INTERVAL_MS = 32;
+// 突发积压时利用中间的绘制机会，不等到定稿再一次性布局剩余全文。
+const BURST_COMMIT_INTERVAL_MS = 16;
 
 function nowMs(): number {
   return typeof performance !== "undefined" &&
@@ -47,7 +50,7 @@ function nowMs(): number {
     : Date.now();
 }
 
-function scheduleFrame(callback: () => void): { cancel: () => void } {
+function scheduleFrame(callback: FrameRequestCallback): { cancel: () => void } {
   if (
     typeof window !== "undefined" &&
     typeof window.requestAnimationFrame === "function"
@@ -55,7 +58,7 @@ function scheduleFrame(callback: () => void): { cancel: () => void } {
     const handle = window.requestAnimationFrame(callback);
     return { cancel: () => window.cancelAnimationFrame(handle) };
   }
-  const handle = setTimeout(callback, FRAME_FALLBACK_MS);
+  const handle = setTimeout(() => callback(nowMs()), FRAME_FALLBACK_MS);
   return { cancel: () => clearTimeout(handle) };
 }
 
@@ -86,29 +89,27 @@ export function useTypewriter(
       return;
     }
     let disposed = false;
-    // 起点回拨一个提交间隔：流刚开始后的第一帧就允许提交（首字不再等满
-    // REVEAL_COMMIT_INTERVAL_MS）；之后仍按真实经过时间推进，节奏不变。
-    let lastTick = nowMs() - REVEAL_COMMIT_INTERVAL_MS;
+    // 首帧即允许提交，之后按浏览器给出的帧间隔推进。
+    let lastTick: number | undefined;
     let frame: { cancel: () => void } | null = null;
 
-    const tick = () => {
+    const tick = (now: number) => {
       if (disposed) {
         return;
       }
-      const now = nowMs();
-      // 时长截断由状态机负责（`MAX_FRAME_MS`），这里只提供真实经过时间。
-      const elapsed = Math.max(0, now - lastTick);
-      // 攒够最小提交间隔再推进：揭示量按真实耗时计算，速率不受提交频率影响。
-      if (elapsed >= REVEAL_COMMIT_INTERVAL_MS) {
+      // 使用浏览器的帧时间。上一帧回调晚到时，按回调执行时刻计时会误跳下一帧。
+      const elapsed = lastTick === undefined ? REVEAL_COMMIT_INTERVAL_MS : now - lastTick;
+      const prev = stateRef.current;
+      const base = contentRef.current;
+      const liveNow = liveTextRef?.current ?? null;
+      // 只在帧回调中读 live。重连时 live 可能从头开始，此时仍使用更长的 store 副本。
+      const targetNow =
+        liveNow !== null && liveNow.length >= base.length ? liveNow : base;
+      const interval = targetNow.length - prev.revealed > BURST_BACKLOG
+        ? BURST_COMMIT_INTERVAL_MS
+        : REVEAL_COMMIT_INTERVAL_MS;
+      if (elapsed >= interval) {
         lastTick = now;
-        const prev = stateRef.current;
-        const base = contentRef.current;
-        const liveNow = liveTextRef?.current ?? null;
-        // live 增量只写 ref（见 use-live-stream-text-ref）：目标在**帧回调里**读取，
-        // 渲染期不碰 ref（react-hooks/refs）。live 短于 store 副本时回落副本
-        // （reload / 重连后 live 从头起算，见 segment-components 同名守卫）。
-        const targetNow =
-          liveNow !== null && liveNow.length >= base.length ? liveNow : base;
         const next = advanceReveal(
           advanceOnTargetChange(prev, targetNow, true),
           elapsed,
@@ -120,7 +121,7 @@ export function useTypewriter(
           setState(next);
         }
       }
-      // 追平后 `animating` 翻 false，本 effect 的 cleanup 会取消这一帧。
+      // 追平后继续检查 live ref，直到结束流式或卸载。
       frame = scheduleFrame(tick);
     };
 

@@ -50,6 +50,8 @@ export type MessageSegment =
       title: string;
       content: string;
       tone?: "info" | "warning" | "success";
+      /** 本地断流提示，权威回复恢复后可单独移除。 */
+      source?: "stream-error";
     }
   | {
       type: "image";
@@ -77,7 +79,9 @@ export type ChatMessage = {
   label: string;
   segments: MessageSegment[];
   relatedArtifactIds?: string[];
+  /** 未被历史吸收前保留本地正文。仅传输中断时，服务端回合可能仍在运行。 */
   interrupted?: boolean;
+  interruptionSource?: "transport" | "server" | "user";
   /** Durable identity used to isolate runtime deltas across chat turns. */
   runtimeTurnId?: string;
   /** True only while the assistant message is receiving process events. */

@@ -27,17 +27,20 @@
  *   `types/runtime/event-contract.test.ts` 同层。
  */
 import { type SessionRuntimeEvent } from "@/types/runtime";
+import { CHAT_SSE_EVENT_PREFIX } from "@/types/runtime/event-contract";
 
 import { getRuntimeDeltaKind } from "./deltas";
 
 export type PublicationLevel = "none" | "animation-frame" | "immediate";
 
 /**
- * live-only 节流镜像事件（P1-5：`live=1` 时由后端节流后随 SSE 投递、不落库、无
- * 持久 seq）：驱动工具行 / 子代理进度条，有 UI 落点；归 `animation-frame` 档让
- * 帧门吸收其后端节流频率，避免"纯进度流不提交"的冻结。
+ * 进度镜像和 chat 正文/推理副本与增量同频。若让每个 chat.sse.chunk 都
+ * 立即提交，它会逐字冲刷前面排队的 assistant_delta，绕过合帧调度。
+ * 原始事件仍按顺序入队，终态和工具帧仍立即冲刷。
  */
 const FRAME_PACED_MIRROR_EVENT_TYPES: ReadonlySet<string> = new Set([
+  `${CHAT_SSE_EVENT_PREFIX}chunk`,
+  `${CHAT_SSE_EVENT_PREFIX}reasoning`,
   "tool.progress",
   "subagent.progress",
   "subagent.batch.progress",
@@ -48,7 +51,7 @@ const FRAME_PACED_MIRROR_EVENT_TYPES: ReadonlySet<string> = new Set([
  *
  * - delta 家族（`getRuntimeDeltaKind(type) !== null`，正文 / 推理 / 图片增量）→
  *   `animation-frame`：120ms 下界 + 三帧门节奏上屏（≈20Hz 上限），对齐参考的正文
- *   live-chunk；live-only 节流镜像（tool/subagent.progress）同档——有 UI 落点，
+ *   live-chunk；chat 内容镜像和进度镜像（tool/subagent.progress）同档——有 UI 落点，
  *   帧门吸收其后端节流频率，避免"纯进度流不提交"的冻结；
  * - 其余持久事件（结算、工具生命周期、回滚、approval、上下文、回合态…）→
  *   `immediate`：取消挂起帧立即提交，对齐参考的"非 live-chunk → immediate"。

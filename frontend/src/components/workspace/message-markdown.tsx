@@ -1,7 +1,7 @@
 // 由 components/workspace/message-markdown.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 // 入口导出面保持不变（MessageMarkdown）；内部实现见 ./message-markdown/ 各域模块。
 
-import { useDeferredValue, memo, useMemo } from "react";
+import { useDeferredValue, memo, useMemo, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { SquareIcon } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -24,6 +24,13 @@ import { StableMarkdownFragment } from "./message-markdown/stable-fragment";
 import { SettledMarkdownBlocks } from "./message-markdown/settled-blocks";
 import { markdownBlockKey } from "./message-markdown/block-key";
 
+// 仅在已定稿的行内延迟历史改写。流式结束时首次挂载就使用完整正文，
+// 否则 React 会在这一帧读回落后于打字机的旧前缀，再补一次解析与绘制。
+function SettledMarkdown({ components, content }: ComponentProps<typeof StableMarkdownFragment>) {
+  const deferredContent = useDeferredValue(content);
+  return <StableMarkdownFragment components={components} content={deferredContent} />;
+}
+
 export const MessageMarkdown = memo(function MessageMarkdown({
   className,
   content,
@@ -32,16 +39,6 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   onSelectArtifact,
 }: MessageMarkdownProps) {
   const { t } = useTranslation("workspace");
-  const deferredContent = useDeferredValue(content);
-  // 流式分支必须**立即**渲染，不能降级到 transition lane：
-  // `use-typewriter` 在流式期间按 rAF（60fps）持续改写目标文本，每次都是一个
-  // 紧急更新；`useDeferredValue` 每帧重新申请一个 transition lane，而 transition
-  // 只在紧急队列排空时才跑 —— 连续流下永远排不到，`renderContent` 停在旧值，
-  // 用户看到的就是「流式输出完成后才整体渲染」（2026-09-15 复现：perfmark 连续流，
-  // 见 `e2e/zz-perf-probe.manual.ts`）。
-  // 非流式路径保留延迟：历史回填 / 消息改写是低频大块替换，降级能避免阻塞输入，
-  // 且此时没有连续紧急更新，不存在饿死。
-  const renderContent = streaming ? content : deferredContent;
   const markdownComponents = useMemo(
     () => createMarkdownComponents(streaming, onSelectArtifact),
     [onSelectArtifact, streaming],
@@ -49,17 +46,17 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   const streamingParts = useMemo(
     () =>
       streaming
-        ? splitStreamingMarkdown(renderContent)
+        ? splitStreamingMarkdown(content)
         : {
-            stableContent: renderContent,
+            stableContent: content,
             stableBlocks: [],
             stableEndOffset: 0,
             tailContent: "",
             tailMode: null,
             tailBlocks: [],
-            totalOffset: renderContent.length,
+            totalOffset: content.length,
           },
-    [renderContent, streaming],
+    [content, streaming],
   );
   const renderedStableContent = streamingParts.stableContent;
   // 不稳定区可能含多个块（尾块 + 它可能继续吞并的空行续块）。前面的块内容已定稿，
@@ -138,7 +135,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
           components={markdownComponents}
         />
       ) : renderedStableContent ? (
-        <StableMarkdownFragment
+        <SettledMarkdown
           components={markdownComponents}
           content={renderedStableContent}
         />

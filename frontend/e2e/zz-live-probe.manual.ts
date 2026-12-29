@@ -5,8 +5,8 @@
  *   2. 可见文本的**渐进增长**曲线（打字机是否真的在打字，还是结束时整体出现）；
  *   3. 主线程健康度（帧间隔 / >50ms 长任务）——「界面卡住」的直接证据。
  *
- * 只走 `/workspace/chats/new`（新建会话），不读写任何已有会话；不拦截任何请求，
- * 拿到的是真后端真实节奏。产物：`.artifacts/perf/live-<ts>.json`。
+ * 只走 `/workspace/chats/new`（新建会话）。仅指定模型、推理力度和工具模式，
+ * 不模拟响应。产物：`.artifacts/perf/live-<ts>.json`。
  *
  * 运行：
  *   $env:LIVE_BASE_URL="http://localhost:5193"; npm run test:manual -- e2e/zz-live-probe.manual.ts --reporter=line
@@ -38,7 +38,8 @@ type Sample = {
   anchorCount: number;
   anchorTotal: number;
   anchorMax: number;
-  /** 最后一条消息行锚点里的文本（单轮会话即助手正文），用于确认渲染的是正文。 */
+  assistantText: number;
+  /** 最后一段助手正文，排除推理行、用户气泡和空的 turn-tail。 */
   anchorLastText?: string;
 };
 type Arrival = { t: number; bytes: number };
@@ -52,7 +53,9 @@ declare global {
       frames: number[];
       timer?: number;
       raf?: number;
-      metaHead?: string;
+      chatStatus?: number;
+      chatEnd?: string;
+      model?: string;
       streams?: Array<{ url: string; t: number; bytes: number }>;
       longtasks?: number[];
       /** 解出的 SSE 帧：事件名 + 该帧携带的文本长度（正文/推理可达成长度）。 */
@@ -79,11 +82,12 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
     const originalFetch = window.fetch;
     window.fetch = async (...args: Parameters<typeof fetch>) => {
       const response = await originalFetch(...args);
-      const url = typeof args[0] === "string" ? args[0] : (args[0] as Request).url;
+      const url = args[0] instanceof Request ? args[0].url : String(args[0]);
       const isChat = url.includes("/api/agent/chat");
       const isRuntimeStream =
         url.includes("/api/runtime/") && url.includes("stream");
       if (isChat || isRuntimeStream) {
+        if (isChat && w.__live) w.__live.chatStatus = response.status;
         const body = response.body;
         if (body) {
           const [a, b] = body.tee();
@@ -101,6 +105,14 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
                 let len = data.length;
                 try {
                   const parsed = JSON.parse(data) as Record<string, unknown>;
+                  if (isChat && w.__live) {
+                    if (eventName === "meta" && typeof parsed.model === "string") {
+                      w.__live.model = parsed.model;
+                    }
+                    if (eventName === "done" || eventName === "error") {
+                      w.__live.chatEnd = eventName;
+                    }
+                  }
                   const payload = parsed.payload as Record<string, unknown> | undefined;
                   const delta = parsed.delta as Record<string, unknown> | undefined;
                   const candidate =
@@ -153,13 +165,12 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
                 }
                 if (isChat) {
                   w.__live?.arrivals.push({ t, bytes: value.byteLength });
-                  if (!w.__live?.metaHead) {
-                    w.__live!.metaHead = new TextDecoder().decode(value).slice(0, 500);
-                  }
                 }
               }
             }
-          })();
+          })().catch(() => {
+            if (isChat && w.__live) w.__live.chatEnd ??= "read-error";
+          });
           return new Response(b, { status: response.status, statusText: response.statusText, headers: response.headers });
         }
       }
@@ -177,7 +188,10 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
         document.querySelectorAll<HTMLElement>("[data-chat-anchor-key]"),
       );
       const anchorLens = anchors.map((el) => (el.textContent ?? "").length);
-      const lastAnchor = anchors[anchors.length - 1];
+      const textRows = anchors.filter((el) =>
+        el.dataset.chatFlowKey?.includes(":text:") && el.dataset.chatFlowKind === "assistant-step",
+      );
+      const lastAnchor = textRows.at(-1);
       w.__live?.samples.push({
         t: Math.round(performance.now() - (w.__live?.start ?? 0)),
         body: document.body.innerText.length,
@@ -190,6 +204,7 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
         anchorCount: anchors.length,
         anchorTotal: anchorLens.reduce((sum, len) => sum + len, 0),
         anchorMax: anchorLens.length ? Math.max(...anchorLens) : 0,
+        assistantText: textRows.reduce((sum, el) => sum + (el.textContent?.length ?? 0), 0),
         anchorLastText: lastAnchor
           ? (lastAnchor.textContent ?? "").replace(/\s+/g, " ").slice(-160)
           : undefined,
@@ -258,7 +273,6 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
   let lastAnchorTotal = 0;
   let lastArrivals = 0;
   let lastGrowthAt = Date.now();
-  let grown = false;
   for (;;) {
     await page.waitForTimeout(250);
     const snapshot = await page.evaluate(() => {
@@ -268,19 +282,21 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
       return {
         anchorTotal: last?.anchorTotal ?? 0,
         arrivals: probe?.arrivals.length ?? 0,
+        end: probe?.chatEnd,
+        status: probe?.chatStatus,
       };
     });
     if (snapshot.anchorTotal > lastAnchorTotal + 20) {
       lastAnchorTotal = snapshot.anchorTotal;
       lastGrowthAt = Date.now();
-      grown = true;
     }
     if (snapshot.arrivals > lastArrivals) {
       lastArrivals = snapshot.arrivals;
       lastGrowthAt = Date.now();
-      grown = true;
     }
-    if (grown && Date.now() - lastGrowthAt > IDLE_STOP_MS) break;
+    // meta 后的首字等待可能超过 4 秒。仅在收到终态后才按静默窗口收尾。
+    if ((snapshot.status ?? 0) >= 400 || (snapshot.end && snapshot.end !== "done")) break;
+    if (snapshot.end && Date.now() - lastGrowthAt > IDLE_STOP_MS) break;
     if (Date.now() > deadline) break;
   }
 
@@ -435,7 +451,10 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
     })),
     windowMs: samples.length ? samples[samples.length - 1].t : 0,
     prompt: PROMPT,
-    metaHead: (probe!.metaHead ?? "").replace(/\n/g, "|").slice(0, 300),
+    chatStatus: probe!.chatStatus,
+    chatEnd: probe!.chatEnd,
+    model: probe!.model,
+    assistant: describe(growth((s) => s.assistantText)),
     copy: describe(copyGrowth),
     lastCopy: describe(lastCopyGrowth),
     streamingTail: describe(tailGrowth),
@@ -465,4 +484,8 @@ test("真环境：流式回复的到达曲线 / 渐进渲染 / 主线程健康�
     "utf8",
   );
   process.stdout.write(`\n[live] ${JSON.stringify(summary, null, 2)}\n[live] raw -> ${file}\n`);
+  expect(summary.chatStatus).toBe(200);
+  expect(summary.chatEnd).toBe("done");
+  if (summary.model) expect(summary.model).toBe(MODEL);
+  expect(summary.assistant.finalValue).toBeGreaterThan(0);
 });

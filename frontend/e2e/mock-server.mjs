@@ -630,6 +630,18 @@ function pickScript(rawBody) {
   collectStrings(rawBody, strings);
   const haystack = strings.join("\n").toLowerCase();
 
+  if (haystack.includes("live prefix")) {
+    return {
+      name: "live-prefix",
+      script: [
+        { event: "meta", payload: META },
+        { event: "chunk", payload: { ...makeChunk(0, "final-"), stream_id: "s1", sequence: 1 } },
+        { event: "chunk", delay: 1800, payload: { ...makeChunk(1, "final-answer"), mode: "replace" } },
+        { event: "done", payload: { ...DONE, content: "final-answer" } },
+      ],
+    };
+  }
+
   // 与 reasoning-hold 同理：仅 G2 需要逐态读取徽标、展开结果后再结束回合。
   if (haystack.includes("tool hold")) {
     return {

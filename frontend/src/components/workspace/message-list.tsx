@@ -1,9 +1,10 @@
 // 由 components/workspace/message-list.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
 import { ScrollTextIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import type { Artifact } from "@/data/mock";
 import { ConnectionStatusBadge } from "@/components/ui/connection-status-badge";
 import { useConnectionStatusLabels } from "@/hooks/workspace/use-connection-status-labels";
 import { useConversationScroll } from "@/hooks/workspace/use-conversation-scroll";
@@ -20,6 +21,20 @@ import type { MessageListProps } from "./message-list/types";
 import { useMessageListEarlierEntry } from "./message-list/use-message-list-earlier-entry";
 
 export type { MessageBacktrackOptions } from "./message-list/types";
+
+// 运行时事件会更新线程产物索引。没有关联产物的历史行不依赖该索引。
+const EMPTY_ARTIFACT_MAP: ReadonlyMap<string, Artifact> = new Map();
+
+// 分支和回溯依赖整段历史。仅处理器换引用时，旧行不需要重新投影。
+// 提交后再切换目标，避免并发渲染尚未提交就让旧按钮读到新会话。
+function useRowAction<Args extends unknown[]>(action?: (...args: Args) => void) {
+  const current = useRef(action);
+  useLayoutEffect(() => {
+    current.current = action;
+  }, [action]);
+  const invoke = useCallback((...args: Args) => current.current?.(...args), []);
+  return action ? invoke : undefined;
+}
 
 const phaseLabelKeys = {
   connecting: "panels.messages.messageList.phaseLabels.connecting",
@@ -61,6 +76,9 @@ export function MessageList({
 }: MessageListProps) {
   const { t } = useTranslation("workspace");
   const { labels: connectionLabels, retryLabel } = useConnectionStatusLabels();
+  const backtrack = useRowAction(onBacktrackToMessage);
+  const branch = useRowAction(onBranchFromMessage);
+  const selectBacktrackAnchor = useRowAction(onSelectBacktrackNavigationMessage);
   // P1-1 会话级 live 分片：流式内容提交（打字机增量批）只推进 store 的 live 视图，
   // 页面级结构快照不随之变化——本组件按会话订阅 live，从而在内容帧到达时只重渲染
   // 消息列，不惊动侧栏 / topbar / 面板。live 无值（无 store / 该会话不在 store）时
@@ -97,14 +115,23 @@ export function MessageList({
   );
   const lastMessage = renderedMessages[renderedMessages.length - 1];
   const streamingMessageId =
-    isResponding && lastMessage?.role === "assistant" ? lastMessage.id : null;
+    isResponding && lastMessage?.role === "assistant" &&
+    !(phase === "finalizing" && lastMessage.streaming === false)
+      ? lastMessage.id
+      : null;
   const streamPhase = phase ?? "active";
   // 批次 2（§5.4）：分支锚点在**整段历史**上求一次（O(n)）：每个已完成轮次的末条消息
   // 各自成锚点（对齐后端 `ListUserTurns` 的轮边界）；只有锚点会拿到 `onBranch`，
   // 非锚点（含只有推理的消息）不渲染按钮。
+  // 立即禁用历史操作，收尾时让 React 优先提交最终正文，再恢复整列按钮。
+  // 只降低按钮重新出现的优先级，消息内容与在途标记始终读当前值。
+  const deferredResponding = useDeferredValue(isResponding);
+  const actionsBlocked = isResponding || deferredResponding;
+  const deferredBacktrack = useDeferredValue(canBacktrack);
+  const showBacktrack = canBacktrack && deferredBacktrack;
   const branchAnchors = useMemo(
-    () => resolveBranchAnchors(renderedMessages, { isResponding, hasPendingApproval }),
-    [renderedMessages, isResponding, hasPendingApproval],
+    () => resolveBranchAnchors(renderedMessages, { isResponding: actionsBlocked, hasPendingApproval }),
+    [renderedMessages, actionsBlocked, hasPendingApproval],
   );
   const logLabel = hasConversationRows
     ? "Workspace conversation timeline"
@@ -227,12 +254,15 @@ export function MessageList({
 
         {visibleMessages.map((message, messageIndex) => (
           <MessageRow
-            actionsDisabled={actionsDisabled}
-            artifactMap={artifactMap}
+            actionsDisabled={
+              message.role === "user" && actionsDisabled &&
+              (showBacktrack || editingMessageId === message.id)
+            }
+            artifactMap={message.relatedArtifactIds?.length ? artifactMap : EMPTY_ARTIFACT_MAP}
             backtrackNavigationActive={backtrackNavigationActive}
             backtrackPending={backtrackPendingMessageId === message.id}
             branchPending={branchPendingMessageId === message.id}
-            canBacktrack={canBacktrack}
+            canBacktrack={message.role === "user" && showBacktrack}
             // 批次 2（§5.4）：只有可分支锚点下发入口（其余行不渲染按钮）。
             canBranch={branchAnchors.has(message.id)}
             editDraft={editingMessageId === message.id ? inlineEditDraft : ""}
@@ -246,11 +276,11 @@ export function MessageList({
             }
             key={message.id}
             message={message}
-            onBacktrackToMessage={onBacktrackToMessage}
-            onBranchFromMessage={onBranchFromMessage}
+            onBacktrackToMessage={backtrack}
+            onBranchFromMessage={branch}
             onPreviewFilePath={onPreviewFilePath}
             onSelectArtifact={onSelectArtifact}
-            onSelectBacktrackNavigationMessage={onSelectBacktrackNavigationMessage}
+            onSelectBacktrackNavigationMessage={selectBacktrackAnchor}
             rowRef={selectedMessageRef}
             setEditingMessageId={setEditingMessageId}
             setInlineEditDraft={setInlineEditDraft}

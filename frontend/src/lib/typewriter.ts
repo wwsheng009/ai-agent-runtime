@@ -10,7 +10,7 @@
  *    —— 冻结块因此永远命中前缀复用，不会 remount。
  * 2. **只对「正在增长」的文本打字**：挂载即完整（历史回放 / 历史同步重建）时直挂
  *    全文，不从头重打；只有观察到目标文本在公共前缀之后**变长**才进入逐字模式。
- * 3. **按时间步进 + 自适应追赶**：速率随积压量线性增长，大 chunk（一次性长文）能
+ * 3. **按时间步进 + 自适应追赶**：速率随积压量分段增长，大 chunk（一次性长文）能
  *    快速追平，小 chunk 保留逐字节奏；单帧计入时长有上限，长任务 / 后台标签页
  *    恢复后不会一次性冲刷出整段。
  * 4. **零成本退化**：非流式（历史消息 / 已结束 / 被打断）时返回原文，不进入动画。
@@ -20,6 +20,10 @@
 export const BASE_CPS = 90;
 /** 追赶系数：每 1 个积压字符额外增加的速率（字符/秒）。 */
 export const CATCH_UP_CPS_PER_PENDING = 6;
+/** 超过一小段正文的积压要尽早铺开，避免定稿时才排版数百个新字。 */
+export const BURST_BACKLOG = 96;
+/** 只限制突发加速带来的步长，原有长文本速率和全局上限仍然生效。 */
+const BURST_STEP_LIMIT = 128;
 /** 速率上限（字符/秒）：防止极端积压下单帧写出巨量 DOM。 */
 export const MAX_CPS = 24000;
 /** 单帧最大计入时长（毫秒）：长任务 / 后台标签页恢复后的上限。 */
@@ -114,8 +118,13 @@ export function advanceReveal(
     return { ...prev, animating: false };
   }
   const frameMs = Math.min(MAX_FRAME_MS, Math.max(0, elapsedMs));
-  const cps = Math.min(MAX_CPS, BASE_CPS + pending * CATCH_UP_CPS_PER_PENDING);
-  const step = Math.max(1, Math.round((cps * frameMs) / 1000));
+  const cps = BASE_CPS + pending * CATCH_UP_CPS_PER_PENDING;
+  // 只加速超出缓冲的部分。按常规的四倍速率追赶，回到缓冲内后保留逐字节奏。
+  const excess = Math.max(0, pending - BURST_BACKLOG);
+  const burstCps = excess * CATCH_UP_CPS_PER_PENDING * 4;
+  const normalStep = (Math.min(MAX_CPS, cps) * frameMs) / 1000;
+  const burstStep = Math.min(BURST_STEP_LIMIT, (Math.min(MAX_CPS, burstCps) * frameMs) / 1000);
+  const step = Math.max(1, Math.round(Math.max(normalStep, burstStep)));
   const next = snapToCodePointBoundary(
     prev.target,
     prev.revealed,

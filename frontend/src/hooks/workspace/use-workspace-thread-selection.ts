@@ -2,7 +2,9 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type Dispatch,
@@ -251,16 +253,39 @@ export function useWorkspaceThreadSelection({
     () => mergeRuntimeSessionsIntoThreads(threadState, runtimeSessions),
     [runtimeSessions, threadState],
   );
+  const selectedThread = useMemo(
+    () => resolveSelectedThread(threads, { routeSessionId, routeThreadId }),
+    [routeSessionId, routeThreadId, threads],
+  );
+  // 深链接的历史和运行时事件可能先于会话目录返回。此时选中的是临时线程，
+  // 还不在 threads 中，写入时也要让 updater 找得到它。新建草稿没有 sessionId。
+  const pendingThread = selectedThread?.sessionId && !threads.includes(selectedThread)
+    ? selectedThread
+    : undefined;
+  // 目录刷新不应更换写入函数，否则回合收尾时会重新触发一次历史同步。
+  // 已在途的流和历史请求也要合并最新已提交的目录，避免用旧闭包覆盖新标题。
+  const writeContext = useRef({ runtimeSessions, pendingThread });
+  useLayoutEffect(() => {
+    writeContext.current = { runtimeSessions, pendingThread };
+  }, [runtimeSessions, pendingThread]);
   const writeThreads = useCallback(
     (nextState: SetStateAction<Thread[]>, options?: { live?: boolean }) => {
       threadStore.update((current) => {
-        const mergedCurrent = mergeRuntimeSessionsIntoThreads(current, runtimeSessions);
-        return typeof nextState === "function"
-          ? nextState(mergedCurrent)
-          : nextState;
+        if (typeof nextState !== "function") return nextState;
+        const { runtimeSessions: sessions, pendingThread: pending } = writeContext.current;
+        const merged = mergeRuntimeSessionsIntoThreads(current, sessions);
+        // 同一提交前可能已有一次 live 写入，不能再追加同一会话的空壳。
+        if (!pending || merged.some((t) => t.id === pending.id || t.sessionId === pending.sessionId)) {
+          return nextState(merged);
+        }
+        const withPending = [...merged, pending];
+        const next = nextState(withPending);
+        // 无关写入不应把未加载的临时线程留在会话列表里。
+        if (next === withPending) return merged;
+        return next.includes(pending) ? next.filter((t) => t !== pending) : next;
       }, options);
     },
-    [runtimeSessions, threadStore],
+    [threadStore],
   );
   const setThreads = useCallback<Dispatch<SetStateAction<Thread[]>>>(
     (nextState) => writeThreads(nextState),
@@ -273,14 +298,6 @@ export function useWorkspaceThreadSelection({
     [writeThreads],
   );
 
-  const selectedThread = useMemo(
-    () =>
-      resolveSelectedThread(threads, {
-        routeSessionId,
-        routeThreadId,
-      }),
-    [routeSessionId, routeThreadId, threads],
-  );
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     getFirstArtifactId(selectedThread),
   );
@@ -322,9 +339,9 @@ export function useWorkspaceThreadSelection({
     });
   }
 
-  function handleSelectArtifact(artifactId: string) {
+  const handleSelectArtifact = useCallback((artifactId: string) => {
     setSelectedArtifactId(artifactId);
-  }
+  }, []);
 
   const { resolvedSelectedArtifactId, selectedArtifact } = resolveArtifactSelection(
     selectedThread,

@@ -339,6 +339,7 @@ test("G8a: server-side interruption surfaces a stopped marker", async ({ page })
   await expect(page.getByText("stream interrupted by test")).toBeVisible({
     timeout: 15_000,
   });
+  await expect(page.getByText("Stopped", { exact: true }).first()).toBeVisible();
 });
 
 test("G8b: the Stop shortcut aborts a live stream and cancels the server turn", async ({ page }) => {

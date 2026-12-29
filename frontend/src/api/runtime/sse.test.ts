@@ -28,6 +28,32 @@ function createSseResponse(chunks: string[]) {
 }
 
 describe("runtime sse helpers", () => {
+  it.each([
+    { work: 0, expected: ["result", "done", "commit"] },
+    { work: 10, expected: ["result", "commit", "done"] },
+  ])("only yields between adjacent events after exhausting the processing budget ($work ms)", async ({ work, expected }) => {
+    const order: string[] = [];
+    let elapsed = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    try {
+      await consumeSseResponse(
+        createSseResponse(['event: result\ndata: {}\n\nevent: done\ndata: {}\n\n']),
+        {
+          onEvent(name) {
+            order.push(name);
+            if (name === "result") {
+              elapsed += work;
+              queueMicrotask(() => order.push("commit"));
+            }
+          },
+        },
+      );
+      expect(order).toEqual(expected);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("parses multiline JSON payloads and falls back to raw text", () => {
     expect(parseSsePayload(['{"ok":true}', '"extra"'])).toEqual({
       raw: '{"ok":true}\n"extra"',

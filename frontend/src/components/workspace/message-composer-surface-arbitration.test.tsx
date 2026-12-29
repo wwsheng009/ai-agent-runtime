@@ -135,7 +135,8 @@ describe("MessageComposer surface arbitration", () => {
     const trailingActions = container.querySelector(
       "[data-composer-trailing-actions]",
     );
-    expect(trailingActions?.className).toContain("flex-nowrap");
+    expect(trailingActions?.className).toContain("flex-wrap");
+    expect(trailingActions?.className).toContain("max-sm:w-full");
     expect(trailingActions?.className).toContain("shrink-0");
 
     expect(container.querySelector("[data-composer-centered-placeholder]")).not.toBeNull();

@@ -217,6 +217,7 @@ export function createTurnFinalizer(deps: TurnFinalizerDeps): TurnFinalizer {
         return {
           ...message,
           interrupted: stopped ? true : undefined,
+          interruptionSource: stopped ? "user" : undefined,
           streaming: false,
           usage:
             readTurnUsage(turnState.finalResult ?? payload.result) ??

@@ -28,6 +28,15 @@ describe("getPublicationLevel（P1-2 发布分级）", () => {
     }
   });
 
+  it("batches mirrored chat content with deltas but flushes the terminal frame", () => {
+    for (const type of ["chat.sse.chunk", "chat.sse.reasoning"]) {
+      expect(getPublicationLevel(runtimeEvent(type))).toBe("animation-frame");
+    }
+    for (const type of ["chat.sse.done", "chat.sse.error", "chat.sse.tool_start", "chat.sse.result"]) {
+      expect(getPublicationLevel(runtimeEvent(type))).toBe("immediate");
+    }
+  });
+
   it("持久事件 → immediate（结算/工具生命周期/回滚/approval 立即上屏）", () => {
     for (const type of [
       "assistant_message",

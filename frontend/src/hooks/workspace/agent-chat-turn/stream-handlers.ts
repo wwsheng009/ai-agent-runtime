@@ -28,6 +28,22 @@ import {
 } from "./stream-handlers-helpers";
 import type { ChatTurnRuntimeState } from "./turn-state";
 
+function appendErrorAction(
+  payload: Record<string, unknown>,
+  message: string,
+): string {
+  const action =
+    typeof payload.next_action === "string"
+      ? payload.next_action.trim()
+      : typeof payload.suggested_action === "string"
+        ? payload.suggested_action.trim()
+        : "";
+  if (!action || message.includes(action)) {
+    return message;
+  }
+  return `${message} — ${action}`;
+}
+
 export type AgentChatStreamHandlersDeps = {
   assistantMessageId: string;
   attachTurnArtifact: (artifact: Artifact) => void;
@@ -239,12 +255,14 @@ export function createAgentChatStreamHandlers(
       }
       pushTrajectory("error", payload);
       turnState.receivedErrorEvent = true;
-      const message =
+      const message = appendErrorAction(
+        payload,
         typeof payload.message === "string" && payload.message.trim()
           ? payload.message.trim()
           : typeof payload.error === "string" && payload.error.trim()
             ? payload.error.trim()
-            : "agent chat stream failed";
+            : "agent chat stream failed",
+      );
       // 会话租约冲突：附上与 CLI 路径一致的短标题（其余错误帧不带标题，行为不变）。
       updateStreamingError(message, getFrameLeaseConflictTitle(payload));
       updateCurrentThread((thread) => ({

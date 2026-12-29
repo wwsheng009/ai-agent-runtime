@@ -271,17 +271,6 @@ export async function consumeSseResponse(
   };
   armIdleTimer();
 
-  // 只有真的花掉预算才让出：短流（测试 / 小回合）完全不受影响，长流被切成
-  // 多个 ≤ 预算的小任务，浏览器有机会在中间渲染。
-  const maybeYield = async () => {
-    const now = nowMs();
-    if (now - lastYieldAt < SSE_YIELD_BUDGET_MS) {
-      return;
-    }
-    lastYieldAt = now;
-    await yieldToEventLoop();
-  };
-
   // 无看门狗（idleTimeoutMs <= 0）时不引入额外的 race 开销：stalledSignal 永不
   // 拒绝，直接读即可。
   const readOnce = () =>
@@ -289,6 +278,7 @@ export async function consumeSseResponse(
 
   try {
     while (true) {
+      const readStartedAt = nowMs();
       const { done, value } = await readOnce().catch((error: unknown) => {
         // 看门狗命中时不同浏览器可能以 done 收尾、也可能让 read 拒绝或永不兑现：
         // 三种都归一成同一个可识别错误，调用方只处理一种形态。
@@ -301,6 +291,11 @@ export async function consumeSseResponse(
         break;
       }
 
+      // 真正等待网络的时间不计入处理预算。连续命中缓冲区的 read 仍共享预算。
+      const receivedAt = nowMs();
+      if (receivedAt - readStartedAt >= SSE_YIELD_BUDGET_MS) {
+        lastYieldAt = receivedAt;
+      }
       armIdleTimer();
       // 任意字节（包括纯注释帧）都是「连接活着」的证据：连接守卫用它把
       // 「连接成功」定义为收到首字节，而不是等到第一个业务事件。
@@ -317,7 +312,12 @@ export async function consumeSseResponse(
           flushSseMessage(eventName, dataLines, handlers, diagnostics);
           eventName = "message";
           dataLines = [];
-          await maybeYield();
+          // 即使 await 已兑现的 Promise 也会穿插一次微任务，让 React 在同一批
+          // result / done 之间提交半成品。仅在耗完预算后交还主线程。
+          if (nowMs() - lastYieldAt >= SSE_YIELD_BUDGET_MS) {
+            await yieldToEventLoop();
+            lastYieldAt = nowMs();
+          }
           continue;
         }
         if (line.startsWith(":")) {

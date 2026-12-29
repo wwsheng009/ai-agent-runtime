@@ -23,7 +23,10 @@ export function useLiveStreamTextRef(
       ref.current = null;
       return;
     }
-    const sync = () => {
+    const sync = (changedId?: string, finalized?: boolean) => {
+      // 定稿先清掉外部记录，React 可能下一帧才提交完整正文。保留当前行的
+      // 最后一个目标，防止打字机读回旧前缀。显式 reset 和换行仍重新取值。
+      if (finalized || (changedId && changedId !== messageId.trim())) return;
       ref.current = getLiveStreamEntry(messageId)?.text ?? null;
     };
     sync();

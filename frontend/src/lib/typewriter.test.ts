@@ -4,6 +4,7 @@ import {
   advanceOnTargetChange,
   advanceReveal,
   BASE_CPS,
+  CATCH_UP_CPS_PER_PENDING,
   commonPrefixLength,
   createTypewriterState,
   MAX_CPS,
@@ -123,6 +124,21 @@ describe("typewriter 状态机", () => {
       // 代理对必须成对出现：否则会出现落单的 high surrogate。
       expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(frame)).toBe(false);
     }
+  });
+
+  it("突发加速保留短句节奏，长帧也不会把整段积压一次写完", () => {
+    const start = createTypewriterState("");
+    const normal = advanceOnTargetChange(start, "字".repeat(70), true);
+    expect(advanceReveal(normal, 32).revealed).toBe(
+      Math.round((BASE_CPS + 70 * CATCH_UP_CPS_PER_PENDING) * 0.032),
+    );
+    const burst = advanceOnTargetChange(start, "字".repeat(400), true);
+    const next = advanceReveal(burst, 16);
+    expect(next.revealed).toBeGreaterThan(
+      Math.round((BASE_CPS + 400 * CATCH_UP_CPS_PER_PENDING) * 0.016),
+    );
+    expect(advanceReveal(burst, 1000).revealed).toBeLessThan(400);
+    expect(advanceReveal(burst, 1000)).toEqual(advanceReveal(burst, MAX_FRAME_MS));
   });
 
   it("追平后不再产生新状态（循环自然停止）", () => {

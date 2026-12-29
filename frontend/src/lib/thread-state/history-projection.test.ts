@@ -8,6 +8,23 @@ import type { SessionHistoryResponse } from "@/types/runtime";
 import { createThread } from "./test-fixtures";
 
 describe("applySessionHistoryToThread", () => {
+  it("reuses unchanged history rows but updates the changed answer", () => {
+    const history = [
+      { role: "user", content: "question", metadata: { message_id: "u" } },
+      { role: "assistant", content: "answer", metadata: { message_id: "a" } },
+    ];
+    const page = { session_id: "session-1", count: 2, history };
+    const first = applySessionHistoryToThread(createThread(), page);
+    const second = applySessionHistoryToThread(first, page);
+    expect(second.messages[0]).toBe(first.messages[0]);
+    expect(second.messages[1]).toBe(first.messages[1]);
+    const updated = applySessionHistoryToThread(second, {
+      ...page, history: [history[0], { ...history[1], content: "answer updated" }],
+    });
+    expect(updated.messages[0]).toBe(first.messages[0]);
+    expect(updated.messages[1].segments).toEqual([{ type: "text", content: "answer updated" }]);
+  });
+
   it("preserves existing code segments when authoritative history matches a message", () => {
     const response: SessionHistoryResponse = {
       session_id: "session-1",

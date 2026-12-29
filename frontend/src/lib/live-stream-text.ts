@@ -50,12 +50,13 @@ export type LiveStreamEntry = {
 export const MAX_LIVE_STREAM_ENTRIES = 64;
 
 const entries = new Map<string, LiveStreamEntry>();
-const listeners = new Set<() => void>();
+type LiveListener = (messageId?: string, finalized?: boolean) => void;
+const listeners = new Set<LiveListener>();
 
-function emit() {
+function emit(messageId?: string, finalized = false) {
   // 复制一份再遍历：监听器可能在回调里退订（unmount / 消息切换）。
   for (const listener of Array.from(listeners)) {
-    listener();
+    listener(messageId, finalized);
   }
 }
 
@@ -89,7 +90,7 @@ function writeEntry(
       }
     }
   }
-  emit();
+  emit(id);
 }
 
 /** 追加一段正文增量（增量语义：保留原始空白，不 trim）。 */
@@ -162,14 +163,14 @@ export function clearLiveStreamText(messageId: string) {
     return;
   }
   entries.delete(id);
-  emit();
+  emit(id, true);
 }
 
 export function getLiveStreamEntry(messageId: string): LiveStreamEntry | null {
   return entries.get(messageId?.trim() ?? "") ?? null;
 }
 
-export function subscribeLiveStreamText(listener: () => void): () => void {
+export function subscribeLiveStreamText(listener: LiveListener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

@@ -1,6 +1,6 @@
 // 由 components/workspace/workspace-shell.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import { type WorkspacePanelSurfaceId } from "@/components/workspace/panel-registry";
@@ -249,10 +249,11 @@ export function WorkspaceShell({
     setSettingsDialogOpen(true);
   }
 
-  function handleOpenArtifact(artifactId: string) {
+  // Markdown rows memoize their component map by this callback.
+  const handleOpenArtifact = useCallback((artifactId: string) => {
     onSelectArtifact(artifactId);
     setArtifactDialogOpen(true);
-  }
+  }, [onSelectArtifact]);
 
   // 网格第一列（左栏）与第三列（右栏）都读 CSS 变量（动态类名会破坏 Tailwind 静态扫描，
   // 运行时只改变量）；右栏关闭时不注入 `--right-rail-width` → 保持两列网格、不占位（回归红线 ①）。

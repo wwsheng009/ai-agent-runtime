@@ -280,8 +280,10 @@ export function mapSessionHistoryToMessages(
         }
         const isCandidate =
           (Boolean(stableId) && message.id === stableId) ||
-          (canMatchByTurn && message.runtimeTurnId === anchorTurnId) ||
+          (canMatchByTurn && message.role === "assistant" && message.runtimeTurnId === anchorTurnId) ||
           (canMatchByText &&
+            // 相同短句可能属于更早的回合，不能据此吸收另一轮的本地断流消息。
+            !(message.interrupted && anchorTurnId && message.runtimeTurnId && message.runtimeTurnId !== anchorTurnId) &&
             message.role === fallback.message.role &&
             (getPrimaryTextContent(message) === fallbackText ||
               getFinalTextContent(message) === fallbackFinalText));
@@ -307,9 +309,14 @@ export function mapSessionHistoryToMessages(
     }
     // 合并时按段落键去重：已表达过的工具结果 / 正文 / 图片绝不重复追加，
     // 未表达过的按历史行序补齐（见 mergeHistoryIntoLiveMessage）。
+    const tail = unit.rows.at(-1)?.item;
+    const hasAnswer = Boolean(
+      tail && readHistoryRole(tail) === "assistant" &&
+      tail.content?.trim() && !tail.tool_calls?.length,
+    );
     return {
       artifacts: fallback.artifacts,
-      message: mergeHistoryIntoLiveMessage(matched, fallback.message, stableId),
+      message: mergeHistoryIntoLiveMessage(matched, fallback.message, stableId, hasAnswer),
       matchedMessageId: matched.id,
     } satisfies HistoryMessageMapping;
   });

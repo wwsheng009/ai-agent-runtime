@@ -62,6 +62,37 @@ export type MessageRowProps = {
 };
 
 function MessageRowImpl({
+  index,
+  isActive,
+  rowRef,
+  totalCount,
+  ...content
+}: MessageRowProps) {
+  const { isNavigationSelected, message, streaming } = content;
+  return (
+    <article
+      aria-busy={streaming ? "true" : undefined}
+      aria-current={isNavigationSelected ? "true" : undefined}
+      aria-describedby={`${message.id}-meta ${message.id}-status`}
+      aria-labelledby={`${message.id}-label`}
+      aria-setsize={totalCount}
+      aria-posinset={index + 1}
+      data-active-turn={isActive ? "true" : undefined}
+      data-backtrack-selected={isNavigationSelected ? "true" : undefined}
+      data-message-id={message.id}
+      ref={isNavigationSelected ? rowRef : undefined}
+      className={cn("flex w-full", message.role === "user" ? "justify-end" : "justify-start")}
+    >
+      <MessageRowContent {...content} />
+    </article>
+  );
+}
+
+// 首片让空占位变为可见行，整列都要更新 aria-setsize。序号和阅读位置
+// 只影响 article，已定稿的气泡和卡片无需跟着重新投影。
+type MessageRowContentProps = Omit<MessageRowProps, "index" | "isActive" | "rowRef" | "totalCount">;
+
+const MessageRowContent = memo(function MessageRowContent({
   actionsDisabled,
   artifactMap,
   backtrackNavigationActive,
@@ -70,8 +101,6 @@ function MessageRowImpl({
   canBacktrack,
   canBranch,
   editDraft,
-  index,
-  isActive,
   isEditing,
   isNavigationSelected,
   message,
@@ -80,12 +109,10 @@ function MessageRowImpl({
   onPreviewFilePath,
   onSelectArtifact,
   onSelectBacktrackNavigationMessage,
-  rowRef,
   setEditingMessageId,
   setInlineEditDraft,
   streaming,
-  totalCount,
-}: MessageRowProps) {
+}: MessageRowContentProps) {
   const isUser = message.role === "user";
   // E1：消息分类以 `lib/chat-view` 的 flow 判据为准（单一事实源），渲染层不重复
   // 维护 label/author 的组合条件（§8.4 规则 2/3）。
@@ -94,7 +121,6 @@ function MessageRowImpl({
   const labelId = `${message.id}-label`;
   const metaId = `${message.id}-meta`;
   const statusId = `${message.id}-status`;
-  const describedBy = [metaId, statusId].join(" ");
 
   const relatedEvidence = useMemo(() => {
     const ids = message.relatedArtifactIds;
@@ -115,77 +141,61 @@ function MessageRowImpl({
   const showBacktrack =
     isUser && canBacktrack && typeof onBacktrackToMessage === "function";
 
-  return (
-    <article
-      aria-busy={streaming ? "true" : undefined}
-      aria-current={isNavigationSelected ? "true" : undefined}
-      aria-describedby={describedBy}
-      aria-labelledby={labelId}
-      aria-setsize={totalCount}
-      aria-posinset={index + 1}
-      data-active-turn={isActive ? "true" : undefined}
-      data-backtrack-selected={isNavigationSelected ? "true" : undefined}
-      data-message-id={message.id}
-      ref={isNavigationSelected ? rowRef : undefined}
-      className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}
-    >
-      {isUser ? (
-        <UserMessageBubble
-          actionsDisabled={actionsDisabled}
-          backtrackNavigationActive={backtrackNavigationActive}
-          backtrackPending={backtrackPending}
-          inlineEditDraft={editDraft}
-          isEditing={isEditing}
-          isNavigationSelected={isNavigationSelected}
-          labelId={labelId}
-          message={message}
-          metaId={metaId}
-          onBacktrackToMessage={onBacktrackToMessage}
-          onSelectArtifact={onSelectArtifact}
-          onSelectBacktrackNavigationMessage={onSelectBacktrackNavigationMessage}
-          setEditingMessageId={setEditingMessageId}
-          setInlineEditDraft={setInlineEditDraft}
-          showBacktrack={showBacktrack}
-          statusId={statusId}
-        />
-      ) : isToolReceiptMessage(message) ? (
-        <HistoryToolMessageRow
-          labelId={labelId}
-          message={message}
-          metaId={metaId}
-          onPreviewFilePath={onPreviewFilePath}
-          onSelectArtifact={onSelectArtifact}
-          relatedEvidence={relatedEvidence}
-          statusId={statusId}
-          streamingMessageId={streaming ? message.id : null}
-        />
-      ) : isHistoryContextMessage ? (
-        <HistoryContextMessageCard
-          labelId={labelId}
-          message={message}
-          metaId={metaId}
-          onPreviewFilePath={onPreviewFilePath}
-          onSelectArtifact={onSelectArtifact}
-          relatedEvidence={relatedEvidence}
-          statusId={statusId}
-          streamingMessageId={streaming ? message.id : null}
-        />
-      ) : (
-        <AssistantMessageCard
-          branchPending={branchPending}
-          labelId={labelId}
-          message={message}
-          metaId={metaId}
-          onBranch={branchEnabled ? onBranch : undefined}
-          onPreviewFilePath={onPreviewFilePath}
-          onSelectArtifact={onSelectArtifact}
-          relatedEvidence={relatedEvidence}
-          statusId={statusId}
-          streamingMessageId={streaming ? message.id : null}
-        />
-      )}
-    </article>
+  return isUser ? (
+    <UserMessageBubble
+      actionsDisabled={actionsDisabled}
+      backtrackNavigationActive={backtrackNavigationActive}
+      backtrackPending={backtrackPending}
+      inlineEditDraft={editDraft}
+      isEditing={isEditing}
+      isNavigationSelected={isNavigationSelected}
+      labelId={labelId}
+      message={message}
+      metaId={metaId}
+      onBacktrackToMessage={onBacktrackToMessage}
+      onSelectArtifact={onSelectArtifact}
+      onSelectBacktrackNavigationMessage={onSelectBacktrackNavigationMessage}
+      setEditingMessageId={setEditingMessageId}
+      setInlineEditDraft={setInlineEditDraft}
+      showBacktrack={showBacktrack}
+      statusId={statusId}
+    />
+  ) : isToolReceiptMessage(message) ? (
+    <HistoryToolMessageRow
+      labelId={labelId}
+      message={message}
+      metaId={metaId}
+      onPreviewFilePath={onPreviewFilePath}
+      onSelectArtifact={onSelectArtifact}
+      relatedEvidence={relatedEvidence}
+      statusId={statusId}
+      streamingMessageId={streaming ? message.id : null}
+    />
+  ) : isHistoryContextMessage ? (
+    <HistoryContextMessageCard
+      labelId={labelId}
+      message={message}
+      metaId={metaId}
+      onPreviewFilePath={onPreviewFilePath}
+      onSelectArtifact={onSelectArtifact}
+      relatedEvidence={relatedEvidence}
+      statusId={statusId}
+      streamingMessageId={streaming ? message.id : null}
+    />
+  ) : (
+    <AssistantMessageCard
+      branchPending={branchPending}
+      labelId={labelId}
+      message={message}
+      metaId={metaId}
+      onBranch={branchEnabled ? onBranch : undefined}
+      onPreviewFilePath={onPreviewFilePath}
+      onSelectArtifact={onSelectArtifact}
+      relatedEvidence={relatedEvidence}
+      statusId={statusId}
+      streamingMessageId={streaming ? message.id : null}
+    />
   );
-}
+});
 
 export const MessageRow = memo(MessageRowImpl);

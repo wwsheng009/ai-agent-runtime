@@ -356,12 +356,6 @@
   --app-chat-process-row-height: calc(24px + var(--app-chat-font-delta));
   /* 用户气泡行高（§8.5 / §13 C4）：22px 基准 + delta，与正文字号轴同步。 */
   --app-chat-bubble-line-height: calc(22px + var(--app-chat-font-delta));
-  /* 宽度轴（§13 C1 / 批次 F2）：转录列 = W、停靠卡 = W − 32px、输入卡 = W + 32px。
-     W 取「会话列宽 × 64%」：本地以会话主区（main-section 列容器，声明 container-type:
-     inline-size）为查询容器，用 cqw 保证「滚动宿主 ± 滚动条」不影响三处宽度的一致性。 */
-  --app-chat-content-width: clamp(680px, 64cqw, 920px);
-  --app-chat-content-width-dock: calc(var(--app-chat-content-width) - 32px);
-  --app-chat-content-width-composer: calc(var(--app-chat-content-width) + 32px);
   /* 聊天轴的 `.app-text-N` 阶梯：与 root 轴逐级一一对应（7 档全备），
      比值取自「默认聊天基准 15px ÷ 默认 root 基准 16px」，因此 delta = 0 时
      每个档位渲染值与 root 轴完全相同；一旦移动「聊天字号」滑杆，
@@ -400,6 +394,15 @@
   --animate-grid-drift: grid-drift 18s linear infinite;
   --animate-fade-up: fade-up var(--motion-duration-slow) ease-out;
   --animate-breathe: breathe 5s ease-in-out infinite;
+}
+
+/* 三处都按滚动条外的主区宽度计算。首次测量前或无 ResizeObserver 时仍用容器单位。
+   派生值也在主区内声明，避免从根节点继承已经展开的宽度。 */
+:root,
+.app-chat-column {
+  --app-chat-content-width: clamp(680px, calc(var(--app-chat-column-width, 100cqw) * 0.64), 920px);
+  --app-chat-content-width-dock: calc(var(--app-chat-content-width) - 32px);
+  --app-chat-content-width-composer: calc(var(--app-chat-content-width) + 32px);
 }
 
 /* ---------- 动效降级（prefers-reduced-motion 覆盖 L3 动效 token） ---------- */

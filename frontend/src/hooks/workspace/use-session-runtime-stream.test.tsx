@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Thread } from "@/data/mock";
 import { useSessionRuntimeStream } from "@/hooks/workspace/use-session-runtime-stream";
+import { MAX_PENDING_RUNTIME_COMMITS } from "./runtime-stream-retention";
 import {
   applyRuntimeDeltaToThread,
   applyRuntimeEventToThread,
@@ -207,13 +208,42 @@ describe("useSessionRuntimeStream delta gate", () => {
     );
   });
 
-  it("does NOT render deltas when renderLiveDeltas=false (history replay)", async () => {
-    const { handlers, getThreads } = await renderWith(false, createThread());
-    act(() => {
-      handlers.onEvent?.(deltaEvent({ delta: "World", sequence: 2 }));
+  it("flushes a visible burst before queue eviction and commits the tail on done", async () => {
+    const thread = createThread();
+    thread.messages[0].streaming = true;
+    const { handlers, getThreads } = await renderWith(true, thread, {
+      deltaCoordinator: createRuntimeDeltaCoordinator(),
     });
+    const tokens = Array.from({ length: MAX_PENDING_RUNTIME_COMMITS + 7 }, (_, i) => String(i));
+    act(() => {
+      tokens.forEach((delta, i) => {
+        handlers.onEvent?.(deltaEvent({ delta, sequence: i + 1, seq: i * 2 + 1 }));
+        handlers.onEvent?.({
+          type: "chat.sse.chunk", timestamp: "2026-08-30T00:00:01Z",
+          payload: { content: delta, seq: i * 2 + 2 },
+        });
+      });
+      handlers.onEvent?.({
+        type: "chat.sse.done", timestamp: "2026-08-30T00:00:02Z",
+        payload: { status: "completed", seq: tokens.length * 2 + 1 },
+      });
+    });
+    const [message] = getThreads()[0].messages;
+    expect(message.streaming).toBe(false);
+    expect(message.segments).toContainEqual({ type: "text", content: tokens.join("") });
+  });
 
+  it("does NOT render deltas when renderLiveDeltas=false (history replay)", async () => {
+    const initial = createThread();
+    const { handlers, getThreads } = await renderWith(false, initial);
+    act(() => {
+      for (let seq = 1; seq <= MAX_PENDING_RUNTIME_COMMITS * 2; seq++) {
+        handlers.onEvent?.(deltaEvent({ delta: "World", seq, sequence: seq }));
+      }
+    });
+    expect(getThreads()[0]).toBe(initial);
     await flushRuntimeCommits();
+    expect(getThreads()[0].runtimeEventCount).toBe(100);
 
     const textSegment = getThreads()[0].messages[0].segments.find(
       (s) => s.type === "text",

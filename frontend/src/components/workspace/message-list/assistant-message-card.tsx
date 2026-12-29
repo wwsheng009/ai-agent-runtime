@@ -150,7 +150,7 @@ export function AssistantMessageCard({
                 {renderMessageSegment(item.node.segment, {
                   anchorKey: item.anchorKey,
                   flowKey: item.key,
-                  interrupted: message.interrupted === true,
+                  interrupted: message.interrupted === true && message.interruptionSource !== "transport",
                   liveStreamId:
                     item.key === liveTextItemKey || item.key === liveReasoningItemKey
                       ? liveStreamId

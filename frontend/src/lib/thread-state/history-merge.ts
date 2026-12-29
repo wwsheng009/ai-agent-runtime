@@ -109,6 +109,7 @@ export function mergeHistoryIntoLiveMessage(
   matched: ChatMessage,
   fallback: ChatMessage,
   stableId: string,
+  hasAnswer = true,
 ): ChatMessage {
   const matchedKeys = getMessageSegmentKeys(matched);
   const liveHasReasoning = matched.segments.some(
@@ -128,19 +129,27 @@ export function mergeHistoryIntoLiveMessage(
     .join("\n");
   const textInSync =
     liveTextSegments.length > 0 && liveTextContent === durableTextContent;
+  // 仅传输中断可由同一回合的持久化回答解除。服务端明确报错后也可能
+  // 保存半截正文，这不代表回合成功。仅推理或工具回执也不能解除中断。
+  const recovered =
+    matched.interrupted && matched.interruptionSource === "transport" && hasAnswer &&
+    (matched.id === stableId ||
+      (Boolean(fallback.runtimeTurnId) && matched.runtimeTurnId === fallback.runtimeTurnId));
+  const keepLiveText = textInSync || (matched.interrupted && !hasAnswer);
   // 过程区以实时为准：推理分块 / 工具行位置 / 代码段 / 图片整体透传（历史没有
   // 逐帧顺序信息，覆盖会把「推理 → 工具 → 推理」压成一段）。正文与历史一致时
   // 也原样保留，避免「丢弃后重排」把既有段序打乱；不一致时由历史正文收口。
-  const liveProcessSegments = matched.segments.filter(
-    (segment) => segment.type !== "text" || textInSync,
-  );
+  const liveProcessSegments = matched.segments.filter((segment) => {
+    if (segment.type === "text") return keepLiveText;
+    return !(recovered && segment.type === "callout" && segment.source === "stream-error");
+  });
   // 实时侧没有推理块时，历史推理是唯一表达：插到正文之前（思考在上、回答在下）。
   const leadingReasoning = liveHasReasoning
     ? []
     : fallback.segments.filter((segment) => segment.type === "reasoning");
   // 正文以历史为准：与实时不一致（含历史为空）时实时正文被取代——实时正文停在
-  // 半截时由持久化正文收口；历史为空则不补任何文本。
-  const resolvedTextSegments = textInSync ? [] : durableTextSegments;
+  // 半截时由持久化正文收口；只有过程记录时保留已中断的本地正文。
+  const resolvedTextSegments = keepLiveText ? [] : durableTextSegments;
   const durableExtraSegments = fallback.segments.filter(
     (segment) => segment.type !== "text" && segment.type !== "reasoning",
   );
@@ -153,13 +162,26 @@ export function mergeHistoryIntoLiveMessage(
     ...(fallback.relatedArtifactIds ?? []),
   );
 
+  // 历史重同步通常只改最后一轮。未变化的行复用对象，保住 MessageRow 的 memo。
+  if (
+    !recovered && textInSync && (!stableId || stableId === matched.id) &&
+    matched.role === fallback.role && matched.author && matched.label &&
+    (matched.runtimeTurnId || !fallback.runtimeTurnId) &&
+    !leadingReasoning.length && !durableAdditions.length &&
+    relatedArtifactIds.length === (matched.relatedArtifactIds?.length ?? 0) &&
+    relatedArtifactIds.every((id, index) => id === matched.relatedArtifactIds?.[index])
+  ) {
+    return matched;
+  }
+
   return {
     ...matched,
     // Prefer durable runtime message_id once history exposes it.
     id: stableId || matched.id || fallback.id,
     role: fallback.role,
-    author: matched.author || fallback.author,
-    label: matched.label || fallback.label,
+    author: recovered ? fallback.author : matched.author || fallback.author,
+    label: recovered ? fallback.label : matched.label || fallback.label,
+    ...(recovered ? { interrupted: undefined, interruptionSource: undefined, streaming: false } : {}),
     runtimeTurnId: matched.runtimeTurnId || fallback.runtimeTurnId,
     relatedArtifactIds:
       relatedArtifactIds.length > 0 ? relatedArtifactIds : undefined,
@@ -299,6 +321,7 @@ export function absorbTrailingOrphanTurnTailIntoHistory(
     runtimeTurnId: projection.runtimeTurnId || merged.runtimeTurnId,
     streaming: projection.streaming,
     interrupted: projection.interrupted,
+    interruptionSource: projection.interruptionSource,
     usage: projection.usage ?? merged.usage,
   };
   return nextMessages;

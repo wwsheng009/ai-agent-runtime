@@ -256,10 +256,10 @@ describe("useSessionHistorySync manual recovery", () => {
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  function RecoveryHarness() {
+  function RecoveryHarness({ responding }: { responding: boolean }) {
     const { recoverSessionHistory } = useSessionHistorySync({
       applySessionHistoryToThread: keepSyncedTitle,
-      isResponding: false,
+      isResponding: responding,
       selectedThread: threads[0],
       setThreads,
     });
@@ -269,14 +269,10 @@ describe("useSessionHistorySync manual recovery", () => {
     return null;
   }
 
-  function renderRecovery() {
+  function renderRecovery(responding = false) {
     act(() => {
-      if (root) {
-        root.render(<RecoveryHarness />);
-        return;
-      }
-      root = createRoot(container);
-      root.render(<RecoveryHarness />);
+      root ??= createRoot(container);
+      root.render(<RecoveryHarness responding={responding} />);
     });
   }
 
@@ -324,6 +320,73 @@ describe("useSessionHistorySync manual recovery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["stream", "reconnect"])("resumes %s recovery when the UI learns about an active turn", async (cause) => {
+    vi.useFakeTimers();
+    try {
+      mockGetSessionRuntimeState.mockResolvedValueOnce({
+        activeTurn: { turnId: "turn-1" },
+      } as Awaited<ReturnType<typeof getSessionRuntimeState>>);
+      mockGetSessionHistory.mockResolvedValue(historyResponse());
+      if (cause === "reconnect") {
+        threads[0].lastError = "Session history recovery failed: offline";
+      }
+      renderRecovery();
+      if (cause === "reconnect") {
+        act(() => { window.dispatchEvent(new Event("offline")); });
+        act(() => { window.dispatchEvent(new Event("online")); });
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(mockGetSessionRuntimeState).toHaveBeenCalledTimes(1);
+      // The resumed turn appears after the initial probe and cancels its poll.
+      renderRecovery(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(mockGetSessionRuntimeState).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionHistory).not.toHaveBeenCalled();
+      renderRecovery(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(mockGetSessionRuntimeState).toHaveBeenCalledTimes(2);
+      expect(mockGetSessionHistory).toHaveBeenCalledTimes(1);
+      expect(threads[0]?.transport).toBe("live");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["success", "failure"])("ignores a late history %s after a turn becomes active", async (outcome) => {
+    let settle!: () => void;
+    mockGetSessionHistory.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === "success" ? resolve(historyResponse()) : reject(new Error("stale"));
+    })).mockResolvedValue(historyResponse());
+    renderRecovery();
+    await act(async () => {});
+    expect(mockGetSessionHistory).toHaveBeenCalledTimes(1);
+    const before = threads[0];
+    renderRecovery(true);
+    await act(async () => { settle(); });
+    expect(threads[0]).toBe(before);
+
+    renderRecovery(false);
+    await act(async () => {});
+    expect(mockGetSessionHistory).toHaveBeenCalledTimes(2);
+    expect(threads[0]?.transport).toBe("live");
+  });
+
+  it("rearms failed recovery on an offline to online transition, once", async () => {
+    mockGetSessionHistory.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(historyResponse());
+    renderRecovery();
+    await act(async () => {});
+    expect(threads[0]?.transport).toBe("error");
+    renderRecovery();
+    act(() => { window.dispatchEvent(new Event("offline")); });
+    expect(mockGetSessionHistory).toHaveBeenCalledTimes(1);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(mockGetSessionRuntimeState).toHaveBeenCalledTimes(2);
+    expect(mockGetSessionHistory).toHaveBeenCalledTimes(2);
+    expect(threads[0]?.transport).toBe("live");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(mockGetSessionHistory).toHaveBeenCalledTimes(2);
   });
 
   it("makes at most one automatic attempt per degradation, manual retry still works", async () => {

@@ -16,6 +16,7 @@ import {
   clearFinalizedLiveStreamText,
   collectFinalizedLiveMessageIds,
   isFinalizedTurnFrame,
+  MAX_PENDING_RUNTIME_COMMITS,
   trimPendingRuntimeCommits,
 } from "../runtime-stream-retention";
 import { createStallGuard, RUNTIME_STREAM_IDLE_TIMEOUT_MS } from "../session-stream-stall";
@@ -317,13 +318,28 @@ export function runSessionRuntimeSubscription({
               // （shouldApplyLiveDelta / activeTurn）在事件到达时固化，既保证
               // 「先判定后 claim」的既有语义，又避免把 claim 放进 updater 被重放。
               // 实际 apply 在 applyPendingRuntimeCommits 里按到达顺序兑现。
+              // 直连独占或历史重放时，正文/推理只更新最近事件快照。nextEvents
+              // 已含窗口内所有帧，连续同类快照只需写最后一次。游标、轨迹、
+              // 去重和 live 写入仍逐帧执行，不能跨过真实增量、工具或终态。
+              const previous = pendingRuntimeCommits.at(-1);
+              if (
+                !shouldApplyLiveDelta && (deltaKind === "text" || deltaKind === "reasoning") &&
+                previous && !previous.shouldApplyLiveDelta && previous.event.type === event.type &&
+                previous.activeTurn === activeTurn
+              ) {
+                pendingRuntimeCommits.pop();
+              }
               pendingRuntimeCommits.push({
                 activeTurn,
                 event,
                 nextEvents,
                 shouldApplyLiveDelta,
               });
-              // 超限（隐藏期间积压）时按 helper 口径淘汰：优先最旧纯增量条目。
+              // 突发回放也可能在一次 rAF 前填满队列。可见时先提交，防止
+              // 续传正文被当成后台积压淘汰。隐藏时 flush 只记脏，仍按上限裁剪。
+              if (pendingRuntimeCommits.length >= MAX_PENDING_RUNTIME_COMMITS) {
+                runtimeCommitScheduler.flush();
+              }
               trimPendingRuntimeCommits(pendingRuntimeCommits);
               // P1-2 发布分级（lib/thread-state/publication.ts）决定提交节奏：
               // - immediate（结算/工具生命周期/回滚等持久事件）：取消挂起帧

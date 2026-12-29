@@ -210,13 +210,14 @@ export function useSessionHistorySync({
    * 这里用一次权威历史拉取做真实探活：成功即证明运行时可达且本地投影已对齐，
    * 收敛回在线；失败则如实写入恢复失败原因（不静默、不假装恢复）。
    */
-  const recoverSessionHistory = useCallback(async () => {
+  const recoverSessionHistory = useCallback(async (acceptResult?: () => boolean) => {
     if (!sessionId || !threadId) {
       return false;
     }
 
     try {
       const response = await getSessionHistory(sessionId);
+      if (acceptResult && !acceptResult()) return false;
       setThreads((current) =>
         current.map((thread) =>
           thread.id === threadId
@@ -230,6 +231,7 @@ export function useSessionHistorySync({
       );
       return true;
     } catch (error) {
+      if (acceptResult && !acceptResult()) return false;
       const message =
         error instanceof Error ? error.message : "failed to recover session history";
       setThreads((current) =>
@@ -254,22 +256,28 @@ export function useSessionHistorySync({
   //   1) 「每段降级只自动尝试一次」——成功恢复会把线程拉回 live 并复位哨兵，下一次
   //      真的再降级仍会自动收敛；失败则保持 error + 哨兵（人工入口是徽标「重试」），
   //      避免对宕机后端形成重试风暴；
-  //   2) 权威在途闸门——`isResponding` 只看得到本地回合：chat POST 被掐断后本地
-  //      立即空闲，而服务端回合仍在跑（`resume_on_disconnect`），此时历史里还没有
+  //   2) 权威在途闸门——chat POST 被掐断后，本地可能暂时还没发现续传回合，
+  //      而服务端回合仍在跑（`resume_on_disconnect`），此时历史里还没有
   //      最终消息。过早对齐会「清了降级却留下截断」，且增量游标已经越过被丢弃的
   //      尾部帧，事后再也补不回来。因此先探 `/runtime` 的 `active_turn`，有回合就
   //      等它收尾（降级期小步轮询），没有才真正拉历史。
   const degradedSessionRef = useRef<string>("");
-  const degradedTimerRef = useRef<number | null>(null);
-  const clearDegradedTimer = useCallback(() => {
-    if (degradedTimerRef.current !== null) {
-      window.clearTimeout(degradedTimerRef.current);
-      degradedTimerRef.current = null;
-    }
+  // 断网时探活只会耗掉本次自动恢复机会。重新联网后重新检查服务端
+  // active_turn，再拉取历史，避免把仍在生成的回复当成已完成。
+  const [offline, setOffline] = useState(() =>
+    typeof navigator !== "undefined" && navigator.onLine === false,
+  );
+  const reconnectSessionRef = useRef("");
+  useEffect(() => {
+    const disconnected = () => setOffline(true);
+    const connected = () => setOffline(false);
+    window.addEventListener("offline", disconnected);
+    window.addEventListener("online", connected);
+    return () => {
+      window.removeEventListener("offline", disconnected);
+      window.removeEventListener("online", connected);
+    };
   }, []);
-  useEffect(() => () => clearDegradedTimer(), [clearDegradedTimer]);
-
-  const degradedTransport = selectedThread?.transport;
   const shouldReconcileDegraded = shouldReconcileDegradedThread(
     selectedThread,
     isResponding,
@@ -278,20 +286,19 @@ export function useSessionHistorySync({
     if (!sessionId) {
       return;
     }
-    if (degradedTransport !== "error") {
+    if (offline || threadTransport !== "error") {
       degradedSessionRef.current = "";
-      clearDegradedTimer();
+      reconnectSessionRef.current = offline ? sessionId : "";
       return;
     }
-    if (!shouldReconcileDegraded) {
+    if (isResponding || (!shouldReconcileDegraded && reconnectSessionRef.current !== sessionId)) {
       return;
     }
     if (degradedSessionRef.current === sessionId) {
       return;
     }
-    degradedSessionRef.current = sessionId;
-
     let cancelled = false;
+    let timer: number | undefined;
     const attempt = async () => {
       if (cancelled) {
         return;
@@ -308,25 +315,32 @@ export function useSessionHistorySync({
         return;
       }
       if (serverTurnActive) {
-        clearDegradedTimer();
-        degradedTimerRef.current = window.setTimeout(() => {
+        timer = window.setTimeout(() => {
           void attempt();
         }, DEGRADED_RECONCILE_PROBE_MS);
         return;
       }
-      clearDegradedTimer();
-      void recoverSessionHistory();
+      // 续传回合可能在探测或拉历史期间被认领。只在当前请求即将写回时
+      // 消耗自动恢复机会，已取消的请求不能覆盖新正文或阻止空闲后再探测。
+      void recoverSessionHistory(() => {
+        if (cancelled) return false;
+        degradedSessionRef.current = sessionId;
+        reconnectSessionRef.current = "";
+        return true;
+      });
     };
     void attempt();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [
-    clearDegradedTimer,
-    degradedTransport,
+    isResponding,
+    offline,
     recoverSessionHistory,
     sessionId,
     shouldReconcileDegraded,
+    threadTransport,
   ]);
 
   /**

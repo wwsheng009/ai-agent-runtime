@@ -280,4 +280,18 @@ describe("chat 流 error 帧：租约冲突标题与 CLI 路径同源", () => {
 
     expect(updateStreamingError).toHaveBeenCalledWith("boom", undefined);
   });
+
+  it("模型错误帧带 next_action 时同时展示详情与恢复动作", () => {
+    const { handlers, updateStreamingError } = createHarness();
+
+    handlers.onErrorEvent({
+      message: "codex websocket terminal: upstream_error: pirten: 历史上下文引用无效",
+      next_action:
+        "The provider rejected a history reference. Use /compact handoff and start a new session.",
+    });
+
+    const call = updateStreamingError.mock.calls.at(-1);
+    expect(call?.[0]).toContain("历史上下文引用无效");
+    expect(call?.[0]).toContain("/compact handoff");
+  });
 });

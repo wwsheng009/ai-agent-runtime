@@ -176,6 +176,7 @@ export function createStreamingWriters(
         if (hasStreamedText) {
           segments.push({
             type: "callout",
+            source: "stream-error",
             title: heading,
             tone: "warning",
             content: message,
@@ -185,11 +186,10 @@ export function createStreamingWriters(
           ...currentMessage,
           author: "Runtime error",
           label: "error",
-          // 错误定稿 = 被中断的本地消息：半截正文只存在于本页（服务端不会落盘），
-          // 因此必须打上 live-only 标记（与 `finalizeTurn` 的中止路径同口径）。
-          // 否则降级收敛按「权威历史覆盖」时会把半截回答连同告警行一起吞掉——
-          // 用户看到的是「点了发送、报错后消息凭空消失」（G8a）。
+          // 两种中断都要保住历史还没有的正文和告警。只有收到服务端错误帧
+          // 才能确认回合失败，读端断开后 detached 回合仍可继续。
           interrupted: true,
+          interruptionSource: turnState.receivedErrorEvent ? "server" : "transport",
           streaming: false,
           segments,
         };
