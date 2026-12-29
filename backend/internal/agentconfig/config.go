@@ -267,6 +267,8 @@ type ModelCapabilitySpec struct {
 	MaxTokens             int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
 	AutoCompactRatio      float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
 	AutoCompactTokenLimit int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
+	AutoCompactRoundLimit int     `yaml:"auto_compact_round_limit" mapstructure:"auto_compact_round_limit" json:"auto_compact_round_limit"`
+	AutoCompactRoundMode  string  `yaml:"auto_compact_round_mode" mapstructure:"auto_compact_round_mode" json:"auto_compact_round_mode"`
 	AutoCompactMode       string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"`
 	// nil inherits capability discovery; explicit false also blocks manual native requests.
 	SupportsRemoteCompact  *bool  `yaml:"supports_remote_compact,omitempty" mapstructure:"supports_remote_compact" json:"supports_remote_compact,omitempty"`

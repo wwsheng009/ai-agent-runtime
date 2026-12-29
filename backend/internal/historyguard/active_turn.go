@@ -144,6 +144,38 @@ func latestCompactionSummaryStart(messages []types.Message, userIndex, preserveS
 	return -1
 }
 
+// SinceCompaction excludes the summary itself (which can have role "user")
+// and the replay tail retained by a local checkpoint. Older snapshots may
+// have only the summary marker and no tail identity.
+func SinceCompaction(messages []types.Message) []types.Message {
+	for i := len(messages) - 1; i >= 0; i-- {
+		md := messages[i].Metadata
+		if !md.GetBool("active_turn_compaction", false) &&
+			!strings.EqualFold(strings.TrimSpace(md.GetString("context_stage", "")), "compaction") {
+			continue
+		}
+		if tail := md.GetString("replacement_tail_message_id", ""); tail != "" {
+			for j := i + 1; j < len(messages); j++ {
+				if types.MessageID(messages[j]) == tail {
+					return messages[j+1:]
+				}
+			}
+		}
+		return messages[i+1:]
+	}
+	return messages
+}
+
+func CountUserTurnsSinceCompaction(messages []types.Message) int {
+	turns := 0
+	for _, message := range SinceCompaction(messages) {
+		if strings.EqualFold(strings.TrimSpace(message.Role), "user") {
+			turns++
+		}
+	}
+	return turns
+}
+
 // HasActiveTurnCompactionSummary reports whether the current active user turn
 // already contains a compacted replay summary that should be preserved as an
 // anchor instead of being folded into another summary.

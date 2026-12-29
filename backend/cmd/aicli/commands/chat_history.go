@@ -11,12 +11,18 @@ import (
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func (s *ChatSession) setPromptMessages(messages []runtimetypes.Message) {
+	s.promptMessagesMu.Lock()
+	s.Messages = messages
+	s.promptMessagesMu.Unlock()
+}
+
 func truncateAICLIMessages(session *ChatSession, keep int) {
 	if session == nil {
 		return
 	}
 	if keep <= 0 {
-		session.Messages = nil
+		session.setPromptMessages(nil)
 		return
 	}
 	if keep >= len(session.Messages) {
@@ -26,7 +32,7 @@ func truncateAICLIMessages(session *ChatSession, keep int) {
 	for index := 0; index < keep; index++ {
 		truncated[index] = *session.Messages[index].Clone()
 	}
-	session.Messages = truncated
+	session.setPromptMessages(truncated)
 }
 
 func syncChatSystemPromptMessage(session *ChatSession) {
@@ -70,7 +76,7 @@ func appendRuntimeMessage(session *ChatSession, message runtimetypes.Message) {
 	if session == nil {
 		return
 	}
-	session.Messages = append(session.Messages, *message.Clone())
+	session.setPromptMessages(append(session.Messages, *message.Clone()))
 	// 恢复后的 canonical 展示历史与投影保持同步，使继续对话的新消息
 	// 也能出现在完整历史回放中。
 	session.appendResumeHistoryMessage(*message.Clone())
@@ -86,7 +92,7 @@ func replaceRuntimeMessages(session *ChatSession, messages []runtimetypes.Messag
 			return fmt.Errorf("message role cannot be empty")
 		}
 	}
-	session.Messages = cloneRuntimeMessages(messages)
+	session.setPromptMessages(cloneRuntimeMessages(messages))
 	// 上下文整体替换（压缩/恢复）后，旧展示快照不再可信：恢复路径会
 	// 重新从 canonical 转录加载完整历史，压缩路径则保持投影展示。
 	session.clearResumeHistory()

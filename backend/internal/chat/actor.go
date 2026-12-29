@@ -3651,7 +3651,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	// Compact rewrites history in place; record parent/root lineage + generation
 	// as diagnostics without changing the user-visible title.
 	session.ApplyCompactTitleLineage(session.ID, rootTitleHint)
+	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
+		undoProgress()
 		restoreSessionHistoryAndPromptCacheEpoch(session, originalHistory, previousPromptCacheEpoch)
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()
@@ -3889,7 +3891,9 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	// Compact rewrites history in place; record parent/root lineage + generation
 	// as diagnostics without changing the user-visible title.
 	session.ApplyCompactTitleLineage(session.ID, rootTitleHint)
+	undoProgress := session.ResetRequestProgress(status.ResolvedProvider, status.ResolvedModel)
 	if persistErr := a.persistSession(ctx, session); persistErr != nil {
+		undoProgress()
 		restoreSessionHistoryAndPromptCacheEpoch(session, originalHistory, previousPromptCacheEpoch)
 		restoreSessionTitleState(session, titleSnapshot)
 		payload["error"] = persistErr.Error()

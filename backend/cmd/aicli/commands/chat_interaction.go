@@ -25,6 +25,7 @@ import (
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimegoal "github.com/wwsheng009/ai-agent-runtime/internal/goal"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/planmode"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/siteaccount"
@@ -3454,7 +3455,7 @@ func buildChatSurfaceStatusSegments(session *ChatSession, s chatSurfaceStatus, i
 		segments = append(segments, presentChatStatusSegment(goalSeg, style.StatusSegGoal, style.RoleProgress))
 	}
 
-	// Reference diagnostics: model · provider · Context N% · cwd · [project] · branch · window · in · out · Fast
+	// Reference diagnostics: model · provider · routing · balance · context · turns · stream · [project] · branch · window · in · out · Fast
 	if model := chatSurfaceModelStatusSegment(session); model.full != "" {
 		segments = append(segments, presentChatStatusSegment(model, style.StatusSegModel, style.RoleAccent))
 	}
@@ -3472,6 +3473,9 @@ func buildChatSurfaceStatusSegments(session *ChatSession, s chatSurfaceStatus, i
 	}
 	if contextSeg := chatSurfaceContextUsedStatusSegment(session); contextSeg.full != "" {
 		segments = append(segments, presentChatStatusSegment(contextSeg, style.StatusSegUsage, style.RoleProgress))
+	}
+	if turns := chatSurfaceCompactTurnsStatusSegment(session); turns.full != "" {
+		segments = append(segments, presentChatStatusSegment(turns, style.StatusSegUsage, style.RoleProgress))
 	}
 	// 工作目录已上移到会话 ID 行（buildChatSessionIDLine）；原位置改为常驻
 	// stream 状态：非流式请求没有增量回调，first_token_ms / assistant_delta
@@ -4070,6 +4074,29 @@ func chatSurfaceContextUsedStatusSegment(session *ChatSession) chatStatusSegment
 		full:    fmt.Sprintf("Context %d%% used", percent),
 		compact: fmt.Sprintf("Ctx %d%%", percent),
 	}
+}
+
+func chatSurfaceCompactTurnsStatusSegment(session *ChatSession) chatStatusSegment {
+	budget := resolveSharedChatPromptBudget(session)
+	limit := budget.ModelCapabilityAutoCompactRoundLimit
+	if limit <= 0 {
+		return chatStatusSegment{}
+	}
+	// Use the model-visible prompt, not the complete transcript or tool request count.
+	session.promptMessagesMu.RLock()
+	turns := historyguard.CountUserTurnsSinceCompaction(session.Messages)
+	session.promptMessagesMu.RUnlock()
+	count, pending := chatDisplayRequestCount(session, budget.ResolvedProvider, budget.ResolvedModel)
+	if historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) {
+		return chatStatusSegment{full: fmt.Sprintf("%d/%d/%d req", turns, count, limit)}
+	}
+	if count > 0 || pending {
+		return chatStatusSegment{
+			full:    fmt.Sprintf("%d/%d turn · %d req", turns, limit, count),
+			compact: fmt.Sprintf("%d/%d turn · %d req", turns, limit, count),
+		}
+	}
+	return chatStatusSegment{full: fmt.Sprintf("%d/%d turn", turns, limit)}
 }
 
 func chatSurfaceDirectoryStatusSegment(session *ChatSession) chatStatusSegment {

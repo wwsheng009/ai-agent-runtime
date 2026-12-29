@@ -171,8 +171,9 @@ type ChatSession struct {
 	// FastMode enables Codex service_tier=priority. Only meaningful when protocol is codex.
 	FastMode bool
 	BaseURL  string
-	// Messages 是当前模型可见的 prompt 投影：持久化无损，条数不再受固定上限
-	// 约束；只有模型驱动的压缩（上下文窗口 × auto_compact_ratio）会改写它。
+	// promptMessagesMu 同步 turn 写入与异步状态栏对当前 prompt 的轮次统计。
+	promptMessagesMu sync.RWMutex
+	// Messages 是当前模型可见的 prompt 投影，压缩可改写它，持久化转录仍无损。
 	Messages []runtimetypes.Message
 	// pendingActorTurnID is the requested identity for the foreground actor
 	// submission. The actor may replace it with a durable suspended-turn ID;
@@ -454,6 +455,9 @@ type ChatSession struct {
 	// that file; it also guards the RuntimeSession pointer itself, which the
 	// owner goroutine swaps mid-turn.
 	runtimeContextMapMu sync.RWMutex
+	// pendingRequest is display-only and guarded by runtimeContextMapMu.
+	// Never persist an in-flight request as a successful one.
+	pendingRequest chatPendingRequest
 	// commandMu serializes Phase A of chat command dispatch（方案 §3.3 两阶段锁）：
 	// 解析 + 会话/配置变更 + 命令结果渲染。Phase B 效应（send/picker/overlay/
 	// screen）必须在释放本锁之后应用；忙时 immediate 通道用 TryLock 探测占用，

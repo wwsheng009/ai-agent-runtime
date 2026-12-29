@@ -65,6 +65,8 @@ type ToolLoopRequest struct {
 	ModelCapabilityMaxContextTokens      int
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
+	RequestProgress                      historyguard.RequestProgress
+	OnRequestProgress                    func(historyguard.RequestProgress)
 	HistoryCompactor                     HistoryCompactor
 	Metadata                             map[string]interface{}
 	Provider                             ProviderTurnExecutor
@@ -117,6 +119,14 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 	}
 
 	response := NewChatResult()
+	// Report at the request boundary, not just on successful loop exit. A
+	// later tool error must not discard earlier successful model requests.
+	saveProgress := func(progress historyguard.RequestProgress) {
+		req.RequestProgress = progress
+		if req.OnRequestProgress != nil {
+			req.OnRequestProgress(progress)
+		}
+	}
 
 	for {
 		preflightHistory, preflightErr := enforceToolLoopPromptPreflight(ctx, history, req)
@@ -129,6 +139,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		}
 		if len(preflightHistory.CanonicalHistory) > 0 {
 			history = preflightHistory.CanonicalHistory
+			saveProgress(req.RequestProgress.Reset(req.ResolvedProvider, req.ResolvedModel))
 		}
 
 		turn, err := req.Provider.Complete(ctx, ProviderTurnRequest{
@@ -144,6 +155,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		if turn == nil || turn.Message == nil {
 			return nil, fmt.Errorf("provider returned no message")
 		}
+		saveProgress(req.RequestProgress.Record(req.ResolvedProvider, req.ResolvedModel))
 
 		assistantMessage := cloneMessage(turn.Message)
 		history = append(history, *assistantMessage)

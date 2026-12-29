@@ -2807,6 +2807,55 @@ func TestBuildChatSurfaceStatusLine_ShowsFastOnWhenStreaming(t *testing.T) {
 	}
 }
 
+func TestChatPersistentStatusCompactTurns(t *testing.T) {
+	session := &ChatSession{
+		Model: "limited",
+		Provider: config.Provider{
+			ModelCapabilities: map[string]config.ModelCapabilitySpec{
+				"limited": {AutoCompactRoundLimit: 80},
+				"other":   {AutoCompactTokenLimit: 5000},
+			},
+		},
+	}
+	status := func(width int) string {
+		model := buildChatPersistentStatusModelForWidth(session, width)
+		return style.StatusLineDocument(model, width).PlainText()
+	}
+	require.Contains(t, status(160), "0/80 turn")
+	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("first"))
+	appendRuntimeMessage(session, *runtimetypes.NewAssistantMessage("answer"))
+	appendRuntimeMessage(session, runtimetypes.Message{Role: "tool"})
+	require.Contains(t, status(80), "1/80 turn")
+	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("second"))
+	require.Contains(t, status(160), "2/80 turn")
+
+	summary := runtimetypes.NewUserMessage("summary")
+	summary.Metadata["context_stage"] = "compaction"
+	appendRuntimeMessage(session, *summary)
+	require.Contains(t, status(160), "0/80 turn")
+	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("next"))
+	require.Contains(t, status(160), "1/80 turn")
+	for _, width := range []int{24, 40, 60, 80} {
+		line := status(width)
+		require.LessOrEqual(t, ui.DisplayWidth(line), width)
+		if strings.Contains(line, "1/") {
+			require.Contains(t, line, "1/80 turn")
+		}
+	}
+
+	session.Model = "other"
+	require.NotContains(t, status(160), " turn")
+	session.Model = "unknown"
+	require.NotContains(t, status(160), " turn")
+	session.Provider.ModelCapabilities["*"] = config.ModelCapabilitySpec{AutoCompactRoundLimit: 10}
+	require.Contains(t, status(160), "1/10 turn")
+	appendRuntimeMessage(session, runtimetypes.Message{
+		Role:     "assistant",
+		Metadata: runtimetypes.Metadata{"active_turn_compaction": true},
+	})
+	require.Contains(t, status(160), "0/10 turn")
+}
+
 func TestBuildChatSurfaceStatusLine_IncludesTokenAndWindowSegments(t *testing.T) {
 	session := &ChatSession{
 		Model:             "gpt-5.6-sol",

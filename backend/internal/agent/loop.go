@@ -183,6 +183,10 @@ type LoopReActConfig struct {
 
 // ReActLoop ReAct 循环（Reasoning + Acting）
 type ReActLoop struct {
+	requestProgress   historyguard.RequestProgress
+	progressWriter    historySessionContextWriter
+	requestTarget     historyguard.RequestCount
+	roundLimit        int
 	agent             *Agent
 	llmRuntime        *llm.LLMRuntime
 	config            *LoopReActConfig
@@ -342,6 +346,7 @@ type loopRunOptions struct {
 	PromptCacheEpoch        int
 	PersistHistory          func([]types.Message) error
 	PersistPromptCacheEpoch func(int) error
+	ProgressSession         HistorySession
 	// ReportSchema 非 nil 时启用结构化回执契约（P1-2'）：think() 注入
 	// submit_report 工具（参数即 schema），子级以其交付结构化回执；
 	// 接受的回执成为 run 的最终 Output。
@@ -617,6 +622,7 @@ func (loop *ReActLoop) RunWithSessionOptions(ctx context.Context, prompt string,
 		SessionID:        session.SessionID(),
 		History:          session.GetMessages(),
 		IncludePrompt:    includePrompt,
+		ProgressSession:  session,
 		PromptCacheEpoch: sessionPromptCacheEpoch(session),
 		CacheLineageMode: sessionCacheLineageMode(session),
 		PersistHistory: func(messages []types.Message) error {
@@ -651,6 +657,7 @@ func (loop *ReActLoop) ContinueWithSessionOptions(ctx context.Context, session H
 		SessionID:        session.SessionID(),
 		History:          session.GetMessages(),
 		IncludePrompt:    false,
+		ProgressSession:  session,
 		PromptCacheEpoch: sessionPromptCacheEpoch(session),
 		CacheLineageMode: sessionCacheLineageMode(session),
 		PersistHistory: func(messages []types.Message) error {
@@ -814,6 +821,35 @@ func sessionCacheLineageMode(session HistorySession) string {
 	return CacheLineageModeResume
 }
 
+func (loop *ReActLoop) initRequestProgress(session HistorySession) {
+	var raw any
+	var sessionID string
+	if session != nil {
+		sessionID = session.SessionID()
+		if reader, ok := session.(historySessionContextReader); ok {
+			raw, _ = reader.GetContext(historyguard.RequestProgressKey)
+		}
+	}
+	loop.progressWriter, _ = session.(historySessionContextWriter)
+	loop.requestProgress = historyguard.DecodeRequestProgress(sessionID, raw)
+	budget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
+	loop.requestTarget = loop.requestProgress.Get(budget.ResolvedProvider, budget.ResolvedModel)
+	loop.roundLimit = budget.ModelCapabilityAutoCompactRoundLimit
+}
+
+func (loop *ReActLoop) updateRequestProgress(compacted bool) {
+	if compacted {
+		loop.requestTarget.Generation++
+		loop.requestTarget.Count = 0
+	} else {
+		loop.requestTarget.Count++
+	}
+	if loop.progressWriter != nil {
+		loop.requestProgress = loop.requestProgress.With(loop.requestTarget)
+		loop.progressWriter.SetContext(historyguard.RequestProgressKey, loop.requestProgress)
+	}
+}
+
 func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOptions) (result *Result, runErr error) {
 	defer func() {
 		if result != nil {
@@ -829,6 +865,8 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		return nil, errors.New(errors.ErrValidationFailed, "LLM runtime is nil")
 	}
 	loop.turnID = TurnIDFromContext(ctx)
+	loop.initRequestProgress(options.ProgressSession)
+	defer func() { loop.progressWriter = nil }()
 	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
 	loop.sentMemoryBlocks = nil
@@ -1402,6 +1440,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					}
 					builder = NewMessageBuilder(recoveredHistory)
 					promptBuilder = NewMessageBuilder(recoveredHistory)
+					loop.updateRequestProgress(true)
 					// Session compaction replaces already-sent history just like the
 					// active-turn/preflight compaction paths above.  Do not reuse the
 					// old provider cache generation for the rewritten prefix.
@@ -3282,6 +3321,12 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			}
 		}
 	}
+	// Both count modes show the current request in the TUI. Its ordinal is
+	// provisional: only a successful response advances the durable counter.
+	if loop.roundLimit > 0 {
+		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
+		requestPayload["compact_request_generation"] = loop.requestTarget.Generation
+	}
 	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
 	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
 	callCtx = loop.agent.observeMemoryToolRequest(callCtx, req, toolsFrozen)
@@ -3677,6 +3722,13 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// 正常无丢弃时文本不变，只作为完整性兜底（见 encoding.reasoningSnapshotKey）。
 	if snapshot := strings.TrimSpace(streamedReasoningText.String()); snapshot != "" {
 		finishedPayload["reasoning_snapshot"] = streamedReasoningText.String()
+	}
+	// Exactly one success per logical llm_request_id, independent of tool
+	// count, transport retries, or whether the provider returned token usage.
+	loop.updateRequestProgress(false)
+	if loop.roundLimit > 0 {
+		finishedPayload["compact_request_count"] = loop.requestTarget.Count
+		finishedPayload["compact_request_generation"] = loop.requestTarget.Generation
 	}
 	loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 
@@ -7279,6 +7331,7 @@ type promptPreflightBudget struct {
 	ModelCapabilityMaxContextTokens      int
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
+	ModelCapabilityAutoCompactRoundLimit int
 	ReservedOutputTokens                 int
 }
 
@@ -7949,6 +8002,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		completedPayload["memory_refresh"] = result.MemoryRefresh
 		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
+	loop.updateRequestProgress(true)
 	loop.emitRuntimeEvent(eventPrefix+".completed", sessionID, "", completedPayload)
 	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
 	// The replacement history rewrote the prompt prefix; the old anchor no
@@ -8128,6 +8182,7 @@ func resolvePromptPreflightBudget(runtime *llm.LLMRuntime, agent *Agent, loopCon
 			}
 			budget.ModelCapabilityMaxContextTokens = capability.MaxContextTokens
 			budget.ModelCapabilityAutoCompactTokenLimit = capability.AutoCompactTokenLimit
+			budget.ModelCapabilityAutoCompactRoundLimit = capability.AutoCompactRoundLimit
 			if capability.AutoCompactTokenLimit > 0 {
 				value := capability.AutoCompactTokenLimit
 				if capability.MaxContextTokens > 0 && value > capability.MaxContextTokens {

@@ -7518,6 +7518,7 @@ func (b *chatRuntimeEventBridge) applyLLMRequestStatus(event runtimeevents.Event
 	}
 	switch event.Type {
 	case runtimechat.EventLLMRequestStarted, "llm.request.started":
+		applyChatRequestProgress(b.session, event.SessionID, event.Payload)
 		if messageCount := firstPositivePayloadInt(event.Payload, "message_count"); messageCount > 0 {
 			applyChatStatusMessageCount(b.session, messageCount, true)
 		}
@@ -7525,6 +7526,7 @@ func (b *chatRuntimeEventBridge) applyLLMRequestStatus(event runtimeevents.Event
 		windowTokens := firstPositivePayloadInt(event.Payload, "context_window_tokens", "max_context_tokens", "model_capability_max_context_tokens", "provider_context_limit")
 		applyChatTurnContextTokens(b.session, promptTokens, windowTokens, true)
 	case runtimechat.EventLLMRequestFinished, "llm.request.finished":
+		applyChatRequestProgress(b.session, event.SessionID, event.Payload)
 		windowTokens := firstPositivePayloadInt(event.Payload, "context_window_tokens", "max_context_tokens", "model_capability_max_context_tokens", "provider_context_limit")
 		applyChatTurnContextTokens(b.session, 0, windowTokens, true)
 		cacheReadTokens := firstPositivePayloadInt(event.Payload, "usage_cache_read_tokens", "usage_cached_tokens", "cached_tokens", "cache_read_input_tokens")

@@ -418,7 +418,9 @@ func appendChatTurnUserMessageWithTurnID(session *ChatSession, userMessage, turn
 			updated.Metadata = runtimetypes.NewMetadata()
 		}
 		updated.Metadata.Set(runtimetypes.MetadataKeyTurnID, turnID)
+		session.promptMessagesMu.Lock()
 		session.Messages[lastIndex] = updated
+		session.promptMessagesMu.Unlock()
 
 		session.resumeHistoryMu.Lock()
 		if count := len(session.ResumeHistory); count > 0 {

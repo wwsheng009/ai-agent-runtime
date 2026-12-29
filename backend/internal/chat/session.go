@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -281,9 +282,28 @@ func (s *Session) ClearHistory() {
 	}
 	s.Metadata.TotalTurns = 0
 	s.Metadata.Summary = ""
+	delete(s.Metadata.Context, historyguard.RequestProgressKey)
 	// The next turn should emit SessionStart with source=clear.
 	s.SetContext(ContextPendingSessionStartSource, "clear")
 	s.SetContext(sessionHookStartedContextKey, nil)
+}
+
+func (s *Session) RequestProgress() historyguard.RequestProgress {
+	return historyguard.DecodeRequestProgress(s.ID, s.Metadata.Context[historyguard.RequestProgressKey])
+}
+
+// ResetRequestProgress returns the rollback for the same transaction as the
+// compacted prompt. Other provider/model pairs retain their own counters.
+func (s *Session) ResetRequestProgress(provider, model string) func() {
+	old, present := s.GetContext(historyguard.RequestProgressKey)
+	s.SetContext(historyguard.RequestProgressKey, s.RequestProgress().Reset(provider, model))
+	return func() {
+		if present {
+			s.SetContext(historyguard.RequestProgressKey, old)
+		} else {
+			delete(s.Metadata.Context, historyguard.RequestProgressKey)
+		}
+	}
 }
 
 // ReplaceHistory 替换会话历史

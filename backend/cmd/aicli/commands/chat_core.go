@@ -12,6 +12,7 @@ import (
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextreconcile"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -133,6 +134,8 @@ type sharedChatPromptBudget struct {
 	ModelCapabilityMaxContextTokens      int
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
+	ModelCapabilityAutoCompactRoundLimit int
+	ModelCapabilityAutoCompactRoundMode  string
 }
 
 func newAICLISharedChatExecutor() aicliChatExecutor {
@@ -329,13 +332,17 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		ModelCapabilityMaxContextTokens:      promptBudget.ModelCapabilityMaxContextTokens,
 		ModelCapabilityAutoCompactRatio:      promptBudget.ModelCapabilityAutoCompactRatio,
 		ModelCapabilityAutoCompactTokenLimit: promptBudget.ModelCapabilityAutoCompactTokenLimit,
-		HistoryCompactor:                     historyCompactor,
-		Metadata:                             toolLoopMetadata,
-		Stream:                               session.Stream,
-		Tools:                                toolDefinitionsFromSelection(selection),
-		Provider:                             provider,
-		ToolExecutor:                         toolExec,
-		EventSink:                            renderer.Handle,
+		RequestProgress:                      chatRequestProgress(session),
+		OnRequestProgress: func(progress historyguard.RequestProgress) {
+			saveChatRequestProgress(session, progress)
+		},
+		HistoryCompactor: historyCompactor,
+		Metadata:         toolLoopMetadata,
+		Stream:           session.Stream,
+		Tools:            toolDefinitionsFromSelection(selection),
+		Provider:         provider,
+		ToolExecutor:     toolExec,
+		EventSink:        renderer.Handle,
 	})
 	if err != nil {
 		if preflightErr, ok := agent.AsPromptPreflightError(err); ok {
@@ -439,6 +446,8 @@ func resolveSharedChatPromptBudget(session *ChatSession) sharedChatPromptBudget 
 	if ok {
 		budget.ModelCapabilityMaxContextTokens = capability.MaxContextTokens
 		budget.ModelCapabilityAutoCompactTokenLimit = capability.AutoCompactTokenLimit
+		budget.ModelCapabilityAutoCompactRoundLimit = capability.AutoCompactRoundLimit
+		budget.ModelCapabilityAutoCompactRoundMode = capability.AutoCompactRoundMode
 		if capability.AutoCompactTokenLimit > 0 {
 			budget.ActiveTurnMaxTokens = capability.AutoCompactTokenLimit
 			budget.BudgetSource = "model_capability_auto_compact_token_limit"

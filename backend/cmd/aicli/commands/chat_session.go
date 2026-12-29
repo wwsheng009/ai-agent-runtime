@@ -1977,7 +1977,7 @@ func syncRuntimeSessionFromChatMode(session *ChatSession, preserveUpdatedAt, pla
 	// SQLite replaces History with the bounded prompt projection after the
 	// canonical append commits. Keep the live CLI history on that projection as
 	// well so a long-running process does not retain every previous turn.
-	session.Messages = runtimeSession.History
+	session.setPromptMessages(runtimeSession.History)
 	session.StatusMessageCount = countChatStatusMessages(session.Messages)
 	// 瞬态标志只服务于本次持久化，落库后必须清除，避免后续普通 sync
 	// 克隆时把"保留 UpdatedAt"语义带进正常更新流程。
