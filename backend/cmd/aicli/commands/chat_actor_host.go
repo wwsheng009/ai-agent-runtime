@@ -2886,7 +2886,7 @@ func ensureLocalRuntimeProvider(runtime *runtimellm.LLMRuntime, session *ChatSes
 		provider, buildErr := runtimellm.NewProvider(&runtimellm.ProviderConfig{
 			SessionTitle:          session.Provider.SessionTitle,
 			Privacy:               session.Provider.Privacy.Effective(session.Provider.GlobalPrivacy),
-			Name:                  runtimellm.CodexRouteName(session.Provider.GetType(), providerName),
+			Name:                  runtimellm.ReplayRouteName(session.Provider.GetType(), providerName),
 			Type:                  session.Provider.GetType(),
 			APIKey:                session.Provider.GetAPIKey(),
 			BaseURL:               session.Provider.BaseURL,

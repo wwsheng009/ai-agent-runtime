@@ -14,6 +14,7 @@ import (
 )
 
 const assistantReasoningDetailsKey = "reasoning_details"
+const NativeReplayScopeKey = "native_replay_scope"
 
 // streamScannerBufPool 复用 NormalizeStreamReadCloser 内 SSE 扫描的起始缓冲。
 //
@@ -53,6 +54,15 @@ func (c Chain) NormalizeProcessResult(result *llmadapter.ProcessResult) *llmadap
 	}
 	for _, adapter := range c.adapters {
 		adapter.NormalizeProcessResult(c.ctx, result)
+	}
+	if block := result.ReasoningBlock; block != nil && c.ctx.ReplayScope != "" {
+		switch block.Format {
+		case "openai_responses", "anthropic_thinking", "gemini_thought":
+			if block.Metadata == nil {
+				block.Metadata = make(map[string]any)
+			}
+			block.Metadata[NativeReplayScopeKey] = c.ctx.ReplayScope
+		}
 	}
 	return result
 }

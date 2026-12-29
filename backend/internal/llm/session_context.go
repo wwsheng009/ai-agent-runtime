@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
@@ -12,10 +13,20 @@ import (
 type SessionContext = adapter.SessionContext
 type CompactionContext = adapter.CompactionContext
 
-// CodexRouteName supplies the configured name to templates and turn-state
-// isolation without changing name-sensitive compatibility rules on other protocols.
-func CodexRouteName(protocol, name string) string {
-	if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+// PromptCacheKeyForEpoch derives the base key before gateway tool/route
+// scoping. Both summary and native attempts use the frozen source epoch.
+func PromptCacheKeyForEpoch(sessionID string, epoch int) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || epoch <= 0 {
+		return sessionID
+	}
+	return sessionID + "#prompt-cache-epoch-" + strconv.Itoa(epoch)
+}
+
+// ReplayRouteName binds Codex turn state and signed native blocks to the
+// registered provider, without changing name-based rules for other protocols.
+func ReplayRouteName(protocol, name string) string {
+	if UsesNativeReplay(protocol) {
 		return strings.TrimSpace(name)
 	}
 	return ""

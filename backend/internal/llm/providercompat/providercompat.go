@@ -16,6 +16,7 @@ type Context struct {
 	APIPath                 string
 	Profile                 string
 	Model                   string
+	ReplayScope             string `json:"-"`
 	SupportsMaxOutputTokens *bool
 	ConfiguredCapabilities  map[string]agentconfig.ModelCapabilitySpec
 	// ResponseMarkers lists literal markers resolved for this request's

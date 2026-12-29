@@ -110,19 +110,8 @@ func (m *Message) Clone() *Message {
 	if len(m.ToolCalls) > 0 {
 		clone.ToolCalls = make([]ToolCall, len(m.ToolCalls))
 		for i, tc := range m.ToolCalls {
-			clone.ToolCalls[i] = ToolCall{
-				ID:       tc.ID,
-				Type:     tc.Type,
-				Name:     tc.Name,
-				RawInput: tc.RawInput,
-			}
-			// 克隆 Args
-			if len(tc.Args) > 0 {
-				clone.ToolCalls[i].Args = make(map[string]interface{}, len(tc.Args))
-				for k, v := range tc.Args {
-					clone.ToolCalls[i].Args[k] = v
-				}
-			}
+			clone.ToolCalls[i] = tc
+			clone.ToolCalls[i].Args = CloneJSONMap(tc.Args)
 		}
 	}
 
@@ -135,6 +124,9 @@ func (m *Message) WithMetadata(key string, value interface{}) *Message {
 	clone.Metadata.Set(key, value)
 	return clone
 }
+
+// MetadataKeyInputImages holds local attachments on pre-ContentParts messages.
+const MetadataKeyInputImages = "input_images"
 
 // GetInputImagesMetadata returns the raw metadata map for use with
 // llm.ExtractLocalInputImages. This is a bridge accessor for the

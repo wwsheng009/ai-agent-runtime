@@ -1,12 +1,107 @@
 package llm
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestRequestViewOrderedImageAndParallelCalls(t *testing.T) {
+	history := []types.Message{
+		*types.NewUserMessage("first prompt"),
+		{Role: "user", ContentParts: []types.ContentPart{
+			{Type: types.ContentPartText, Text: "before-image"},
+			{Type: types.ContentPartImage, ImageURL: "data:image/png;base64,YWJj"},
+			{Type: types.ContentPartText, Text: "after-image"},
+		}},
+		*types.NewUserMessage("last prompt"),
+		{Role: "assistant", ToolCalls: []types.ToolCall{
+			{ID: "call_first", Name: "query", Args: map[string]any{"idx": 1}},
+			{ID: "call_last", Name: "query", Args: map[string]any{"idx": 2}},
+		}},
+		*types.NewToolMessage("call_last", "second-result"),
+		*types.NewToolMessage("call_first", "first-result"),
+	}
+	before, err := json.Marshal(history)
+	require.NoError(t, err)
+	w := historyguard.IndexWindow(history)
+	require.Equal(t, 3, w.Users)
+	require.Equal(t, 1, w.Assistants)
+	for _, protocol := range []string{"openai", "anthropic", "gemini", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			a, err := adapter.NewAdapter(protocol)
+			require.NoError(t, err)
+			view := RequestView{Protocol: protocol, Model: "m", History: history}
+			config := view.Project()
+			require.NoError(t, validateCodexRequest(a, config))
+			body, err := json.Marshal(a.BuildRequest(config))
+			require.NoError(t, err)
+			text := string(body)
+			last := -1
+			order := []string{"first prompt", "before-image", "YWJj", "after-image", "last prompt"}
+			if protocol == "gemini" {
+				order = append(order, "first-result", "second-result") // one batch in call order
+			} else {
+				order = append(order, "second-result", "first-result")
+			}
+			for _, part := range order {
+				require.Equal(t, 1, strings.Count(text, part), text)
+				at := strings.Index(text, part)
+				require.Greater(t, at, last, text)
+				last = at
+			}
+			for _, id := range []string{"call_first", "call_last"} {
+				require.GreaterOrEqual(t, strings.Count(text, id), 2, text)
+			}
+			if protocol == "gemini" {
+				require.Equal(t, 4, strings.Count(text, `"name":"query"`))
+			}
+			after, err := json.Marshal(history)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+	history[1].ContentParts[1].ImageURL = "https://example.org/image.png"
+	config := (RequestView{Protocol: "gemini", History: history}).Project()
+	require.ErrorContains(t, validateCodexRequest(&adapter.GeminiAdapter{}, config), "image part")
+}
+
+func TestRequestViewRequiresCompleteSemanticToolBatches(t *testing.T) {
+	calls := types.Message{Role: "assistant", ToolCalls: []types.ToolCall{
+		{ID: "first", Name: "lookup"}, {ID: "second", Name: "lookup"},
+	}}
+	first := *types.NewToolMessage("first", "one")
+	second := *types.NewToolMessage("second", "two")
+	reused := types.Message{Role: "assistant", ToolCalls: []types.ToolCall{{ID: "first", Name: "next"}}}
+	pairs, err := historyguard.IndexToolExchanges([]types.Message{calls, second, first, reused, first})
+	require.NoError(t, err)
+	require.Equal(t, map[int]historyguard.CallRef{
+		1: {Message: 0, Call: 1}, 2: {Message: 0, Call: 0}, 4: {Message: 3, Call: 0},
+	}, pairs)
+	for _, protocol := range []string{"codex", "openai", "anthropic", "gemini"} {
+		for name, history := range map[string][]types.Message{
+			"orphan":           {first},
+			"partial":          {calls, first},
+			"duplicate result": {calls, second, second, first},
+			"interrupted":      {calls, first, *types.NewUserMessage("later"), second},
+			"duplicate id":     {{Role: "assistant", ToolCalls: []types.ToolCall{calls.ToolCalls[0], calls.ToolCalls[0]}}, first},
+			"no id":            {{Role: "assistant", ToolCalls: []types.ToolCall{{Name: "lookup"}}}},
+		} {
+			t.Run(protocol+"/"+name, func(t *testing.T) {
+				cfg := (RequestView{History: history, Protocol: protocol}).Project()
+				require.ErrorContains(t, cfg.ProjectionError, "tool")
+				require.Empty(t, cfg.Messages)
+			})
+		}
+	}
+}
 
 func TestBuildProviderAdapterRequest_WrapperAndGatewayMatch(t *testing.T) {
 	const (
@@ -257,7 +352,7 @@ func TestBuildProviderAdapterRequest_PreservesToolOrderAndSchemaAcrossProtocols(
 	}
 }
 
-func TestProviderWrapperToolRoundTripPreservesMetadataForCodexFreeform(t *testing.T) {
+func TestProviderWrapperProjectionPreservesMetadataForCodexFreeform(t *testing.T) {
 	metadata := map[string]interface{}{
 		"freeform": map[string]interface{}{
 			"type":       "grammar",
@@ -271,14 +366,15 @@ func TestProviderWrapperToolRoundTripPreservesMetadataForCodexFreeform(t *testin
 		Parameters:  map[string]interface{}{"type": "object"},
 		Metadata:    metadata,
 	}}}
-	wrapper := &ProviderWrapper{config: &ProviderConfig{}}
+	wrapper := &ProviderWrapper{config: &ProviderConfig{Type: "codex"}}
 	chatReq := wrapper.toChatRequest(req)
-	if len(chatReq.Tools) != 1 || !reflect.DeepEqual(chatReq.Tools[0].Metadata, metadata) {
-		t.Fatalf("tool metadata was lost converting to ChatRequest: %#v", chatReq.Tools)
+	if len(chatReq.Tools) != 0 || !reflect.DeepEqual(chatReq.runtimeRequest.Tools[0].Metadata, metadata) {
+		t.Fatal("runtime tools should reach projection without a legacy round trip")
 	}
-	roundTripped := chatToolsToToolDefinitions(chatReq.Tools)
-	if len(roundTripped) != 1 || !reflect.DeepEqual(roundTripped[0].Metadata, metadata) {
-		t.Fatalf("tool metadata was lost converting back to ToolDefinition: %#v", roundTripped)
+	projected := wrapper.convertRequest(chatReq)
+	want := BuildToolDefinitionsForRequest(req.Tools, "codex", "", nil, false)
+	if projected.Functions == nil || !reflect.DeepEqual(projected.Functions, want) {
+		t.Fatalf("tool projection mismatch: %#v vs %#v", projected.Functions, want)
 	}
 }
 

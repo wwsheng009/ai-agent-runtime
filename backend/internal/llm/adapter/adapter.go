@@ -10,6 +10,7 @@ import (
 
 // RequestConfig 请求配置
 type RequestConfig struct {
+	ProjectionError        error                 `json:"-"`
 	Identity               CodexIdentityMetadata `json:"-"`
 	UseResponsesLite       bool                  `json:"-"`
 	Model                  string

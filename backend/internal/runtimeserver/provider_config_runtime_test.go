@@ -8,6 +8,21 @@ import (
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 )
 
+func TestBuildRuntimeProviderConfigsReplayRouteNames(t *testing.T) {
+	cfg := &agentconfig.Config{}
+	cfg.Providers.Items = map[string]agentconfig.Provider{
+		"google":    {Enabled: true, Protocol: "gemini"},
+		"responses": {Enabled: true, Protocol: "codex"},
+		"chat":      {Enabled: true, Protocol: "openai"},
+		"messages":  {Enabled: true, Protocol: "anthropic"},
+	}
+	providers := BuildRuntimeProviderConfigs(cfg)
+	require.Equal(t, "google", providers["google"].Name)
+	require.Equal(t, "responses", providers["responses"].Name)
+	require.Empty(t, providers["chat"].Name)
+	require.Equal(t, "messages", providers["messages"].Name)
+}
+
 func TestBuildRuntimeProviderConfigsMergesGlobalAndProviderProxy(t *testing.T) {
 	cfg := &agentconfig.Config{
 		Providers: agentconfig.ProvidersConfig{

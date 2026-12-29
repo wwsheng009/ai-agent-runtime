@@ -3,6 +3,8 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,9 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -63,11 +67,53 @@ type RemoteCompactionProvider interface {
 
 const remoteCompactPlaceholder = "Compacted context stored remotely."
 
-// buildCodexRemoteCompactRequest builds a Codex /responses/compact body.
-// promptCacheKey should be the same stable session/conversation key used by
-// ordinary chat turns so the compact request can stay on the same cache route.
-func buildCodexRemoteCompactRequest(model string, history []types.Message, promptCacheKey string) map[string]interface{} {
-	return compactBody(codexRemoteCompactAdapterRequest(model, history, promptCacheKey))
+// UsesNativeReplay covers protocols with signed or opaque response blocks.
+func UsesNativeReplay(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "codex", "anthropic", "gemini":
+		return true
+	}
+	return false
+}
+
+// NativeReplayScope is local to checkpoint and reasoning metadata. Bind to the actual
+// endpoint and account, not just a gateway alias. Never persist credentials
+// or put the scope in provider JSON or the prompt cache key.
+func NativeReplayScope(provider, model, baseURL, path, profile, account string, headers ...map[string]string) string {
+	mac := hmac.New(sha256.New, []byte(account))
+	_ = json.NewEncoder(mac).Encode([]string{"codex-checkpoint-v1", provider, model, baseURL, path, profile})
+	// A proxy can select a different tenant even with an unchanged key.
+	// Include configured headers, not dynamic transport IDs. Empty headers
+	// preserve the existing scope for routes that don't configure any.
+	for _, h := range headers {
+		if len(h) > 0 {
+			_ = json.NewEncoder(mac).Encode(h)
+		}
+	}
+	return fmt.Sprintf("%x", mac.Sum(nil))
+}
+
+func (r *RemoteCompactResponse) bindReplayScope(scope string) {
+	if r == nil {
+		return
+	}
+	for i := range r.ReplacementHistory {
+		msg := &r.ReplacementHistory[i]
+		if msg.Metadata.GetString("compact_mode", "") == agentconfig.CompactModeNative {
+			msg.Metadata["compact_replay_scope"] = scope
+		}
+		// Native responses may also contain assistant output items with IDs.
+		// They need the same account binding as the encrypted checkpoint.
+		if msg.Role == "assistant" {
+			if block := types.GetReasoningBlock(msg.Metadata); block != nil && block.Format == "openai_responses" {
+				if block.Metadata == nil {
+					block.Metadata = make(map[string]any)
+				}
+				block.Metadata[providercompat.NativeReplayScopeKey] = scope
+				types.SetReasoningBlock(msg.Metadata, block)
+			}
+		}
+	}
 }
 
 func compactBody(config adapter.RequestConfig) map[string]interface{} {
@@ -106,29 +152,40 @@ func compactBody(config adapter.RequestConfig) map[string]interface{} {
 	return request
 }
 
-func (req RemoteCompactRequest) buildBody(model string, identity adapter.CodexIdentityMetadata) (map[string]any, error) {
+func (req RemoteCompactRequest) buildBody(model, scope string, identity adapter.CodexIdentityMetadata) (map[string]any, error) {
 	key := strings.TrimSpace(req.PromptCacheKey)
 	if key == "" {
-		key = req.SessionID
+		key = PromptCacheKeyForEpoch(req.SessionID, req.Session.Epoch)
 	}
-	config := codexRemoteCompactAdapterRequest(model, req.History, key)
+	config := codexRemoteCompactAdapterRequest(model, req.History, key, scope)
 	config.Identity = identity
-	if err := (&adapter.CodexAdapter{}).ValidateRequest(config); err != nil {
+	if err := validateCodexRequest(&adapter.CodexAdapter{}, config); err != nil {
 		return nil, err
 	}
 	return compactBody(config), nil
 }
 
-func codexRemoteCompactAdapterRequest(model string, history []types.Message, promptCacheKey string) adapter.RequestConfig {
+func codexRemoteCompactAdapterRequest(model string, history []types.Message, promptCacheKey, scope string) adapter.RequestConfig {
 	metadata := map[string]interface{}{}
 	if key := strings.TrimSpace(promptCacheKey); key != "" {
 		metadata["session_id"] = key
 		metadata["prompt_cache_key"] = key
 	}
+	// Remote compaction accepts historical projections that may contain an
+	// orphaned tool result after an earlier turn was dropped. The normal model
+	// request must reject that trace, but Codex's wire sanitizer has always
+	// removed such results before the compact request is built. Apply that
+	// narrow historical cleanup before the semantic index runs; do not weaken
+	// validation for ordinary requests or for an assistant call with no result.
+	view := RequestView{
+		Protocol:    "codex",
+		Model:       strings.TrimSpace(model),
+		History:     historyguard.DropOrphanedToolResults(history),
+		ReplayScope: scope,
+	}
+	projected := view.Project()
 	return adapter.RequestConfig{
-		Model:    strings.TrimSpace(model),
-		Messages: RuntimeMessagesToProtocolMessages(history, "codex", model),
-		Metadata: metadata,
+		Model: view.Model, Messages: projected.Messages, ProjectionError: projected.ProjectionError, Metadata: metadata,
 	}
 }
 

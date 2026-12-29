@@ -39,6 +39,19 @@ func TestProviderWrapperBuildURLExpandsGeminiModelPath(t *testing.T) {
 	)
 }
 
+func TestProviderWrapperBuildURLRepairsLegacyGeminiAPIPath(t *testing.T) {
+	provider := &ProviderWrapper{config: &ProviderConfig{
+		Type:    "gemini",
+		BaseURL: "https://api.pirten.com",
+		APIPath: "/v1beta/models/",
+	}}
+
+	assert.Equal(t,
+		"https://api.pirten.com/v1beta/models/gemini-4-neon-high:streamGenerateContent?alt=sse",
+		provider.buildURL("", "gemini-4-neon-high"),
+	)
+}
+
 func TestProviderWrapperCheckHealthProbesEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodHead {
@@ -471,7 +484,7 @@ func TestProviderWrapper_ConvertRequestSanitizesSensenovaMessageCompatibility(t 
 	assert.Equal(t, "{}", function["arguments"])
 }
 
-func TestProviderWrapper_ToChatRequestDefaultsNilToolArgumentsToObject(t *testing.T) {
+func TestProviderWrapper_ProjectionDefaultsNilToolArgumentsToObject(t *testing.T) {
 	wrapper := &ProviderWrapper{config: &ProviderConfig{Type: "openai"}}
 
 	req := wrapper.toChatRequest(&LLMRequest{
@@ -481,12 +494,14 @@ func TestProviderWrapper_ToChatRequestDefaultsNilToolArgumentsToObject(t *testin
 				ID:   "call_1",
 				Name: "ls",
 			}},
-		}},
+		}, *types.NewToolMessage("call_1", "done")},
 	})
 
-	require.Len(t, req.Messages, 1)
-	require.Len(t, req.Messages[0].ToolCalls, 1)
-	assert.Equal(t, "{}", req.Messages[0].ToolCalls[0].Function.Arguments)
+	projected := wrapper.convertRequest(req)
+	require.Len(t, projected.Messages, 2)
+	calls := projected.Messages[0]["tool_calls"].([]map[string]any)
+	require.Len(t, calls, 1)
+	assert.Equal(t, "{}", calls[0]["function"].(map[string]any)["arguments"])
 }
 
 func TestProviderWrapper_CallRejectsEmptyChoices(t *testing.T) {
@@ -2668,6 +2683,7 @@ func TestProviderWrapper_CodexCall_RecoversFromInvalidEncryptedContentOnce(t *te
 		Streamable: true,
 		Visibility: types.ReasoningVisibilityOpaque,
 		Metadata: map[string]interface{}{
+			"native_replay_scope": provider.(*ProviderWrapper).nativeReplayScope("gpt-6-astra"),
 			"response_output_items": []map[string]interface{}{
 				{
 					"id":                "rs_0d80d06281e34ae1016ab895fba8148190b1357911c4ad8bcc",

@@ -1424,6 +1424,20 @@ workflow:
 	}
 }
 
+func TestBuildSkillsProviderConfigsGeminiReplayIdentity(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Providers.Items = map[string]config.Provider{
+		"first":  {Enabled: true, Protocol: "gemini", DefaultModel: "shared-model"},
+		"second": {Enabled: true, Protocol: "gemini", DefaultModel: "shared-model"},
+	}
+	providers := buildSkillsProviderConfigs(cfg)
+	for name := range cfg.Providers.Items {
+		if p := providers[name]; p == nil || p.Name != name {
+			t.Errorf("Gemini provider %q must retain its registered name for signed replay", name)
+		}
+	}
+}
+
 func TestBuildSkillsProviderConfigsPropagatesRetryPolicyFromAgentConfig(t *testing.T) {
 	cfg := &config.Config{
 		Providers: config.ProvidersConfig{

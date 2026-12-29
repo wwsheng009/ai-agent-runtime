@@ -169,6 +169,19 @@ func TestOpenAIBuildRequest_PropagatesCompatibleMetadataOptions(t *testing.T) {
 	}
 }
 
+func TestOpenAIBuildRequest_PropagatesPromptCacheKey(t *testing.T) {
+	req := (&OpenAIAdapter{}).BuildRequest(RequestConfig{
+		Model: "gpt-5.4",
+		Metadata: map[string]interface{}{
+			"prompt_cache_key": "session-cache#prompt-cache-epoch-2",
+		},
+	})
+
+	if got := req["prompt_cache_key"]; got != "session-cache#prompt-cache-epoch-2" {
+		t.Fatalf("expected prompt_cache_key to be propagated, got %#v", got)
+	}
+}
+
 func TestOpenAIBuildRequest_ExplicitToolChoiceOverridesAuto(t *testing.T) {
 	a := &OpenAIAdapter{}
 

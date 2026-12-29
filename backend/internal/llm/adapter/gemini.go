@@ -245,29 +245,41 @@ func (a *GeminiAdapter) ProcessResponse(result map[string]interface{}) ProcessRe
 							}
 						}
 					}
-					if strings.TrimSpace(procResult.Reasoning) != "" || opaqueState != "" {
-						visibility := runtimetypes.ReasoningVisibilitySummary
-						if strings.TrimSpace(procResult.Reasoning) == "" {
-							visibility = runtimetypes.ReasoningVisibilityOpaque
-						}
-						procResult.ReasoningBlock = &runtimetypes.ReasoningBlock{
-							Format:         "gemini_thought",
-							Summary:        strings.TrimSpace(procResult.Reasoning),
-							OpaqueState:    opaqueState,
-							ReplayRequired: opaqueState != "",
-							Streamable:     true,
-							Visibility:     visibility,
-							Metadata: map[string]interface{}{
-								"gemini_parts": rawParts,
-							},
-						}
-					}
+					procResult.ReasoningBlock = geminiReasoningBlock(procResult.Reasoning, opaqueState, rawParts, procResult.HasToolCalls)
 				}
 			}
 		}
 	}
 
 	return procResult
+}
+
+// A thoughtSignature belongs to its original part (often a functionCall),
+// not to the display summary. Replay the ordered parts without moving it.
+// Unsigned calls also need their original parts: a local call_<index> ID
+// cannot tell us whether the provider actually sent an ID.
+func geminiReasoningBlock(summary, signature string, parts []map[string]any, hasToolCalls bool) *runtimetypes.ReasoningBlock {
+	summary = strings.TrimSpace(summary)
+	if summary == "" && signature == "" && !hasToolCalls {
+		return nil
+	}
+	block := &runtimetypes.ReasoningBlock{
+		Format:         "gemini_thought",
+		Summary:        summary,
+		OpaqueState:    signature,
+		ReplayRequired: signature != "",
+		Streamable:     true,
+		Visibility:     runtimetypes.ReasoningVisibilityNone,
+	}
+	if summary != "" {
+		block.Visibility = runtimetypes.ReasoningVisibilitySummary
+	} else if signature != "" {
+		block.Visibility = runtimetypes.ReasoningVisibilityOpaque
+	}
+	if len(parts) > 0 {
+		block.Metadata = map[string]any{"gemini_parts": parts}
+	}
+	return block
 }
 
 // ExtractStreamContent 从流式响应中提取内容
@@ -310,6 +322,7 @@ type GeminiStreamState struct {
 	Content          strings.Builder
 	Reasoning        strings.Builder
 	ThoughtSignature string
+	parts            []map[string]any
 	ToolCalls        []map[string]interface{} // Gemini functionCall 直接完整
 	FinishReason     string
 }
@@ -337,36 +350,7 @@ func (s *GeminiStreamState) ToMap() map[string]interface{} {
 		result["finish_reason"] = s.FinishReason
 	}
 
-	if len(s.ToolCalls) > 0 {
-		// 转换为 OpenAI 兼容格式
-		toolCalls := make([]map[string]interface{}, 0, len(s.ToolCalls))
-		for i, fc := range s.ToolCalls {
-			name, _ := fc["name"].(string)
-			args := fc["args"]
-			if args == nil {
-				args = fc["arguments"]
-			}
-
-			// 将 args 序列化为字符串（如果它是 map）
-			argsStr := ""
-			switch v := args.(type) {
-			case map[string]interface{}:
-				if data, err := json.Marshal(v); err == nil {
-					argsStr = string(data)
-				}
-			case string:
-				argsStr = v
-			}
-
-			toolCalls = append(toolCalls, map[string]interface{}{
-				"id":   fmt.Sprintf("call_%d", i), // Gemini 没有提供 id，生成一个
-				"type": "function",
-				"function": map[string]interface{}{
-					"name":      name,
-					"arguments": argsStr,
-				},
-			})
-		}
+	if toolCalls := NormalizeToolCalls(s.ToolCalls); len(toolCalls) > 0 {
 		result["tool_calls"] = toolCalls
 	}
 
@@ -426,27 +410,15 @@ func (a *GeminiAdapter) handleStreamResponse(respBody io.Reader, callbacks Strea
 		return nil, fmt.Errorf("读取流式响应失败: %w", err)
 	}
 
-	streamData := state.ToMap()
-	toolCalls, _ := streamData["tool_calls"].([]map[string]interface{})
-	content, _ := streamData["content"].(string)
-	reasoning, _ := streamData["reasoning"].(string)
-	signature, _ := streamData["thought_signature"].(string)
-	var reasoningBlock *runtimetypes.ReasoningBlock
-	if strings.TrimSpace(reasoning) != "" || strings.TrimSpace(signature) != "" {
-		visibility := runtimetypes.ReasoningVisibilitySummary
-		if strings.TrimSpace(reasoning) == "" {
-			visibility = runtimetypes.ReasoningVisibilityOpaque
-		}
-		reasoningBlock = &runtimetypes.ReasoningBlock{
-			Format:         "gemini_thought",
-			Summary:        strings.TrimSpace(reasoning),
-			OpaqueState:    strings.TrimSpace(signature),
-			ReplayRequired: strings.TrimSpace(signature) != "",
-			Streamable:     true,
-			Visibility:     visibility,
-		}
+	// Normalize calls once, preserving provider IDs for functionResponse.
+	reasoning := state.Reasoning.String()
+	msg := a.BuildAssistantMessage(state.Content.String(), state.ToolCalls, reasoning)
+	hasToolCalls := len(state.ToolCalls) > 0
+	if state.ThoughtSignature == "" && !hasToolCalls {
+		// Don't persist token-by-token chunks for ordinary text streams.
+		state.parts = nil
 	}
-	return attachReasoningBlock(a.BuildAssistantMessage(content, toolCalls, reasoning), reasoningBlock), nil
+	return attachReasoningBlock(msg, geminiReasoningBlock(reasoning, state.ThoughtSignature, state.parts, hasToolCalls)), nil
 }
 
 // parseGeminiChunk 解析 Gemini 流式 chunk
@@ -483,6 +455,11 @@ func (a *GeminiAdapter) parseGeminiChunk(state *GeminiStreamState, chunk map[str
 			continue
 		}
 
+		state.parts = append(state.parts, part)
+		if signature, _ := part["thoughtSignature"].(string); strings.TrimSpace(signature) != "" {
+			state.ThoughtSignature = strings.TrimSpace(signature)
+		}
+
 		// 解析文本 / thinking
 		a.parseGeminiText(state, part, callbacks)
 
@@ -501,13 +478,7 @@ func (a *GeminiAdapter) parseGeminiChunk(state *GeminiStreamState, chunk map[str
 func (a *GeminiAdapter) parseGeminiText(state *GeminiStreamState, part map[string]interface{}, callbacks StreamCallbacks) {
 	text, ok := part["text"].(string)
 	if !ok || text == "" {
-		if signature, _ := part["thoughtSignature"].(string); strings.TrimSpace(signature) != "" {
-			state.ThoughtSignature = strings.TrimSpace(signature)
-		}
 		return
-	}
-	if signature, _ := part["thoughtSignature"].(string); strings.TrimSpace(signature) != "" {
-		state.ThoughtSignature = strings.TrimSpace(signature)
 	}
 	if thought, _ := part["thought"].(bool); thought {
 		state.Reasoning.WriteString(text)

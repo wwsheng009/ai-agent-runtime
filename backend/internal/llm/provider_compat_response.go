@@ -25,7 +25,9 @@ func (p *ProviderWrapper) providerCompatContext(model string) providercompat.Con
 }
 
 func (p *ProviderWrapper) normalizeAssistantMessage(model string, assistantMsg map[string]interface{}) map[string]interface{} {
-	return providercompat.NormalizeAssistantMessage(p.providerCompatContext(model), assistantMsg)
+	ctx := p.providerCompatContext(model)
+	ctx.ReplayScope = p.nativeReplayScope(model)
+	return providercompat.NormalizeAssistantMessage(ctx, assistantMsg)
 }
 
 func (p *ProviderWrapper) prepareRequestBody(model string, body map[string]interface{}) map[string]interface{} {
@@ -78,7 +80,9 @@ func gatewayProviderCompatContext(selected *SelectedResource, protocol, model st
 }
 
 func normalizeGatewayAssistantMessage(selected *SelectedResource, protocol, model string, assistantMsg map[string]interface{}) map[string]interface{} {
-	return providercompat.NormalizeAssistantMessage(gatewayProviderCompatContext(selected, protocol, model), assistantMsg)
+	ctx := gatewayProviderCompatContext(selected, protocol, model)
+	ctx.ReplayScope = selectedNativeReplayScope(selected, model)
+	return providercompat.NormalizeAssistantMessage(ctx, assistantMsg)
 }
 
 func prepareGatewayRequestBody(selected *SelectedResource, protocol, model string, body map[string]interface{}) map[string]interface{} {

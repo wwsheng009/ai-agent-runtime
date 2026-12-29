@@ -46,6 +46,9 @@ type LegacyChatProvider interface {
 
 // ChatRequest 聊天请求
 type ChatRequest struct {
+	// Internal calls share retry/transport code with legacy Chat but retain
+	// typed history and tools until the actual target has been resolved.
+	runtimeRequest         *LLMRequest
 	Session                SessionContext         `json:"-"`
 	Model                  string                 `json:"model"`
 	Messages               []Message              `json:"messages"`
@@ -396,7 +399,8 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 	headerCtx := p.config.HeaderContext
 	headerCtx.Provider, headerCtx.Model = p.config.Name, model
 	identity := adapter.NewCodexIdentity(req.Session, p.config.Codex, p.config.identityTemplates(), headerCtx)
-	requestBody, err := req.buildBody(model, identity)
+	scope := p.nativeReplayScope(model)
+	requestBody, err := req.buildBody(model, scope, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +455,20 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 		ResponseBodyRaw:     boundHTTPDebugRawBody(responseBody),
 	})
 
-	return decodeCodexRemoteCompactResponse(req.History, responseBody)
+	response, err := decodeCodexRemoteCompactResponse(req.History, responseBody)
+	response.bindReplayScope(scope)
+	return response, err
+}
+
+func (p *ProviderWrapper) nativeReplayScope(model string) string {
+	if p == nil || p.config == nil {
+		return ""
+	}
+	c := p.config
+	if !UsesNativeReplay(c.Type) {
+		return ""
+	}
+	return NativeReplayScope(c.Name, model, c.BaseURL, c.APIPath, c.CompatibilityProfile, c.APIKey, c.Headers)
 }
 
 // NewProvider 创建新的 Provider
@@ -665,7 +682,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	}
 
 	// 构建请求 URL
-	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
+	url := GenerationRequestURL(p.config.Type, p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model), adapterRequest.Model, false)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "provider_wrapper",
 		Phase:            "request",
@@ -842,7 +859,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	}
 
 	content, _ := assistantMsg["content"].(string)
-	usage, usageSource := resolveUnifiedChatTokenUsage(p.config.Type, body, assistantMsg, request.Messages, content, p.tokenizer)
+	usage, usageSource := p.requestUsage(request, body, assistantMsg, content)
 
 	// 构建响应
 	response := &ChatResponse{
@@ -937,7 +954,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	}
 
 	// 构建请求 URL
-	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
+	url := GenerationRequestURL(p.config.Type, p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model), adapterRequest.Model, true)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "provider_wrapper",
 		Phase:            "request",
@@ -1230,8 +1247,8 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt) && transportAttemptAllowed(policy.MaxTransportAttempts, transportAttempts); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
-		if attempt > 1 && revalidateProjectMemory(attemptCtx, req) {
-			chatReq.Messages = p.toChatRequest(req).Messages
+		if attempt > 1 {
+			revalidateProjectMemory(attemptCtx, req)
 		}
 		chatResp, err := p.Chat(attemptCtx, chatReq)
 		if err == nil {
@@ -1578,7 +1595,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		return nil, err
 	}
 
-	url := p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model)
+	url := GenerationRequestURL(p.config.Type, p.buildURL(p.adapter.GetAPIPath(), adapterRequest.Model), adapterRequest.Model, true)
 	client := p.providerHTTPClient(true)
 	policy := newProviderRetryPolicy(p.config.MaxRetries, p.config.MaxTransportRetries, p.config.RetryTuning, p.config.RetryRules)
 	policy = applyRequestRetryPolicy(policy, req.Metadata)
@@ -1597,7 +1614,6 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 	for attempt := 1; retryAttemptAllowed(policy.MaxAttempts, attempt) && transportAttemptAllowed(policy.MaxTransportAttempts, transportAttempts); attempt++ {
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
 		if attempt > 1 && revalidateProjectMemory(attemptCtx, req) {
-			request.Messages = p.toChatRequest(req).Messages
 			adapterRequest, requestBody, bodyBytes, headers, err = p.buildStreamingBody(ctx, request)
 			if err != nil {
 				return nil, err
@@ -2009,7 +2025,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		}
 
 		content, _ := assistantMsg["content"].(string)
-		usage, usageSource := resolveUnifiedChatTokenUsage(p.config.Type, responseBody, assistantMsg, request.Messages, content, p.tokenizer)
+		usage, usageSource := p.requestUsage(request, responseBody, assistantMsg, content)
 
 		response := &ChatResponse{
 			ID:      fmt.Sprintf("chat_%d", time.Now().Unix()),
@@ -2211,67 +2227,24 @@ func (p *ProviderWrapper) CheckHealth(ctx context.Context) error {
 	return nil
 }
 
+func (p *ProviderWrapper) requestUsage(req ChatRequest, body []byte, msg map[string]any, content string) (*types.TokenUsage, string) {
+	if req.runtimeRequest != nil {
+		return resolveUnifiedTokenUsage(p.config.Type, body, msg, req.runtimeRequest.Messages, content, p.tokenizer)
+	}
+	return resolveUnifiedChatTokenUsage(p.config.Type, body, msg, req.Messages, content, p.tokenizer)
+}
+
 func (p *ProviderWrapper) toChatRequest(req *LLMRequest) ChatRequest {
-	messages := make([]Message, 0, len(req.Messages))
 	reasoningConfig := resolveRequestReasoningConfig(req.ReasoningEffort, req.Thinking, req.Metadata)
 	resolvedModel := p.resolveModel(req.Model)
 	capability, _ := ResolveModelCapabilitySpec(resolvedModel, p.modelCapabilities())
 	reasoningModel := ReasoningModelEnabled(capability, req.ReasoningModel)
 	requestReasoningEffort := reasoningConfig.ReasoningEffort
-	for _, msg := range req.Messages {
-		toolCalls := make([]ToolCall, 0, len(msg.ToolCalls))
-		for _, call := range msg.ToolCalls {
-			argsJSON := "{}"
-			callType := strings.TrimSpace(call.Type)
-			if callType == "" {
-				callType = "function"
-			}
-			if strings.EqualFold(callType, "custom_tool_call") {
-				argsJSON = call.RawInput
-				if argsJSON == "" {
-					argsJSON, _ = call.Args["_raw"].(string)
-				}
-			} else if len(call.Args) > 0 {
-				if argsBytes, err := json.Marshal(call.Args); err == nil && len(argsBytes) > 0 && string(argsBytes) != "null" {
-					argsJSON = normalizeToolCallArgumentsJSON(string(argsBytes))
-				}
-			}
-			toolCalls = append(toolCalls, ToolCall{
-				ID:   call.ID,
-				Type: callType,
-				Function: ToolCallFunc{
-					Name:      call.Name,
-					Arguments: argsJSON,
-				},
-			})
-		}
-
-		messages = append(messages, Message{
-			Role:       msg.Role,
-			Content:    msg.Content,
-			ToolCalls:  toolCalls,
-			ToolCallID: msg.ToolCallID,
-			Metadata:   mapFromMetadata(msg.Metadata),
-		})
-	}
-
-	tools := make([]Tool, 0, len(req.Tools))
-	for _, tool := range req.Tools {
-		tools = append(tools, Tool{
-			Type:     "function",
-			Metadata: cloneDeepMapStringAny(tool.Metadata),
-			Function: ToolFunction{
-				Name:        tool.Name,
-				Description: tool.Description,
-				Parameters:  tool.Parameters,
-			},
-		})
-	}
 
 	return ChatRequest{
+		runtimeRequest:         req,
 		Session:                req.Session,
 		Model:                  req.Model,
-		Messages:               messages,
 		MaxTokens:              req.MaxTokens,
 		Temperature:            req.Temperature,
 		ReasoningEffort:        requestReasoningEffort,
@@ -2279,7 +2252,6 @@ func (p *ProviderWrapper) toChatRequest(req *LLMRequest) ChatRequest {
 		ReasoningModel:         reasoningModel,
 		Thinking:               reasoningConfig.Thinking,
 		Stream:                 req.Stream,
-		Tools:                  tools,
 		Metadata:               req.Metadata,
 	}
 }
@@ -2412,10 +2384,21 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 	}
 	resolvedModel := p.resolveModel(request.Model)
 
-	messages := make([]map[string]interface{}, len(request.Messages))
-	providerHint := strings.TrimSpace(resolvedModel)
-	for i, msg := range request.Messages {
-		messages[i] = providerMessageToAdapterMessage(msg, p.config.Type, providerHint, resolvedModel)
+	scope := p.nativeReplayScope(resolvedModel)
+	var messages []map[string]any
+	var history []types.Message
+	var tools []types.ToolDefinition
+	if req := request.runtimeRequest; req != nil {
+		history, tools = req.Messages, req.Tools
+	} else {
+		tools = chatToolsToToolDefinitions(request.Tools)
+		hint := resolvedModel
+		if strings.EqualFold(p.config.Type, "gemini") {
+			hint = p.config.Name
+		}
+		for _, msg := range request.Messages {
+			messages = append(messages, providerMessageToAdapterMessage(msg, p.config.Type, hint, resolvedModel, scope))
+		}
 	}
 
 	return buildProviderAdapterRequest(providerAdapterRequestInput{
@@ -2424,6 +2407,7 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 		Templates:               p.config.identityTemplates(),
 		HeaderContext:           p.config.HeaderContext,
 		ProviderName:            p.config.Name,
+		ReplayScope:             scope,
 		Protocol:                p.config.Type,
 		BaseURL:                 p.config.BaseURL,
 		APIPath:                 p.config.APIPath,
@@ -2432,7 +2416,8 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 		SupportsMaxOutputTokens: p.config.SupportsMaxOutputTokens,
 		ModelCapabilities:       p.modelCapabilities(),
 		Messages:                messages,
-		Tools:                   chatToolsToToolDefinitions(request.Tools),
+		History:                 history,
+		Tools:                   tools,
 		Metadata:                metadata,
 		ReasoningEffort:         request.ReasoningEffort,
 		ReasoningEffortBudgets:  request.ReasoningEffortBudgets,
@@ -2488,10 +2473,64 @@ func (p *ProviderWrapper) buildURL(apiPath, model string) string {
 	if strings.TrimSpace(model) != "" {
 		apiPath = strings.ReplaceAll(apiPath, "{model}", model)
 	}
+	apiPath = normalizeGeminiGenerateAPIPath(p.config.Type, apiPath, model)
 	if strings.TrimSpace(apiPath) == "" {
 		return strings.TrimRight(baseURL, "/") + "/"
 	}
 	return agentconfig.JoinBaseURLAndPath(baseURL, apiPath)
+}
+
+// GenerationRequestURL binds Gemini's transport to the request, not the
+// frozen route. Its JSON body has no stream flag. Leave custom paths alone.
+func GenerationRequestURL(protocol, endpoint, model string, stream bool) string {
+	if !strings.EqualFold(protocol, "gemini") || model == "" {
+		return endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	switch {
+	case path == "", path == "/v1beta/models":
+		path = "/v1beta/models/" + model
+	case strings.HasSuffix(path, ":streamGenerateContent"):
+		path = strings.TrimSuffix(path, ":streamGenerateContent")
+	case strings.HasSuffix(path, ":generateContent"):
+		path = strings.TrimSuffix(path, ":generateContent")
+	default:
+		return endpoint
+	}
+	q := u.Query()
+	if stream {
+		u.Path = path + ":streamGenerateContent"
+		q.Set("alt", "sse")
+	} else {
+		u.Path = path + ":generateContent"
+		if q.Get("alt") == "sse" {
+			q.Del("alt")
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// normalizeGeminiGenerateAPIPath repairs the legacy gemini.generate template
+// default that stored the model-list endpoint (/v1beta/models) in api_path
+// instead of the streamGenerateContent endpoint. Existing provider configs
+// remain usable without a manual migration.
+func normalizeGeminiGenerateAPIPath(protocol, apiPath, model string) string {
+	if !strings.EqualFold(strings.TrimSpace(protocol), "gemini") {
+		return apiPath
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return apiPath
+	}
+	if strings.Trim(strings.TrimSpace(apiPath), "/") == "v1beta/models" {
+		return "/v1beta/models/" + model + ":streamGenerateContent?alt=sse"
+	}
+	return apiPath
 }
 
 // convertToolCalls 转换 tool_calls 格式

@@ -92,10 +92,13 @@ func TestResponsesStreamedContinuation(t *testing.T) {
 				replay[0]["encrypted_content"] = "new"
 			}
 			req := continuationRequest(1)
+			p, err := rt.GetProvider(req.Provider)
+			require.NoError(t, err)
+			scope := p.(*ProviderWrapper).nativeReplayScope(req.Model)
 			req.Messages[1].Metadata = types.NewMetadata()
 			req.Messages[1].Metadata["reasoning_details"] = (&types.ReasoningBlock{
 				Format: "openai_responses", Visibility: types.ReasoningVisibilityOpaque,
-				Metadata: map[string]any{"response_output_items": replay},
+				Metadata: map[string]any{"response_output_items": replay, "native_replay_scope": scope},
 			}).ToMap()
 			require.NoError(t, runSample(t.Context(), rt, "direct-stream", req))
 			require.Equal(t, [3]int{1, 2, 0}, server.Counts())

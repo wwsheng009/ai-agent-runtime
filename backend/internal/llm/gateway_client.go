@@ -249,7 +249,8 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 		return nil, ErrRemoteCompactUnsupported
 	}
 	identity := adapter.NewCodexIdentity(req.Session, codexFromSelected(selected), nil, agentconfig.HeaderTemplateContext{})
-	requestBody, err := req.buildBody(resolvedModel, identity)
+	scope := selectedNativeReplayScope(selected, resolvedModel)
+	requestBody, err := req.buildBody(resolvedModel, scope, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +324,7 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 		return nil, decodeErr
 	}
 	c.resourceManager.RecordResult(selected, true, nil, statusCode, latencyMs)
+	response.bindReplayScope(scope)
 	return response, nil
 }
 
@@ -569,7 +571,8 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 	}
 
 	// 构建请求 URL
-	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath())
+	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath(), adapterRequest.Model)
+	url = GenerationRequestURL(protocol, url, adapterRequest.Model, false)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "gateway_client",
 		Phase:            "request",
@@ -836,7 +839,8 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath())
+	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath(), adapterRequest.Model)
+	url = GenerationRequestURL(protocol, url, adapterRequest.Model, true)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "gateway_client",
 		Phase:            "request",
@@ -1180,7 +1184,8 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	}
 
 	// 构建请求 URL
-	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath())
+	url := buildGatewayProviderURL(selected.Provider, adpt.GetAPIPath(), adapterRequest.Model)
+	url = GenerationRequestURL(protocol, url, adapterRequest.Model, true)
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:           "gateway_client",
 		Phase:            "request",
@@ -1545,20 +1550,18 @@ func scopeGatewayPromptCacheKey(requestBody map[string]interface{}, selected *Se
 	requestBody["prompt_cache_key"] = "gw_" + hex.EncodeToString(digest[:])[:60]
 }
 
+func selectedNativeReplayScope(selected *SelectedResource, model string) string {
+	if selected == nil || selected.Provider == nil || !UsesNativeReplay(selected.Provider.Type) {
+		return ""
+	}
+	return NativeReplayScope(providerNameFromSelected(selected), model, baseURLFromSelected(selected),
+		apiPathFromSelected(selected), compatibilityProfileFromSelected(selected), selected.KeyValue)
+}
+
 // buildAdapterRequest 构建 Adapter 请求
 func (c *GatewayClient) buildAdapterRequest(model string, req *LLMRequest, selected *SelectedResource, protocol string) adapter.RequestConfig {
 	resolvedModel := resolveGatewaySelectedModel(selected, model)
-	metadata := cloneMapStringAny(req.Metadata)
 	modelCapabilities := selectedProviderModelCapabilities(selected)
-
-	messages := make([]map[string]interface{}, len(req.Messages))
-	providerHint := strings.TrimSpace(req.Provider)
-	if providerHint == "" {
-		providerHint = strings.TrimSpace(resolvedModel)
-	}
-	for i, msg := range req.Messages {
-		messages[i] = runtimeMessageToAdapterMessage(msg, protocol, providerHint, resolvedModel)
-	}
 
 	var supportsMaxOutputTokens *bool
 	if selected != nil && selected.Provider != nil {
@@ -1569,6 +1572,7 @@ func (c *GatewayClient) buildAdapterRequest(model string, req *LLMRequest, selec
 		Session:                 req.Session,
 		Codex:                   codexFromSelected(selected),
 		ProviderName:            providerNameFromSelected(selected),
+		ReplayScope:             selectedNativeReplayScope(selected, resolvedModel),
 		Protocol:                protocol,
 		BaseURL:                 baseURLFromSelected(selected),
 		APIPath:                 apiPathFromSelected(selected),
@@ -1576,9 +1580,9 @@ func (c *GatewayClient) buildAdapterRequest(model string, req *LLMRequest, selec
 		Model:                   resolvedModel,
 		SupportsMaxOutputTokens: supportsMaxOutputTokens,
 		ModelCapabilities:       modelCapabilities,
-		Messages:                messages,
+		History:                 req.Messages,
 		Tools:                   req.Tools,
-		Metadata:                metadata,
+		Metadata:                req.Metadata,
 		ReasoningEffort:         req.ReasoningEffort,
 		ReasoningModel:          req.ReasoningModel,
 		Thinking:                req.Thinking,
@@ -1663,16 +1667,22 @@ func parseToolArguments(argsStr string) map[string]interface{} {
 	return toolargs.DecodeJSON(argsStr)
 }
 
-func resolveProviderAPIPath(provider *ProviderResource, defaultPath string) string {
+func resolveProviderAPIPath(provider *ProviderResource, defaultPath, model string) string {
+	protocol := ""
 	if provider != nil {
+		protocol = provider.Type
 		if configured := strings.TrimSpace(provider.APIPath); configured != "" {
-			return strings.TrimPrefix(configured, "/")
+			defaultPath = configured
 		}
 	}
-	return strings.TrimPrefix(defaultPath, "/")
+	apiPath := strings.TrimPrefix(defaultPath, "/")
+	if strings.TrimSpace(model) != "" {
+		apiPath = strings.ReplaceAll(apiPath, "{model}", strings.TrimSpace(model))
+	}
+	return normalizeGeminiGenerateAPIPath(protocol, apiPath, model)
 }
 
-func buildGatewayProviderURL(provider *ProviderResource, defaultPath string) string {
+func buildGatewayProviderURL(provider *ProviderResource, defaultPath, model string) string {
 	baseURL := ""
 	if provider != nil {
 		baseURL = provider.BaseURL
@@ -1680,7 +1690,7 @@ func buildGatewayProviderURL(provider *ProviderResource, defaultPath string) str
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://api.openai.com"
 	}
-	apiPath := resolveProviderAPIPath(provider, defaultPath)
+	apiPath := resolveProviderAPIPath(provider, defaultPath, model)
 	if strings.TrimSpace(apiPath) == "" {
 		return strings.TrimRight(baseURL, "/") + "/"
 	}

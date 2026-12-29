@@ -36,12 +36,7 @@ func (r *ReasoningBlock) Clone() *ReasoningBlock {
 		return nil
 	}
 	cloned := *r
-	if len(r.Metadata) > 0 {
-		cloned.Metadata = make(map[string]interface{}, len(r.Metadata))
-		for key, value := range r.Metadata {
-			cloned.Metadata[key] = value
-		}
-	}
+	cloned.Metadata = CloneJSONMap(r.Metadata)
 	return &cloned
 }
 

@@ -18,7 +18,7 @@ const assistantReasoningDetailsKey = "reasoning_details"
 //   - Responses/codex 扁平：{id|call_id, name, arguments}（type 可缺省或为 function_call）
 //   - codex custom：{id, type:"custom_tool_call", name, input}
 //   - Anthropic tool_use：{type:"tool_use", id, name, input}（input 即参数）
-//   - Gemini 原生：{name, args|arguments}（无 id/type）
+//   - Gemini 原生：{id?, name, args|arguments}（保留上游提供的 id）
 //
 // 输出（与统一格式层 encodeProviderToolCalls 一致）：
 //   - function: {id, type:"function", function:{name, arguments}}

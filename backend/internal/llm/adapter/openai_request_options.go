@@ -11,6 +11,9 @@ func applyOpenAICompatibleRequestMetadata(request map[string]interface{}, config
 		return
 	}
 
+	if promptCacheKey := strings.TrimSpace(stringFromMetadata(config.Metadata, "prompt_cache_key")); promptCacheKey != "" {
+		request["prompt_cache_key"] = promptCacheKey
+	}
 	if responseFormat, ok := openAICompatibleMetadataObject(config.Metadata, "response_format"); ok {
 		request["response_format"] = responseFormat
 	}

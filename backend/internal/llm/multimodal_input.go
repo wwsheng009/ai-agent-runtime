@@ -20,7 +20,91 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
-const MetadataKeyInputImages = "input_images"
+const MetadataKeyInputImages = types.MetadataKeyInputImages
+
+// projectImageParts preserves interleaving. Path is display-only: a projection
+// must not open an arbitrary file or fetch a URL on behalf of a message.
+func projectImageParts(protocol string, msg types.Message) (map[string]any, error) {
+	var texts []string
+	hasImage := false
+	for _, part := range msg.ContentParts {
+		switch part.Type {
+		case types.ContentPartImage:
+			hasImage = true
+		case types.ContentPartText:
+			if part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		default:
+			return nil, fmt.Errorf("unsupported content part %q", part.Type)
+		}
+	}
+	if !hasImage {
+		return nil, nil
+	}
+	// Never resurrect text removed by a redaction or budget pass.
+	if msg.Content != "" && msg.Content != strings.Join(texts, "\n\n") && msg.Content != strings.Join(texts, "") {
+		return nil, fmt.Errorf("image message text no longer matches its content parts")
+	}
+	blocks := make([]map[string]any, 0, len(msg.ContentParts))
+	for i, part := range msg.ContentParts {
+		if part.Type == types.ContentPartText {
+			if part.Text == "" {
+				continue
+			}
+			text := map[string]any{"text": part.Text}
+			if protocol == "codex" {
+				text["type"] = "input_text"
+			} else if protocol != "gemini" {
+				text["type"] = "text"
+			}
+			blocks = append(blocks, text)
+			continue
+		}
+		block, err := projectImageURL(protocol, strings.TrimSpace(part.ImageURL))
+		if err != nil {
+			return nil, fmt.Errorf("image part %d: %w", i, err)
+		}
+		blocks = append(blocks, block)
+	}
+	if protocol == "gemini" {
+		return map[string]any{"role": "user", "parts": blocks}, nil
+	}
+	return map[string]any{"role": "user", "content": blocks}, nil
+}
+
+func projectImageURL(protocol, raw string) (map[string]any, error) {
+	var media, data string
+	if strings.HasPrefix(raw, "data:") {
+		var ok bool
+		media, data, ok = strings.Cut(raw[5:], ";base64,")
+		if !ok || !isSupportedLocalInputImageMimeType(media) || data == "" {
+			return nil, fmt.Errorf("invalid image data URL")
+		}
+		if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))); err != nil {
+			return nil, fmt.Errorf("invalid base64 image")
+		}
+	} else if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("expected an inline image or HTTPS image URL")
+	}
+	switch protocol {
+	case "openai":
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": raw}}, nil
+	case "codex":
+		return map[string]any{"type": "input_image", "image_url": raw}, nil
+	case "anthropic":
+		source := map[string]any{"type": "url", "url": raw}
+		if data != "" {
+			source = map[string]any{"type": "base64", "media_type": media, "data": data}
+		}
+		return map[string]any{"type": "image", "source": source}, nil
+	case "gemini":
+		if data != "" {
+			return map[string]any{"inlineData": map[string]any{"mimeType": media, "data": data}}, nil
+		}
+	}
+	return nil, fmt.Errorf("image cannot be represented on %s; use an inline image", protocol)
+}
 
 // LocalInputImage stores one locally resolved input image attachment.
 type LocalInputImage struct {

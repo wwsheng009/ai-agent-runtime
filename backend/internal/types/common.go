@@ -1,6 +1,11 @@
 package types
 
-import "time"
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"time"
+)
 
 // Duration 持续时间
 type Duration struct {
@@ -107,11 +112,53 @@ func (m Metadata) Clone() Metadata {
 	if m == nil {
 		return NewMetadata()
 	}
-	result := make(Metadata, len(m))
+	return CloneJSONMap(m)
+}
+
+// CloneJSONMap isolates JSON-shaped message data without a marshal round trip
+// (which would change numeric types). Opaque runtime handles are not copied.
+func CloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	result := make(map[string]any, len(m))
 	for k, v := range m {
-		result[k] = v
+		result[k] = cloneJSONValue(v)
 	}
 	return result
+}
+
+func cloneJSONValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return CloneJSONMap(x)
+	case Metadata:
+		return Metadata(CloneJSONMap(x))
+	case []any:
+		out := slices.Clone(x)
+		for i := range out {
+			out[i] = cloneJSONValue(out[i])
+		}
+		return out
+	case []map[string]any:
+		out := slices.Clone(x)
+		for i := range out {
+			out[i] = CloneJSONMap(out[i])
+		}
+		return out
+	case []string:
+		return slices.Clone(x)
+	case []byte:
+		return slices.Clone(x)
+	case json.RawMessage:
+		return slices.Clone(x)
+	case map[string]string:
+		return maps.Clone(x)
+	case *ReasoningBlock:
+		return x.Clone()
+	default:
+		return v
+	}
 }
 
 // With 创建带新键值对的副本

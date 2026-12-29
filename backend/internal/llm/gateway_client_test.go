@@ -74,9 +74,27 @@ func (m *gatewaySequenceResourceManager) RecordResult(selected *SelectedResource
 func TestBuildGatewayProviderURLDedupesVersionPrefixInBaseURL(t *testing.T) {
 	got := buildGatewayProviderURL(&ProviderResource{
 		BaseURL: "https://api.example.com/v1",
-	}, "/v1/chat/completions")
+	}, "/v1/chat/completions", "")
 
 	assert.Equal(t, "https://api.example.com/v1/chat/completions", got)
+}
+
+func TestBuildGatewayProviderURLExpandsGeminiModelAndRepairsLegacyAPIPath(t *testing.T) {
+	const want = "https://api.pirten.com/v1beta/models/gemini-4-neon-high:streamGenerateContent?alt=sse"
+
+	got := buildGatewayProviderURL(&ProviderResource{
+		Type:    "gemini",
+		BaseURL: "https://api.pirten.com",
+		APIPath: "/v1beta/models/{model}:streamGenerateContent?alt=sse",
+	}, "", "gemini-4-neon-high")
+	assert.Equal(t, want, got)
+
+	got = buildGatewayProviderURL(&ProviderResource{
+		Type:    "gemini",
+		BaseURL: "https://api.pirten.com",
+		APIPath: "/v1beta/models/",
+	}, "", "gemini-4-neon-high")
+	assert.Equal(t, want, got)
 }
 
 func TestGatewayClient_ConvertTools_CodexIncludesRuntimeTools(t *testing.T) {

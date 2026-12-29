@@ -1,23 +1,30 @@
 package llm
 
 import (
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelcard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
-type providerAdapterRequestInput struct {
+// RequestView binds the semantic input to one resolved target. Project it
+// again on a route change; never feed the previous target's JSON back in.
+type RequestView struct {
 	Session                 SessionContext
 	Codex                   agentconfig.CodexConfig
 	Templates               map[string]string
 	HeaderContext           agentconfig.HeaderTemplateContext
 	ProviderName            string
+	ReplayScope             string `json:"-"`
 	Protocol                string
 	BaseURL                 string
 	APIPath                 string
@@ -26,7 +33,8 @@ type providerAdapterRequestInput struct {
 	SupportsMaxOutputTokens *bool
 	ModelCapabilities       map[string]agentconfig.ModelCapabilitySpec
 
-	Messages []map[string]interface{}
+	History  []types.Message
+	Messages []map[string]interface{} // compatibility boundary: legacy Chat only
 	Tools    []types.ToolDefinition
 	Metadata map[string]interface{}
 
@@ -38,7 +46,10 @@ type providerAdapterRequestInput struct {
 	MaxTokens              int
 	Temperature            float64
 	Timeout                time.Duration
+	ImplicitBudget         bool
 }
+
+type providerAdapterRequestInput = RequestView
 
 // Older providers may not have persisted the wire capabilities yet. Never
 // import tools or change routing when looking up Responses defaults.
@@ -74,7 +85,11 @@ func ConfigureCodexResponses(config *adapter.RequestConfig, spec agentconfig.Mod
 }
 
 func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.RequestConfig {
-	metadata := cloneMapStringAny(input.Metadata)
+	return input.Project()
+}
+
+func (input RequestView) Project() adapter.RequestConfig {
+	metadata := map[string]any(types.Metadata(input.Metadata).Clone())
 	protocol := strings.ToLower(strings.TrimSpace(input.Protocol))
 	compatCtx := providercompat.Context{
 		ProviderName:            input.ProviderName,
@@ -91,6 +106,63 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 	compat := providercompat.NewChain(compatCtx)
 
 	messages := input.Messages
+	if input.History != nil {
+		// Legacy protocol maps keep their historical sanitizers, but a
+		// canonical request must not silently lose calls or invent results.
+		exchanges, err := historyguard.IndexToolExchanges(input.History)
+		if err != nil {
+			return adapter.RequestConfig{ProjectionError: err}
+		}
+		hint := strings.TrimSpace(input.ProviderName)
+		// Gemini compares the provider and model independently for signed
+		// replay. A model name is not a provider identity.
+		if hint == "" && protocol != "gemini" {
+			hint = input.Model
+		}
+		messages = make([]map[string]any, 0, len(input.History))
+		var geminiResults []map[string]any
+		var geminiIDs []string
+		for i, msg := range input.History {
+			if msg.Metadata.GetString("compact_mode", "") == "native" && msg.Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
+				scope := msg.Metadata.GetString("compact_replay_scope", "")
+				// Two missing scopes are not proof of a shared account.
+				if protocol != "codex" || scope == "" || scope != input.ReplayScope {
+					if !msg.Metadata.GetBool("portable_checkpoint", false) || strings.TrimSpace(msg.Content) == "" || msg.Content == remoteCompactPlaceholder {
+						return adapter.RequestConfig{ProjectionError: fmt.Errorf("message %d: native checkpoint has no portable summary; keep the original route", i)}
+					}
+					msg = *types.NewUserMessage(msg.Content)
+				}
+			}
+			if ref, ok := exchanges[i]; ok && protocol == "gemini" {
+				// IndexToolExchanges guarantees a complete, contiguous batch.
+				// Keep the model turn last until all responses are ready, then
+				// emit one user turn in call order (IDs may be absent).
+				calls := input.History[ref.Message].ToolCalls
+				if i == ref.Message+1 {
+					geminiResults = make([]map[string]any, len(calls))
+					geminiIDs = geminiFunctionCallIDs(messages[len(messages)-1]["parts"])
+				}
+				id := msg.ToolCallID
+				if ref.Call < len(geminiIDs) {
+					id = geminiIDs[ref.Call]
+				}
+				geminiResults[ref.Call] = geminiFunctionResponsePart(calls[ref.Call].Name, id, msg.Content)
+				if i == ref.Message+len(calls) {
+					messages = append(messages, map[string]any{"role": "user", "parts": geminiResults})
+				}
+				continue
+			}
+			if msg.Role == "user" && len(msg.ContentParts) > 0 {
+				if parts, err := projectImageParts(protocol, msg); err != nil {
+					return adapter.RequestConfig{ProjectionError: fmt.Errorf("message %d: %w", i, err)}
+				} else if parts != nil {
+					messages = append(messages, parts)
+					continue
+				}
+			}
+			messages = append(messages, projectRuntimeMessage(msg, protocol, hint, input.Model, input.ReplayScope))
+		}
+	}
 	switch protocol {
 	case "codex":
 		before := len(messages)
@@ -133,6 +205,12 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 			metadata["tool_choice"] = "none"
 		}
 	}
+	input.Tools = slices.Clone(input.Tools)
+	for i := range input.Tools {
+		tool := &input.Tools[i]
+		tool.Parameters = types.CloneJSONMap(tool.Parameters)
+		tool.Metadata = types.CloneJSONMap(tool.Metadata)
+	}
 	var tools interface{}
 	isTitle := metadata[MetadataKeyInternalOperation] == titleOperation
 	if isTitle {
@@ -170,7 +248,7 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 	// budget still wins over the omit flag.
 	maxTokens := 0
 	reservation, _ := metadata[MetadataKeyOutputReservation].(int)
-	implicitBudget := isTitle
+	implicitBudget := isTitle || input.ImplicitBudget
 	if reservation > 0 && reservation == input.MaxTokens {
 		_, envOverride := readMaxOutputTokensEnv()
 		implicitBudget = !envOverride
@@ -197,7 +275,7 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		Stream:                 input.Stream,
 		MaxTokens:              maxTokens,
 		ReasoningEffort:        requestReasoningEffort,
-		ReasoningEffortBudgets: reasoningEffortBudgets,
+		ReasoningEffortBudgets: maps.Clone(reasoningEffortBudgets),
 		ReasoningModel:         reasoningModel,
 		Thinking:               reasoningConfig.Thinking,
 		Temperature:            input.Temperature,
@@ -211,6 +289,21 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		ConfigureCodexResponses(&config, capability, input.SupportsMaxOutputTokens, implicitBudget)
 	}
 	return config
+}
+
+// Preserve a slot even when the provider omitted the ID. Local call_<index>
+// placeholders are for matching results in history, not for the Gemini wire.
+func geminiFunctionCallIDs(parts any) []string {
+	var ids []string
+	for _, part := range decodeSliceOfMaps(parts) {
+		call, ok := part["functionCall"].(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := call["id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 const defaultClaudeMaxOutputTokens = 128000

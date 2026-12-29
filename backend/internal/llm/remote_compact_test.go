@@ -22,6 +22,43 @@ func TestResolveCompactURLDedupesVersionPrefixInBaseURL(t *testing.T) {
 	assert.Equal(t, "https://api.example.com/v1/responses/compact", got)
 }
 
+func TestRequestViewNativeCheckpointReplayScope(t *testing.T) {
+	r, err := decodeCodexRemoteCompactResponse(remoteCompactTestHistory(), []byte(`{
+		"output":[{"type":"compaction","encrypted_content":"private-item"}]
+	}`))
+	require.NoError(t, err)
+	scope := NativeReplayScope("a", "m", "endpoint", "", "", "one")
+	other := NativeReplayScope("a", "m", "endpoint", "", "", "two")
+	view := RequestView{Model: "m", History: r.ReplacementHistory, Protocol: "codex"}
+	require.ErrorContains(t, view.Project().ProjectionError, "no portable summary")
+	r.bindReplayScope(scope)
+	view.ReplayScope = other
+	require.ErrorContains(t, view.Project().ProjectionError, "no portable summary")
+	msg := &r.ReplacementHistory[len(r.ReplacementHistory)-1]
+	msg.Content = "portable text"
+	msg.Metadata["portable_checkpoint"] = true
+	for _, protocol := range []string{"codex", "openai", "gemini", "anthropic", "codex"} {
+		view.Protocol = protocol
+		if protocol == "openai" {
+			view.ReplayScope = scope
+		}
+		cfg := view.Project()
+		require.NoError(t, cfg.ProjectionError)
+		a, err := adapter.NewAdapter(protocol)
+		require.NoError(t, err)
+		body, err := json.Marshal(a.BuildRequest(cfg))
+		require.NoError(t, err)
+		if protocol == "codex" && scope == view.ReplayScope {
+			require.Contains(t, string(body), "private-item")
+			require.NotContains(t, string(body), "portable text")
+		} else {
+			require.NotContains(t, string(body), "private-item")
+			require.Contains(t, string(body), "portable text")
+		}
+		require.NotContains(t, string(body), scope)
+	}
+}
+
 func TestProviderWrapperRemoteCompactCodexUsesCompactEndpointAndBuildsReplayableHistory(t *testing.T) {
 	var capturedPath string
 	var capturedBody map[string]interface{}
@@ -98,7 +135,13 @@ func TestRemoteCompactReplayFeedsCompactionItemBackIntoCodexInput(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
-	request := buildCodexRemoteCompactRequest("gpt-5.4", response.ReplacementHistory, "session-remote-compact-2")
+	req := RemoteCompactRequest{History: response.ReplacementHistory, SessionID: "session-remote-compact-2"}
+	_, err = req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{})
+	require.ErrorContains(t, err, "no portable summary")
+	scope := NativeReplayScope("a", "gpt-5.4", "endpoint", "", "", "one")
+	response.bindReplayScope(scope)
+	request, err := req.buildBody("gpt-5.4", scope, adapter.CodexIdentityMetadata{})
+	require.NoError(t, err)
 	inputItems := decodeSliceOfMaps(request["input"])
 	require.Len(t, inputItems, 1)
 	assert.Equal(t, "compaction", inputItems[0]["type"])
@@ -115,8 +158,13 @@ func TestCodexRemoteCompactPreservesNativeCheckpointOnlyForResponses(t *testing.
 			]}`, kind)
 			response, err := decodeCodexRemoteCompactResponse(remoteCompactTestHistory(), []byte(body))
 			require.NoError(t, err)
+			scope := NativeReplayScope("a", "gpt-test", "endpoint", "", "", "one")
+			response.bindReplayScope(scope)
 			history := response.ReplacementHistory
-			input := decodeSliceOfMaps(buildCodexRemoteCompactRequest("gpt-test", history, "session")["input"])
+			req := RemoteCompactRequest{History: history, SessionID: "session"}
+			request, err := req.buildBody("gpt-test", scope, adapter.CodexIdentityMetadata{})
+			require.NoError(t, err)
+			input := decodeSliceOfMaps(request["input"])
 			require.Len(t, input, 2)
 			want := kind
 			if kind == "compaction_summary" {
@@ -146,7 +194,9 @@ func TestCodexRemoteCompactPreservesNativeCheckpointOnlyForResponses(t *testing.
 }
 
 func TestBuildCodexRemoteCompactRequestOmitsEmptyPromptCacheKey(t *testing.T) {
-	request := buildCodexRemoteCompactRequest("gpt-5.4", remoteCompactTestHistory(), "  ")
+	req := RemoteCompactRequest{History: remoteCompactTestHistory(), PromptCacheKey: "  "}
+	request, err := req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{})
+	require.NoError(t, err)
 	_, hasKey := request["prompt_cache_key"]
 	assert.False(t, hasKey)
 }

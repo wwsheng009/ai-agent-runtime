@@ -125,10 +125,13 @@ func TestResponsesContinuationReasoningReplay(test *testing.T) {
 			case "changed":
 				replay[0] = map[string]any{"type": "reasoning", "id": "rs_original", "encrypted_content": "changed", "summary": []any{}}
 			}
+			p, err := runtime.GetProvider(request.Provider)
+			require.NoError(test, err)
+			scope := p.(*ProviderWrapper).nativeReplayScope(request.Model)
 			request.Messages[1].Metadata = types.NewMetadata()
 			request.Messages[1].Metadata["reasoning_details"] = (&types.ReasoningBlock{
 				Format: "openai_responses", Visibility: types.ReasoningVisibilityOpaque,
-				Metadata: map[string]any{"response_output_items": replay},
+				Metadata: map[string]any{"response_output_items": replay, "native_replay_scope": scope},
 			}).ToMap()
 			require.NoError(test, runSample(test.Context(), runtime, "direct-stream", request))
 			require.Equal(test, [3]int{1, 2, 0}, server.Counts())

@@ -9,6 +9,7 @@ var registeredAdapters = []Adapter{
 	chatGPTCodexBackendAdapter{},
 	codexPathAdapter{},
 	codexDefaultAdapter{},
+	geminiAdapter{},
 	openAIDefaultAdapter{},
 }
 

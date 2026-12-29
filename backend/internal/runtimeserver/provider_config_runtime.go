@@ -42,7 +42,7 @@ func BuildRuntimeProviderConfigs(cfg *agentconfig.Config) map[string]*runtimellm
 		providerConfigs[name] = &runtimellm.ProviderConfig{
 			SessionTitle:            provider.SessionTitle,
 			Privacy:                 provider.Privacy.Effective(cfg.Providers.Privacy),
-			Name:                    runtimellm.CodexRouteName(providerType, name),
+			Name:                    runtimellm.ReplayRouteName(providerType, name),
 			Type:                    providerType,
 			APIKey:                  provider.GetAPIKey(),
 			BaseURL:                 provider.BaseURL,

@@ -812,7 +812,7 @@ func buildSharedChatAutoCompactRuntime(session *ChatSession) (*runtimellm.LLMRun
 	provider, err := runtimellm.NewProvider(&runtimellm.ProviderConfig{
 		SessionTitle:            session.Provider.SessionTitle,
 		Privacy:                 session.Provider.Privacy.Effective(session.Provider.GlobalPrivacy),
-		Name:                    runtimellm.CodexRouteName(providerType, providerName),
+		Name:                    runtimellm.ReplayRouteName(providerType, providerName),
 		Type:                    providerType,
 		APIKey:                  session.Provider.GetAPIKey(),
 		BaseURL:                 session.Provider.BaseURL,

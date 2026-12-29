@@ -509,10 +509,34 @@ func decodeMapAny(raw interface{}) map[string]interface{} {
 }
 
 func runtimeMessageToAdapterMessage(msg types.Message, protocol string, providerHint string, modelHints ...string) map[string]interface{} {
-	reasoning := reasoningFromMessageMetadata(msg.Metadata)
+	return projectRuntimeMessage(msg, protocol, providerHint, firstNonEmptyHint(modelHints), "")
+}
+
+func projectRuntimeMessage(msg types.Message, protocol, providerHint, modelHint, replayScope string) map[string]interface{} {
+	metadata := msg.Metadata.Clone()
+	reasoning := reasoningFromMessageMetadata(metadata)
+	if reasoning != nil {
+		// Never reinterpret a foreign signature as a thought, or a Responses
+		// summary as ordinary OpenAI reasoning_content.
+		origin := ""
+		switch reasoning.Format {
+		case "openai_responses":
+			origin = "codex"
+		case "anthropic_thinking":
+			origin = "anthropic"
+		case "gemini_thought":
+			origin = "gemini"
+		case "openai_compatible":
+			origin = "openai"
+		}
+		if origin != "" && !strings.EqualFold(origin, protocol) {
+			reasoning = nil
+			delete(metadata, "reasoning_content")
+		}
+	}
 	toolCalls := EncodeRuntimeToolCalls(msg.ToolCalls)
 	role := instructionLayerWireRole(msg, protocol)
-	return buildProtocolMessageMap(role, msg.Content, msg.ContentParts, toolCalls, msg.ToolCallID, reasoning, protocol, providerHint, firstNonEmptyHint(modelHints), mapFromMetadata(msg.Metadata))
+	return buildProtocolMessageMap(role, msg.Content, msg.ContentParts, toolCalls, msg.ToolCallID, reasoning, protocol, providerHint, modelHint, replayScope, metadata)
 }
 
 // instructionLayerWireRole resolves the wire role of an abstract instruction
@@ -973,7 +997,7 @@ func protocolMessageToolCallIDs(message map[string]interface{}) map[string]struc
 	return ids
 }
 
-func providerMessageToAdapterMessage(msg Message, protocol string, providerHint string, modelHints ...string) map[string]interface{} {
+func providerMessageToAdapterMessage(msg Message, protocol, providerHint, model, scope string) map[string]interface{} {
 	reasoning := reasoningFromMapMetadata(msg.Metadata)
 	if reasoning == nil && strings.TrimSpace(msg.Reasoning) != "" {
 		reasoning = &types.ReasoningBlock{
@@ -982,27 +1006,96 @@ func providerMessageToAdapterMessage(msg Message, protocol string, providerHint 
 		}
 	}
 	toolCalls := encodeProviderToolCalls(msg.ToolCalls)
-	return buildProtocolMessageMap(msg.Role, msg.Content, msg.ContentParts, toolCalls, msg.ToolCallID, reasoning, protocol, providerHint, firstNonEmptyHint(modelHints), msg.Metadata)
+	return buildProtocolMessageMap(msg.Role, msg.Content, msg.ContentParts, toolCalls, msg.ToolCallID, reasoning, protocol, providerHint, model, scope, msg.Metadata)
 }
 
-func buildProtocolMessageMap(role, content string, contentParts []types.ContentPart, toolCalls []map[string]interface{}, toolCallID string, reasoning *types.ReasoningBlock, protocol string, providerHint string, modelHint string, messageMetadata map[string]interface{}) map[string]interface{} {
-	// contentParts carries structured multimodal content (text + images).
-	// Protocol builders currently still read from messageMetadata for backward
-	// compatibility; a future refactor will migrate them to use contentParts
-	// directly, eliminating the metadata sideband for images.
-	_ = contentParts
-
+func buildProtocolMessageMap(role, content string, contentParts []types.ContentPart, toolCalls []map[string]interface{}, toolCallID string, reasoning *types.ReasoningBlock, protocol, providerHint, modelHint, replayScope string, messageMetadata map[string]interface{}) map[string]interface{} {
 	normalizedProtocol := strings.ToLower(strings.TrimSpace(protocol))
+	// Signed blocks belong to the concrete route, not just its alias. A
+	// scoped response must also degrade on an unresolved target. Checkpoints
+	// have a separate scope check in RequestView.Project.
+	foreign := false
+	if reasoning != nil {
+		source, _ := reasoning.Metadata[providercompat.NativeReplayScopeKey].(string)
+		// Older checkpoints were stamped on the message, not the block.
+		if source == "" && messageMetadata["compact_mode"] == "native" && messageMetadata["context_stage"] == "compaction" {
+			source, _ = messageMetadata["compact_replay_scope"].(string)
+		}
+		switch reasoning.Format {
+		case "openai_responses", "anthropic_thinking", "gemini_thought":
+			// A route with a known account must never adopt an unbound
+			// historical signature merely because the provider name matches.
+			foreign = source != replayScope
+		default:
+			foreign = source != "" && source != replayScope
+		}
+		if foreign && normalizedProtocol != "gemini" {
+			reasoning = nil
+		}
+	}
+	// Preserve ordered text boundaries (e.g. AGENTS.md then environment).
+	// OpenAI-compatible text-only endpoints retain an explicit flat fallback.
+	// With no fallback the parts themselves are the only copy of the input.
+	if role == "user" && len(contentParts) > 0 && len(toolCalls) == 0 && toolCallID == "" && len(ExtractLocalInputImages(messageMetadata)) == 0 {
+		if msg := userTextPartsMessage(normalizedProtocol, content, contentParts); msg != nil {
+			return msg
+		}
+	}
 	switch normalizedProtocol {
 	case "codex":
 		return buildCodexProtocolMessage(role, content, toolCalls, toolCallID, reasoning, messageMetadata)
 	case "anthropic":
 		return buildAnthropicProtocolMessage(role, content, toolCalls, toolCallID, reasoning, messageMetadata)
 	case "gemini":
+		if foreign || providercompat.GeminiReplayRouteChanged(reasoning, providerHint, modelHint) {
+			// Rebuild from portable text and calls, retaining only the wire
+			// IDs from the original parts. These maps are freshly encoded;
+			// the signed history stays intact if the route switches back.
+			ids := geminiFunctionCallIDs(reasoning.Metadata[reasoningMetadataGeminiPartsKey])
+			if len(ids) == len(toolCalls) {
+				for i, id := range ids {
+					toolCalls[i]["id"] = id
+				}
+			}
+			reasoning = nil
+		}
 		return buildGeminiProtocolMessage(role, content, toolCalls, toolCallID, reasoning, messageMetadata)
 	default:
 		return buildOpenAIProtocolMessage(role, content, toolCalls, toolCallID, reasoning, providerHint, modelHint, messageMetadata)
 	}
+}
+
+func userTextPartsMessage(protocol, content string, parts []types.ContentPart) map[string]interface{} {
+	if protocol != "codex" && protocol != "anthropic" && protocol != "gemini" && !(protocol == "openai" && content == "") {
+		return nil
+	}
+	texts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.Type != types.ContentPartText || strings.TrimSpace(part.Text) == "" {
+			return nil
+		}
+		texts = append(texts, part.Text)
+	}
+	// A fallback or truncation may have replaced Content after composition.
+	// Never reintroduce stale text from a previous projection.
+	if content != "" && strings.Join(texts, "\n\n") != content {
+		return nil
+	}
+	blocks := make([]map[string]interface{}, 0, len(texts))
+	for _, text := range texts {
+		block := map[string]interface{}{"text": text}
+		switch protocol {
+		case "codex":
+			block["type"] = "input_text"
+		case "anthropic", "openai":
+			block["type"] = "text"
+		}
+		blocks = append(blocks, block)
+	}
+	if protocol == "gemini" {
+		return map[string]interface{}{"role": "user", "parts": blocks}
+	}
+	return map[string]interface{}{"role": "user", "content": blocks}
 }
 
 func buildOpenAIProtocolMessage(role, content string, toolCalls []map[string]interface{}, toolCallID string, reasoning *types.ReasoningBlock, providerHint string, modelHint string, messageMetadata map[string]interface{}) map[string]interface{} {
@@ -1475,6 +1568,14 @@ func anthropicToolUseBlock(toolCall map[string]interface{}) map[string]interface
 	}
 }
 
+func geminiFunctionResponsePart(name, id, content string) map[string]any {
+	response := map[string]any{"name": name, "response": map[string]any{"content": content}}
+	if id = strings.TrimSpace(id); id != "" {
+		response["id"] = id
+	}
+	return map[string]any{"functionResponse": response}
+}
+
 func buildGeminiProtocolMessage(role, content string, toolCalls []map[string]interface{}, toolCallID string, reasoning *types.ReasoningBlock, messageMetadata map[string]interface{}) map[string]interface{} {
 	// Host context (e.g. observations appended after compaction) is input,
 	// not model prefill. Classify by metadata, never by quoted headings.
@@ -1503,21 +1604,15 @@ func buildGeminiProtocolMessage(role, content string, toolCalls []map[string]int
 		}
 	}
 	if !isAssistant {
-		// Gemini function responses are sent as a user Content part. The
-		// function name is the correlation key; Gemini does not require an id.
+		// Name alone cannot correlate two parallel calls to the same tool.
 		if strings.EqualFold(strings.TrimSpace(role), "tool") || strings.EqualFold(strings.TrimSpace(role), "function") {
 			name, _ := stringMetadataValue(messageMetadata, "tool_name")
 			if name == "" {
 				name = strings.TrimSpace(toolCallID) // legacy histories may only retain the call id
 			}
 			return map[string]interface{}{
-				"role": "user",
-				"parts": []map[string]interface{}{{
-					"functionResponse": map[string]interface{}{
-						"name":     name,
-						"response": map[string]interface{}{"content": content},
-					},
-				}},
+				"role":  "user",
+				"parts": []map[string]any{geminiFunctionResponsePart(name, toolCallID, content)},
 			}
 		}
 		// User message

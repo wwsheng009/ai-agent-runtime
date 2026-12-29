@@ -221,15 +221,36 @@ func TestResponsesCancelQueue(test *testing.T) {
 	}
 }
 
+// A server write can finish before the client's response.create write returns.
+// Cancelling during that write correctly retires the socket without interrupting.
+// These cases exercise cancellation after the client has accepted the response ID.
+func startInterruptibleResponse(t *testing.T, ctx context.Context, runtime *LLMRuntime) <-chan error {
+	t.Helper()
+	created := make(chan struct{}, 1)
+	ctx = WithHTTPDebugReporter(ctx, func(e HTTPDebugEvent) {
+		if e.TransportEvent == "read" && e.TransportEventName == "response.created" && e.HasResponseID {
+			created <- struct{}{}
+		}
+	})
+	result := make(chan error, 1)
+	go func() { result <- sampleResponses(ctx, runtime, "direct-aggregate", "turn") }()
+	select {
+	case <-created:
+	case err := <-result:
+		t.Fatalf("request ended before response.created: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("client did not receive response.created with an ID")
+	}
+	return result
+}
+
 func checkResponsesCancelQueue(test *testing.T, terminal, order string) {
-	sent := make(chan struct{})
 	received := make(chan map[string]any, 1)
 	server := llmtest.NewResponses(test, func(conn *websocket.Conn, index int) bool {
 		if index > 1 {
 			return conn.WriteMessage(websocket.TextMessage, llmtest.Completed(index)) == nil
 		}
 		conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"first"}}`))
-		close(sent)
 		var interrupt map[string]any
 		if conn.ReadJSON(&interrupt) != nil {
 			return false
@@ -246,13 +267,7 @@ func checkResponsesCancelQueue(test *testing.T, terminal, order string) {
 	tracker := NewAttemptUsageTracker()
 	ctx, cancel := context.WithCancel(WithAttemptUsageTracker(test.Context(), tracker))
 	defer cancel()
-	result := make(chan error, 1)
-	go func() { result <- sampleResponses(ctx, runtime, "direct-aggregate", "turn") }()
-	select {
-	case <-sent:
-	case <-time.After(2 * time.Second):
-		test.Fatal("missing create")
-	}
+	result := startInterruptibleResponse(test, ctx, runtime)
 	wait, stop := context.WithTimeout(test.Context(), 50*time.Millisecond)
 	defer stop()
 	require.Error(test, sampleResponses(wait, runtime, "direct-aggregate", "turn"))
@@ -274,19 +289,17 @@ func checkResponsesCancelQueue(test *testing.T, terminal, order string) {
 func TestResponsesIncompleteCancelRetires(test *testing.T) {
 	for _, kind := range []string{"wrong-id", "only-ack", "only-terminal", "failed", "incomplete", "refused", "duplicate-ack"} {
 		test.Run(kind, func(test *testing.T) {
-			sent := make(chan struct{})
 			received := make(chan bool, 1)
 			server := llmtest.NewResponses(test, func(conn *websocket.Conn, index int) bool {
 				if index > 1 {
 					return conn.WriteMessage(websocket.TextMessage, llmtest.Completed(index)) == nil
 				}
 				conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"first"}}`))
-				close(sent)
 				var interrupt map[string]any
 				if conn.ReadJSON(&interrupt) != nil {
 					return false
 				}
-				received <- interrupt["type"] == "response.interrupt"
+				received <- interrupt["type"] == "response.interrupt" && interrupt["response_id"] == "first"
 				if kind == "only-terminal" {
 					return conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"first"}}`)) == nil
 				}
@@ -310,13 +323,7 @@ func TestResponsesIncompleteCancelRetires(test *testing.T) {
 			runtime := responsesRuntime(test, server, "direct-aggregate", fullResponsesConfig())
 			ctx, cancel := context.WithCancel(test.Context())
 			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- sampleResponses(ctx, runtime, "direct-aggregate", "turn") }()
-			select {
-			case <-sent:
-			case <-time.After(2 * time.Second):
-				test.Fatal("missing create")
-			}
+			result := startInterruptibleResponse(test, ctx, runtime)
 			cancel()
 			require.Error(test, <-result)
 			select {
