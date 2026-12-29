@@ -81,20 +81,34 @@ type Decision struct {
 	Status goal.Status
 }
 
+// HasActiveGoal reports whether this snapshot contains a goal eligible for work.
+func (view View) HasActiveGoal() bool {
+	return view.HasGoal && view.Goal != nil && view.Goal.Status == goal.StatusActive
+}
+
+// DeferReason returns the first gate that takes priority over goal state.
+// Hosts can skip capability checks while another interaction owns the turn.
+func (view View) DeferReason() string {
+	if reason := strings.TrimSpace(view.HostGateReason); reason != "" {
+		return reason
+	}
+	if strings.TrimSpace(view.DisarmedReason) != "" {
+		return "goal_disarmed"
+	}
+	if view.QueuedInput {
+		return "queued_input"
+	}
+	if view.PendingInteraction {
+		return "pending_interaction"
+	}
+	return ""
+}
+
 // Decide applies the shared priority order. It must stay pure: no reads, no
 // persistence, no side effects.
 func Decide(view View) Decision {
-	if reason := strings.TrimSpace(view.HostGateReason); reason != "" {
+	if reason := view.DeferReason(); reason != "" {
 		return Decision{Action: ActionDefer, Reason: reason}
-	}
-	if reason := strings.TrimSpace(view.DisarmedReason); reason != "" {
-		return Decision{Action: ActionDefer, Reason: "goal_disarmed"}
-	}
-	if view.QueuedInput {
-		return Decision{Action: ActionDefer, Reason: "queued_input"}
-	}
-	if view.PendingInteraction {
-		return Decision{Action: ActionDefer, Reason: "pending_interaction"}
 	}
 	if !view.HasGoal || view.Goal == nil {
 		return Decision{Action: ActionStop, Reason: "goal_missing"}

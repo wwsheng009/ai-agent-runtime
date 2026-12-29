@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimegoal "github.com/wwsheng009/ai-agent-runtime/internal/goal"
+	"github.com/wwsheng009/ai-agent-runtime/internal/profile"
+	"github.com/wwsheng009/ai-agent-runtime/internal/profileinput"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -183,6 +186,72 @@ func TestSendMessage_DoesNotAutoContinueInactiveGoal(t *testing.T) {
 	if executor.continued {
 		t.Fatal("expected no hidden continuation for paused goal")
 	}
+}
+
+func TestSendMessage_MinimalProfileWarnsOnlyForActiveGoal(t *testing.T) {
+	root := t.TempDir()
+	if _, _, err := profile.EnsureBuiltinProfiles(root, false); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := profile.Resolve(profile.ResolveOptions{Root: filepath.Join(root, "minimal")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := profileinput.BuildResolvedAgentInputs(profileinput.AdaptFromProfile(resolved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, cleanup := newGoalCommandTestSession(t)
+	defer cleanup()
+	registerGoalFunctions(session)
+	session.ToolPolicy = inputs.ToolPolicy
+	executor := &fakeChatExecutor{output: "initial response"}
+	session.ChatExecutor = executor
+	session.goalMaxContinuations = 1
+	if chatToolAllowedByPolicy(session, updateGoalFunctionName) {
+		t.Fatal("minimal profile must restrict update_goal")
+	}
+
+	send := func(wantReason string, wantWarnings int) {
+		t.Helper()
+		output := captureStdout(t, func() {
+			if _, err := sendMessage(session, "status"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got := strings.Count(output, "[goal] 自动续跑已禁用"); got != wantWarnings {
+			t.Errorf("warnings = %d, want %d for %s: %q", got, wantWarnings, wantReason, output)
+		}
+		decision, err := shouldAutoContinueActiveGoalDecision(session)
+		if err != nil || decision.Continue || decision.Reason != wantReason {
+			t.Errorf("error recovery probe = %+v, %v, want stop for %s", decision, err, wantReason)
+		}
+		if executor.continued {
+			t.Fatal("restricted profile must not submit hidden turns")
+		}
+	}
+	send("goal_missing", 0)
+	session.setQueuedInputDrainActive(true)
+	send("queued_input", 0)
+	if session.goalKickPending.Load() {
+		t.Fatal("queued input without a goal must not schedule a continuation")
+	}
+	session.setQueuedInputDrainActive(false)
+	if _, _, err := setGoalCore(session, "verify the fix"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyGoalStatusChange(session, runtimegoal.StatusPaused, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	send("goal_paused", 0)
+	if _, err := applyGoalStatusChange(session, runtimegoal.StatusActive, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	disarmGoalContinuationAfterRestore(session)
+	send("goal_disarmed", 0)
+	rearmGoalContinuation(session, "test")
+	send("update_goal_unavailable", 1)
+	send("update_goal_unavailable", 0)
 }
 
 func TestSendMessage_MissingGoalDoesNotMaskInitialTurnError(t *testing.T) {

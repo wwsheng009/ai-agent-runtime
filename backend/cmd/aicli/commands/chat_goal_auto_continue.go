@@ -42,12 +42,6 @@ const (
 	goalBudgetWrapUpPrompt      = runtimegoal.BudgetWrapUpPrompt
 )
 
-type goalAutoContinuationDecision struct {
-	Continue   bool
-	Reason     string
-	GoalStatus runtimegoal.Status
-}
-
 func maybeAutoContinueActiveGoal(ctx context.Context, session *ChatSession, executor aicliChatExecutor) error {
 	if session == nil || executor == nil {
 		return nil
@@ -239,7 +233,7 @@ func maybeAutoContinueActiveGoal(ctx context.Context, session *ChatSession, exec
 			// 用户「继续」rearm 后收尾决策撞上 draining 瞬时态被跳过，续跑永久
 			// 不启动。kick 的消费门（queued=0 且非 draining）保证不会抢在真实
 			// 排队输入之前。
-			if decision.Reason == "queued_input" && !session.goalKickPending.Load() {
+			if decision.Reason == "queued_input" && view.HasActiveGoal() && !session.goalKickPending.Load() {
 				session.goalKickPending.Store(true)
 				session.goalKickHoldNoted.Store(false)
 				writeSessionDebugInfo(session, "[goal] continuation deferred reason=queued_input; kick re-armed", false)
@@ -689,9 +683,6 @@ func goalDriverHostGateReason(session *ChatSession) (string, error) {
 	if session.SessionManager == nil {
 		return "session_manager_missing", nil
 	}
-	if !canCurrentChatPathUpdateGoal(session) {
-		return "update_goal_unavailable", nil
-	}
 	return "", nil
 }
 
@@ -735,39 +726,24 @@ func buildGoalDriverView(session *ChatSession, continuationCount, noProgressStri
 	}
 	view.Goal = goal
 	view.HasGoal = ok
-	if ok && goal != nil {
-		view.BudgetExhausted = runtimegoal.BudgetExhausted(goal)
+	view.BudgetExhausted = runtimegoal.BudgetExhausted(goal)
+	// Restricted profiles can omit update_goal. Only probe it when an
+	// active goal could run, so ordinary turns never consume the warning.
+	if view.HasActiveGoal() && view.DeferReason() == "" && !canCurrentChatPathUpdateGoal(session) {
+		view.HostGateReason = "update_goal_unavailable"
 	}
 	return view, nil
 }
 
-func shouldAutoContinueActiveGoalDecision(session *ChatSession) (goalAutoContinuationDecision, error) {
-	reason, err := goalDriverHostGateReason(session)
-	if err != nil || reason != "" {
-		return goalAutoContinuationDecision{Reason: reason}, err
-	}
-	if session.goalContinuationDisarmed.Load() {
-		return goalAutoContinuationDecision{Reason: "goal_disarmed"}, nil
-	}
-	if queuedCount, draining := queuedInteractiveInputState(session); queuedCount > 0 || draining {
-		return goalAutoContinuationDecision{Reason: "queued_input"}, nil
-	}
-	if sessionChatHasPendingInteraction(session) {
-		return goalAutoContinuationDecision{Reason: "pending_interaction"}, nil
-	}
-	goal, ok, err := currentSessionGoal(session)
+func shouldAutoContinueActiveGoalDecision(session *ChatSession) (runtimegoal.ContinuationDecision, error) {
+	view, err := buildGoalDriverView(session, 0, 0, false, false)
 	if err != nil {
-		return goalAutoContinuationDecision{}, err
+		return runtimegoal.ContinuationDecision{}, err
 	}
-	if !ok || goal == nil {
-		return goalAutoContinuationDecision{Reason: "goal_missing"}, nil
+	if reason := view.DeferReason(); reason != "" {
+		return runtimegoal.ContinuationDecision{Reason: reason}, nil
 	}
-	decision := runtimegoal.EvaluateGoalContinuation(goal, ok)
-	return goalAutoContinuationDecision{
-		Continue:   decision.Continue,
-		Reason:     decision.Reason,
-		GoalStatus: decision.GoalStatus,
-	}, nil
+	return runtimegoal.EvaluateGoalContinuation(view.Goal, view.HasGoal), nil
 }
 
 // sessionChatHasPendingInteraction reports whether the local actor currently
