@@ -804,8 +804,8 @@ func TestResolveConfiguredSkillDirs_ResolvesUpwardRelativePaths(t *testing.T) {
 }
 
 func TestInitSkillFunctions_LoadsImagegenSkillWithResolvedPaths(t *testing.T) {
-	t.Setenv("CODEX_04_API_KEYS", "test-key")
-	t.Setenv("CODEX_04_BASE_URL", "https://example.com")
+	previous := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	homeRoot := filepath.Join(t.TempDir(), "home")
 	t.Setenv("HOME", homeRoot)
 	t.Setenv("USERPROFILE", homeRoot)
@@ -829,7 +829,27 @@ func TestInitSkillFunctions_LoadsImagegenSkillWithResolvedPaths(t *testing.T) {
 		}
 	})
 
-	if _, err := config.InitGlobalConfig(filepath.Join("configs", "config.yaml")); err != nil {
+	// The checked-in skill requires a registered images/generations tool.
+	// Never depend on the developer's enabled providers or credentials.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	const fixture = `providers:
+  items:
+    test_image:
+      enabled: true
+      type: openai
+      base_url: https://example.invalid
+      api_key: test-key
+      default_model: gpt-image-2
+      supported_models: [gpt-image-2]
+      model_capabilities:
+        gpt-image-2:
+          native_tools:
+            images_generations_api: true
+`
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.InitGlobalConfig(path); err != nil {
 		t.Fatalf("InitGlobalConfig failed: %v", err)
 	}
 
