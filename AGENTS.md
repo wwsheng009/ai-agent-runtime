@@ -48,3 +48,7 @@ Windows 上常见的限制分层如下：
 - 长命令后台执行：参考 [backend/internal/background/detached.go](E:/projects/ai/ai-agent-runtime/backend/internal/background/detached.go) 的 runner 文件模式。
 - 重启或启动脚本：一旦脚本长度开始膨胀，改成脚本文件，不继续叠加 `-Command` 字符串。
 - 如果某个工具是否经过 `cmd.exe` 不够确定，按更保守的 `8191` 规则处理，不要赌实现细节。
+
+## 开发与验证流程
+
+1. **在同一会话里完成开发和验证**。每个独立会话都要完成真实的端到端编程任务，从改代码到跑测试。至少 2 轮用户对话，助手回复和工具调用合计至少 15 轮。单轮问答、只查一行或不用工具的短活并入主会话，不要单独开会话或刻意凑轮数。

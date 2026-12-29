@@ -11,9 +11,20 @@
 规则发生冲突时，按以下优先级执行：
 
 1. 安全、数据完整性和用户明确要求；
-2. 仓库根目录及更近目录中的 `AGENTS.md`；
+2. 会话加载的用户级和工作区级 `AGENTS.md` 约束；
 3. 本文档；
 4. 模块已有惯例和历史实现。
+
+### 1.1 AGENTS.md 加载规则
+
+- 先加载用户目录 `~/.aicli/AGENTS.md`（用户目录由 `os.UserHomeDir()` 确定），再追加工作区父目录链中的各级 `AGENTS.md`；工作区内按父目录在前、当前目录在后的顺序叠加。
+- 显式传入的 `workspace_path` 优先于会话绑定的工作区路径；未提供工作区路径时，共享 loader 仍会加载用户级文件。
+- 只识别 `AGENTS.md`，不读取 `AGENTS.override.md`，也不再保留同目录 override 优先的选择逻辑。
+- 用户级与工作区级文件不是二选一；同一路径只加载一次，空文件和缺失文件跳过。
+- 全部指令正文共享默认 `12 KiB` 字节预算（不含标题和来源路径），按加载顺序消耗；超出预算时保持 UTF-8 边界截断，截断提示也计入预算。
+- 本地 CLI 与 runtime API 使用同一 loader；CLI `/status` 按加载顺序列出该 loader 当前发现且预算内非空的全部来源路径。
+
+以上说明的是文件加载与追加顺序，不将“先加载”视为额外的指令优先级，也不替换 Profile 提示词。
 
 ## 2. 仓库结构
 
@@ -35,8 +46,7 @@
 
 标准后端模块以 `backend/go.mod` 为准：
 
-- Go：`1.24.0`
-- 推荐 toolchain：`go1.24.2`
+- 最低 Go 版本为 `1.26.0`。标准发布从 [backend/go.mod](../backend/go.mod) 的 `go` 指令选择工具链，见 [发布工作流](../.github/workflows/release-aicli.yml)。
 - 默认构建：无 `win7compat` tag
 
 ```bash
@@ -76,7 +86,7 @@ Win7 兼容代码与构建资产已全部合入 `main`，以 `main` 为唯一事
 
 | 分支 | 职责 | 构建隔离 | 应承载的改动 |
 | --- | --- | --- | --- |
-| `main` | 标准系统主线 + Windows 7 兼容 | `backend/go.mod`（Go 1.24）/ `backend/go.win7.mod`（Go 1.21.4、`-tags win7compat`、Windows 7 amd64） | 通用功能、通用修复、现代系统实现、标准发布，以及 Win7 专用 API 回退、旧控制台兼容、依赖降级、配置隔离、适配测试与 Win7 发布 |
+| `main` | 标准系统主线 + Windows 7 兼容 | `backend/go.mod`（Go 1.26.0）/ `backend/go.win7.mod`（Go 1.21.4、`-tags win7compat`、Windows 7 amd64） | 通用功能、通用修复、现代系统实现、标准发布，以及 Win7 专用 API 回退、旧控制台兼容、依赖降级、专用运行配置、适配测试与 Win7 发布 |
 | `feat/win7-go120-compat`（历史遗留） | 原 Win7 适配分支，代码已全部合入 `main`，两分支 Win7 资产零差异；仅保留用于历史发布与追溯 | — | 不再承载新改动 |
 
 边界要求：
@@ -237,14 +247,14 @@ Windows 7 适配代码直接维护在 `main`，以 `win7compat` build tag 隔离
 | 现代系统默认实现 | `main`（`!win7compat` 变体） | 现代 Windows API、当前 Go 工具链实现 |
 | Windows 7 专用实现与回退 | `main`（`win7compat` 变体） | 缺失 Win32 API 的替代实现、旧 Console/PTY 处理 |
 | Go 1.21 或兼容依赖调整 | `main`（`go.win7.mod` 依赖图） | 替代 Go 1.22+ API、依赖降级、兼容 shim |
-| Win7 配置、会话、打包与验证 | `main` | `runtime.win7.yaml`、独立 session DB、Win7 workflow |
+| Win7 配置、会话、打包与验证 | `main` | `runtime.win7.yaml`、共享会话数据库、Win7 workflow |
 
 推荐实现方式：
 
 - 通用接口和平台无关逻辑放在通用实现（`!win7compat`），Win7 只增加或替换平台实现。
 - 优先使用 `//go:build win7compat` 与 `//go:build !win7compat` 成对隔离实现，避免在通用热路径中散布大量运行时版本判断。
 - 文件名可以表达 Win7 语义，但真正的编译隔离必须依赖 build constraint；`_win7.go` 不是 Go 内建的 GOOS 后缀。
-- 禁止在 Win7 路径中引入 Go 1.21+ 标准库 API、要求更高 Go 版本的依赖，或 Windows 7 不提供的系统 API。
+- 禁止在 Win7 路径中引入 Go 1.21.4 不支持的标准库 API、要求更高 Go 版本的依赖，或 Windows 7 不提供的系统 API。
 - Win7 适配不得通过删除标准版功能来实现。必要时定义共同接口，并分别维护标准实现和 Win7 回退实现。
 - 共享的 Win7 构建基础设施（workflow、`go.win7.mod`）维护在 `main`，但平台实现差异必须隔离在 `win7compat` build tag 变体中，不得进入标准构建热路径。
 
@@ -278,9 +288,9 @@ CGO_ENABLED=0
 | 构建 | 配置 | CLI 配置 | Runtime 配置 | Session 数据库 |
 | --- | --- | --- | --- | --- |
 | 标准 | `config.yaml` | `aicli.yaml` | `runtime.yaml` | `session_history.sqlite` |
-| Win7 | `config.win7.yaml` | `aicli.win7.yaml` | `runtime.win7.yaml` | `session_history_win7.sqlite` |
+| Win7 | `config.yaml` | `aicli.yaml` | `runtime.win7.yaml` | `session_history.sqlite` |
 
-新增默认路径时，应同时检查标准和 Win7 profile，防止两个构建写入同一持久化文件。
+两种构建共享用户引导配置和默认会话库。调整路径时同时检查 [Win7 默认值](../backend/internal/aiclipaths/profile_win7.go) 和 [运行配置示例](../backend/configs/runtime.win7.yaml)。
 
 ### 8.4 验证命令
 
@@ -336,7 +346,7 @@ go test ./... -count=1   # 标准依赖图回归
 - 同步更新服务端、客户端、恢复/重放逻辑和文档；
 - 测试成功、失败、取消、超时、重复投递和恢复场景。
 
-当前 HTTP 路由以 `backend/internal/api/skills/handler.go` 为事实来源。
+核对 HTTP 路由请查 [runtimeapi.Handler.RegisterRoutes](../backend/internal/api/runtimeapi/handler.go) 和 [runtime-server 追加注册的路由](../backend/cmd/runtime-server/main.go)。
 
 ### 9.2 配置
 

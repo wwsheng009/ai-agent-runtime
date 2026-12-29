@@ -47,7 +47,10 @@ RoleSpec → TeamTemplate → TeamRun
 | 前端 Team 及相关回归 | 76 个文件，494 项通过 |
 | 拆分向导和运行监控模块后的定向复测 | 17 个文件，84 项通过 |
 | 事件契约、历史挂起事件、模型配置等增量复测 | 8 个文件，102 项通过。各轮前端用例有重叠，不能累加 |
-| 前端完整 lint 与生产构建 | 均通过。ESLint、i18n、备份、行数与消息样式检查通过。Vite 提示部分语言资源同时使用静态和动态导入 |
+| 前端最终定向复测 | `fcheck6`：25 个文件、188 项全部通过；与前述各轮覆盖有重叠，不能累加 |
+| 前端 ESLint 与独立检查 | `flint4` 通过；最后一轮 `flint6` 退出码 134，日志为 Node `Zone Allocation failed` 的进程内存错误。独立串行 ESLint 分批覆盖全部 1,831 个文件且均通过；i18n（1,175 个文件）、备份（1,873 个文件）和消息 token（45 个文件）检查通过，但 `verify:lines` 仍失败：`src/lib/parked-turn/events.ts` 有 566 个非空行，因此当前工作树的完整 `npm.cmd run lint` 不记为通过 |
+| 前端生产构建 | `fbuild4`、`fbuild6` 均退出码 0；Vite 保留部分语言资源同时静态/动态导入及 chunk 体积警告 |
+| 全仓 Go 短测试 | `go test -short -p 1 ./...` 单次退出码 1：223 个包通过、26 个包无用例；`runtimeapi` 与 `baselinesql` 受到 Windows 分页空间/内存限制影响。后续 `baselinesql` 单包通过，`runtimeapi` 的失败批次经 60/60 分批补验通过，但没有把分批结果写成全仓单次通过 |
 | 补充定向验证 | 事件契约、运行状态、工具结果、记忆阈值、配置、SQLite 事务与 Gemini schema 通过 |
 
 ## 5. 复验命令
@@ -63,6 +66,7 @@ go test -p 1 -count=1 -v ./internal/pty
 go test -p 1 -timeout 20m -count=1 ./internal/team ./internal/runsupervisor ./internal/toolbroker ./internal/api/runtimeapi ./cmd/aicli/commands
 go test -p 1 ./internal/architecture -run TestArchitectureInvariants -count=1 -args -arch-strict
 go build -p 1 ./...
+$env:GOMEMLIMIT = '480MiB'
 go test -short -p 1 ./...
 go vet -p 1 ./...
 go run -p 1 ./scripts/team-goal-driven-live-e2e.go --provider magpie --model opencode-go/deepseek-v4.1-flash --reasoning high
