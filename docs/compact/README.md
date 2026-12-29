@@ -126,21 +126,24 @@ providers:
 3. 精确模型不存在时回退到 `*`。
 4. 如果配置了 `auto_compact_token_limit`，直接使用它。
 5. 否则如果配置了 `max_context_tokens`，按 `max_context_tokens * auto_compact_ratio` 计算。
-6. 如果 `auto_compact_ratio` 未配置或非法，默认使用 `0.9`。
+6. 如果 `auto_compact_ratio` 未配置或不在 `(0, 1)` 内，[compactruntime](../../backend/internal/compactruntime/runtime.go) 默认使用 `0.8`。上例中的 `0.9` 是显式配置。
 
 也就是说，默认触发线是：
 
-`max_context_tokens * 90%`
+`floor(max_context_tokens * 80%)`。若实际输入预算更低，触发线还会下调。
 
 ### 按计数触发
 
-`auto_compact_round_limit` 是可选的模型级计数阈值。它和 token/比例阈值共用同一套压缩适配层；达到阈值后，在下一次模型请求前压缩，而不是在工具调用本身发生时压缩。
+`auto_compact_round_limit` 是模型级阈值。达到上限后，在**下一次业务请求前**判断压缩；若助手发出工具调用，先收齐这一批结果，再检查续请求。上限为 `0` 或未配置时关闭计数触发并隐藏该段进度，不影响 token 阈值。
 
-- `auto_compact_round_mode: turn`（省略时的默认值）：按压缩检查点之后的用户消息计数。工具调用、工具返回和压缩摘要不增加轮次。
-- `auto_compact_round_mode: request`：按该 provider/model 在本会话中成功完成的模型请求计数。带工具的回合每次实际发给模型的请求各计一次；失败请求、工具调用本身和摘要请求不计入。
-- 计数保存在会话上下文中，按 provider/model 分开维护，续接 SQLite 会话后继续生效；压缩成功后只重置对应模型的本地计数和 generation。
-- 该计数由客户端维护，不代表上游 API 配额、账单或限流窗口。
-- 计数阈值为 `0` 或未配置时关闭该触发器；它不影响 `auto_compact_ratio`、`auto_compact_token_limit` 或原生协议压缩能力。
+| `auto_compact_round_mode` | 当前窗口的计数单位 | 示例（上限 80） |
+| --- | --- | --- |
+| `turn`（默认） | 独立用户消息数 + 助手消息数。只有工具调用的助手消息也算 1 条；系统指令、环境、摘要、工具结果不计 | `[3+2] 5/80 turn` |
+| `request` | 当前 provider/model 成功的用户请求数 + 助手续请求数。传输重试、流片段、失败调用和内部摘要不另计 | `[1+1] 2/80 req` |
+
+例如一次提交 3 条用户消息，助手调用两个工具后再回复一次，即为表中两种读数。状态栏只显示当前模式；空间不足或旧记录拆分未知时只显示总数。这不是上游配额。
+
+切换模型只换请求计数桶。**会话压缩提交**才开启新窗口：所有模型的旧桶一起失效，`turn` 从实际保留的对话重新计算。保留尾部已达上限时，不因同一水位再次触发。若用户请求在旧窗口已成功，新窗口的第一次工具续接是 `[0+1] 1/80 req`，不能因保留用户原文再加 1。SQLite 恢复读取当前窗口，不扫描旧日志累计。详见[窗口计数与双模型验证](../plan/aicli-request-progress-20261229.md)。
 
 ### Prompt 预算与 context manager
 
@@ -159,7 +162,7 @@ providers:
 1. 如果配置了 `context.maxPromptTokens`，它表示用户显式硬上限，优先级最高。
 2. 否则如果模型 capability 配置了 `auto_compact_token_limit`，使用该值。
 3. 否则如果模型 capability 配置了 `max_context_tokens`，按 `max_context_tokens * auto_compact_ratio` 计算。
-4. 否则如果 provider 暴露了 `MaxContextTokens`，按 provider context limit 的默认比例 `0.9` 计算。
+4. 否则如果 provider 暴露了 `MaxContextTokens`，[ReAct 预检](../../backend/internal/agent/loop.go) 按 provider context limit 的默认比例 `0.8` 计算。
 5. 最后才使用 `context.fallbackMaxPromptTokens`；如果该配置为空，则使用内置默认 `32000`。
 
 Provider 未返回 usage 时的兜底估算使用 `internal/tokenestimate`：按字符类别（ASCII 词、数字、符号串、空白、CJK/假名/谚文、西里尔、其它文字、emoji）分别定价，常量对齐 tiktoken `cl100k_base`/`o200k_base` 与 Anthropic tokenizer 的实测比例（校准语料平均相对误差约 12–14%）；消息框架按 OpenAI cookbook 公式（每条 3 + name 1 + 回复引导 3）。provider 返回的 `prompt_tokens`/`input_tokens` 始终优先，估算只用于缺失时的门禁与快照。
@@ -177,9 +180,9 @@ context:
 
 fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript：
 
-- **写入点只有一个**：替换 history 的压缩边界。`compactruntime` 的
-  `saveSummaryCheckpoint` 在 checkpoint 落库成功后调用
-  `contextmgr.Manager.PersistCompactionFacts`，把这段被销毁历史里的声明式内容交给账本。
+- **只在替换历史提交后写账本**：`compactruntime` 通过
+  `contextmgr.Manager.PrepareCompactionLedger` 准备检查点和事实。
+  宿主提交新窗口后才调用 `Result.PublishCommitted()`；丢弃候选不会发布这些内容。
   工具调用不再写入账本——工具执行属于过程产物：压缩前它原样在 tool result 里，
   压缩后其结论由 summary 承载（模型摘要 prompt 已要求 decisions / constraints /
   critical references / pitfalls / remaining work），超大原文由 artifact 归档 +
@@ -203,13 +206,14 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
 - **增量下发**：transcript 中仍存在的 `fact_ledger` 消息已宣告过的 fact id 会被跳过
   （`announcedFactIDs`），携带它的那条消息自身被压缩掉后才重新宣告。
 
-两条压缩路径都在边界写入声明式残留：
+同一候选的发布回调只执行一次。配置持久化账本时，SQLite 会话存储将待交付内容与新窗口写入同一事务。
+如果进程在交付完成前退出，[账本队列](../../backend/internal/chat/compact_ledger_outbox.go)会在下次使用同一会话时核对用户、会话代数和目标存储，匹配后重试，成功才删除记录。
+内存存储不提供跨进程恢复。项目记忆刷新使用[独立队列](../../backend/internal/chat/compact_refresh_outbox.go)。
 
-- `summary`：`SummaryAdapter.saveSummaryCheckpoint` 落库成功后，整段被替换的 history 交给
-  `PersistCompactionFacts`。
+- `summary`：新建摘要检查点时，从参与摘要的非系统消息中提取事实。交付时先保存检查点，再追加事实。
 - `native`：provider 只回 projection，客户端看不到摘要正文。`NativeAdapter.Compact` 在
   `mergeDurableWorldState` 之后按消息身份做差集（`droppedCompactionInput`），只把
-  **provider 删掉且没有被 durable 重钉回来**的那些轮次交给 `PersistCompactionFacts`。
+  **provider 删掉且没有被 durable 重钉回来**的那些轮次交给 `PrepareCompactionLedger`。
   provider 保留的轮次不记账（它仍然可见，记账就是重复）；同一边界重复触发也不会堆副本
   （FactID 由 entry SourceHash 稳定派生，落库 `ON CONFLICT DO NOTHING`）。
   回归：`TestMaybeCompactRemoteRecordsDeclarativeResidueOfDroppedTurns`、
@@ -273,7 +277,8 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 - 根据 provider/model capability 解析自动压缩阈值。
 - 判断当前 session 是否达到压缩线。
 - 调用 `SummaryAdapter` 或 `NativeAdapter` 生成 replacement history。
-- 输出压缩结果给调用方，由调用方决定何时安装到 session。
+- 按 `Inputs` 中的消息 ID 找到首条未消费输入，保护从该条开始的整个后缀，包括后续助手消息和工具结果。仅当 `Inputs == nil` 且 `PendingInput` 开启时，才按尾部角色推断末批输入。受保护的消息不进摘要，替换时按原顺序拼回并复核总预算；无可压缩前缀时跳过。
+- 输出候选而非提交回执。宿主先安装并保存新窗口，再发布检查点、事实和记忆刷新；取消或落库失败不发布。
 
 ### 2. 模型摘要压缩（`summary`）
 
@@ -294,7 +299,7 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 - provider 返回 `finish_reason=length` / `max_tokens` / `max_output_tokens*` 时视为摘要被截断，走 deterministic fallback，不把半截摘要替换进历史。
 - `temperature=0`。
 - metadata 带 `internal_operation=compact`。
-- 与 chat 使用相同的 `session_id` / `prompt_cache_key`。
+- 沿用 `session_id`。基础键优先取显式 `PromptCacheKey`，否则和普通 Chat 一样从会话 ID 与当前 epoch 派生。epoch 为 0 时用裸 ID；例如 epoch 为 4 时用 `s#prompt-cache-epoch-4`。压缩准备和自动降级沿用旧代，成功安装后下次发送才进入新代。
 - 这次请求不会写成用户可见会话回合。
 
 #### 本地规则摘要（`deterministic`）
@@ -311,7 +316,7 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 
 继续使用 artifact checkpoint 的 `history_window_summary_segment`，通过 `summary_version`、`summary_scope` 和包含工具参数及元数据的历史指纹判断是否可复用。旧版本摘要仍可作为历史文本读取，但不作为新版缓存命中。
 
-`runtime` 和 `window` 的检查点分开使用。模型摘要只复用来源为 `provider`、历史范围和项目记忆版本均匹配的运行时检查点。本地规则结果不会阻止下一次模型摘要尝试。
+`runtime` 和 `window` 的检查点分开使用。模型摘要只复用来源为 `provider`、历史范围和项目记忆版本均匹配的运行时检查点。还要匹配 `request_scope`，包含运行时实例、基础键、阶段、保留数量、预算、路由能力、历史和工具。实例重建后保守地不复用。本地规则结果不会阻止下一次模型摘要尝试。
 
 ### 4. replacement history 形状
 
@@ -367,15 +372,7 @@ compaction message 的 metadata 包含：
 - 解析完 provider/model、创建 agent 后
 - 生成 `historyForAgent` 之前
 
-当前实现只在真正使用 session history 的请求里触发：
-
-- `session_id + 单条 user message`
-- `session_id + 空 messages`
-
-这样可以保证：
-
-- `SessionActor` 路径和 `agent_chat` 直调路径看到同一份 replacement history。
-- 不会对“客户端自己上传完整 messages 数组”的请求错误修改 session。
+直调路径在指定会话且 `messages` 全部为用户消息时，读取会话历史做自动压缩。预检计入整批新输入，压缩只处理旧历史，随后按新窗口重建请求。HTTP 入口拒绝空 `messages`。包含助手消息的完整历史不走这条会话自动压缩路径；若末条是助手消息，直连回复按续请求记，不重新写入上一条用户问题。
 
 ### 3. 本地 aicli actor host
 
@@ -416,6 +413,7 @@ compaction message 的 metadata 包含：
 - `compacted_messages`
 - `checkpoint_id`
 - `checkpoint_ids`
+- 会话压缩完成：`window_id`、`window_revision`、`retained_turns`、`compact_request_generation` 和本代请求总数及拆分。不要把标题沿袭字段 `compact_generation` 当作请求窗口号。
 
 ## 触发方式
 
@@ -428,7 +426,7 @@ compaction message 的 metadata 包含：
 触发条件：
 
 - 先按 `provider -> model_capabilities -> model` 解析当前模型的压缩阈值
-- 默认阈值为 `max_context_tokens * 0.9`
+- 默认阈值为 `floor(max_context_tokens * 0.8)`
 - 如果配置了 `auto_compact_token_limit`，则优先使用显式值
 - 当历史 token 超过阈值，或达到配置的计数阈值时，自动执行 compact
 
@@ -461,7 +459,8 @@ compaction message 的 metadata 包含：
 
 - `llm.ProviderWrapper` 和 `llm.GatewayClient` 都支持 `POST /v1/responses/compact`
 - 供应商返回的 `compaction` item 持久化为可回放的 assistant message，标记 `compact_mode=native`
-- 后续 Codex 请求会通过 `reasoning_details.metadata.response_output_items` 自动回放 opaque compaction state
+- 同一条检查点保存原生项与从源历史生成的规则摘要。请求投影只选其一，不从密文提取正文。
+- 只有 Codex 且回放范围匹配时才通过 `reasoning_details.metadata.response_output_items` 回放原生压缩项。不同账户、模型、端点或协议使用通用摘要；旧记录缺少可用表示时拒绝投影，不把占位文本当摘要。
 
 ## 已验证范围
 
@@ -470,7 +469,7 @@ compaction message 的 metadata 包含：
 - 精确模型 capability 命中
 - wildcard fallback
 - 显式 `auto_compact_token_limit`
-- 默认 `90%` 比例
+- 默认 `80%` 比例
 - summary checkpoint 复用
 - `SessionActor` 历史替换
 - pending 状态跳过
@@ -483,7 +482,7 @@ compaction message 的 metadata 包含：
 - Codex 原生压缩接口路径构造
 - 远端 `compaction` item 的持久化与回放
 - gateway 路径下的原生协议压缩
-- `native` 和 `summary` 请求都会携带与 chat 相同的 `session_id` / `prompt_cache_key`，避免 compact 请求切到另一条 cache 路由
+- `native` 和 `summary` 使用同一基础键选择逻辑；Gateway 在支持的协议上还会根据实际路由、模型与最终工具声明派生出站键。同键不代表指令、工具和输入前缀相同，更不保证上游命中；应单独检查缓存读取用量是否有上报
 - `summary` 在调用方提供冻结 tool surface 时会保留同一套 `tools`，并设置 `tool_choice=none`，避免 compact 执行工具，同时尽量复用 chat 的 tools 前缀 cache
 
 建议验证命令：
@@ -506,7 +505,7 @@ go test ./internal/llm ./internal/compactruntime ./internal/chat ./internal/api/
 ## 结论
 
 - 触发阈值按具体模型能力解析。
-- 默认阈值是 `max_context_tokens * 0.9`。
+- 默认阈值是 `floor(max_context_tokens * 0.8)`。
 - `context` 只负责保留窗口等上下文治理参数；普通 prompt Build 不会默认 recent-window 裁剪历史。
 - `summary` 和 `native` 都只替换持久化 prompt projection，不覆盖 SQLite canonical transcript。
 - prompt-only preflight 压缩只修改当次发送给模型的 prompt view；只有 session-level compact 成功后才替换并持久化 session history。
