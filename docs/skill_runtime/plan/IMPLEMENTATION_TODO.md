@@ -1,5 +1,7 @@
 # Skills Runtime 实施待办事项
 
+> **历史记录**。本页保留早期开发顺序与阶段结果。当前接口和调用示例请查 [Skill Runtime](../README.md)。
+
 > 基于对 `skills_runtime_design.md` 的审查，生成的实施计划
 > 
 > **生成时间**: 2025-03-07

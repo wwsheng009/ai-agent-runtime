@@ -17,8 +17,8 @@ This guide covers runtime monitoring and operations for search-related skill pla
 
 The related implementation lives in:
 
-- `E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\handler.go`
-- `E:\projects\ai\ai-agent-runtime\backend\internal\observability\metrics.go`
+- `backend/internal/api/runtimeapi/handler.go`
+- `backend/internal/observability/metrics.go`
 
 ## Runtime/Admin Endpoints
 
@@ -198,8 +198,8 @@ skills_runtime:
 
 See:
 
-- `E:\projects\ai\ai-agent-runtime\backend\configs\config.yaml`
-- `E:\projects\ai\ai-agent-runtime\backend\internal\agentconfig\config.go`
+- `backend/configs/config.yaml`
+- `backend/internal/agentconfig/config.go`
 
 ## Suggested Dashboard Blocks
 

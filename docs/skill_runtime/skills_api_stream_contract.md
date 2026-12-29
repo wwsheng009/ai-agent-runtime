@@ -1,7 +1,7 @@
 # Skills API Stream Contract
 
 > 迁移说明（2026-03-30）：
-> - 本文描述的 SSE 契约当前由 `E:\projects\ai\ai-agent-runtime\backend` 中的独立 `runtime-server` 提供
+> - 本文描述的 SSE 契约当前由 `backend` 中的独立 `runtime-server` 提供
 > - `ai-gateway` 已不再挂载 `/api/agent`、`/api/skills`
 
 ## Scope
@@ -11,7 +11,7 @@ This document describes the SSE contract for `POST /api/agent/chat` when:
 - request body includes `"stream": true`, or
 - request header includes `Accept: text/event-stream`
 
-The implementation lives in `E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\handler.go`.
+The implementation lives in `backend/internal/api/runtimeapi/handler.go`.
 
 ## Request Additions
 
@@ -488,7 +488,7 @@ If consumers want to avoid the loop entirely, `Stream.Consume(StreamHandlers{...
 
 Representative tests:
 
-- `internal/api/skills/handler_test.go`
+- `internal/api/runtimeapi/handler_test.go`
 - `TestAgentChat_StreamSSE`
 - `TestAgentChat_StreamSSE_AgentRouteResult`
 - `TestAgentChat_StreamSSE_AgentRouteResult_WithPlanning`

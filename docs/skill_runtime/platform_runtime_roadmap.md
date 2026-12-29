@@ -1,9 +1,6 @@
 # Skill / Agent Platform Roadmap
 
-> 迁移说明（2026-03-30）：
-> - 本文现由 `ai-agent-runtime/docs` 维护
-> - 凡出现旧 `internal/runtime/*` 路径，请按 `backend/internal/*` 理解
-> - 对外主交付面以 `backend/internal/api/skills` 和 `backend/cmd/runtime-server` 为准
+> 早期平台规划，保留用于追溯设计取舍。已实现的接口见 [Skill Runtime](README.md) 和 [RegisterRoutes](../../backend/internal/api/runtimeapi/handler.go)。
 
 ## 定位
 
@@ -172,6 +169,6 @@ coding 只是平台上的一个垂直能力包。
 ## 执行原则
 
 1. 优先强化 `backend/internal/*` 作为可复用平台内核
-2. 保持 `backend/internal/api/skills` 作为稳定交付面
+2. 保持 `backend/internal/api/runtimeapi` 作为稳定交付面
 3. 优先补平台治理与统一抽象，而不是追加 coding-only 复杂度
 4. 把垂直能力包建立在稳定平台内核之上

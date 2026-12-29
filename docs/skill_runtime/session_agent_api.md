@@ -1,9 +1,6 @@
 # Session Agent HTTP API
 
-> 迁移说明（2026-03-30）：
-> - 该 HTTP API 现在由独立 `runtime-server` 提供，代码位于 `E:\projects\ai\ai-agent-runtime\backend`
-> - `ai-gateway` 已不再挂载 `/api/runtime/sessions/{id}/agents*`
-> - 文中示例默认访问 `http://127.0.0.1:8081`
+示例使用监听 `127.0.0.1:8081` 的独立 `runtime-server`。路由见 [RegisterRoutes](../../backend/internal/api/runtimeapi/handler.go)。
 
 ## Scope
 
@@ -19,19 +16,16 @@ This document describes the lightweight child-agent control plane exposed under 
 - `POST /api/runtime/sessions/{id}/agents/{agent_id}/resume`
 - `GET /api/runtime/sessions/{id}/agent-control/mailbox`
 
-实现入口位于：
+实现见 [session_runtime_handlers.go](../../backend/internal/api/runtimeapi/session_runtime_handlers.go) 和 [session_runtime_support.go](../../backend/internal/api/runtimeapi/session_runtime_support.go)。
 
-- `E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\session_runtime_handlers.go`
-- `E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\session_runtime_support.go`
+下列工具用于普通子会话。HTTP 的状态等待、事件游标和父模型收取 Mailbox 报告有各自的语义。父会话可被动接收报告，详见 [Mailbox 运行机制](../architecture/agent-mailbox-runtime.md)。
 
-它们对应运行时里的轻量 agent tools：
-
-- `spawn_agent`
-- `send_input`
-- `wait_agent`
-- `read_agent_events`
-- `close_agent`
-- `resume_agent`
+- `subagent_spawn`
+- `subagent_input`
+- `subagent_wait`
+- `subagent_events`
+- `subagent_close`
+- `subagent_resume`
 
 ## Concepts
 
@@ -476,7 +470,7 @@ curl -sS -X POST "$BASE_URL/api/runtime/sessions/$PARENT_SESSION_ID/agents/$AGEN
 
 - `spawn` 会创建真正的 child session，结果里的 `session_id` 就是后续所有控制操作的主标识。
 - `fork_context=true` 会复制父 session history，但 child 仍然是独立 session。
-- `send_input` 默认不做队列；若 child 正忙且未显式 `interrupt=true`，会返回 `400`。
+- `subagent_input` 默认不做队列；若 child 正忙且未显式 `interrupt=true`，会返回 `400`。
 - `wait` 是轮询语义，不是 SSE 推送；适合做轻量 orchestration barrier。
 - `events` 也是拉模型；推荐使用 `after_seq + wait_ms` 做增量消费。
 - `close` 之后仍可对已有 child session 调 `resume`，前提是底层 session 仍可恢复。
@@ -486,7 +480,7 @@ curl -sS -X POST "$BASE_URL/api/runtime/sessions/$PARENT_SESSION_ID/agents/$AGEN
 常见 `400 Bad Request`：
 
 - 缺少 `id` / `agent_id`
-- `send_input` 缺少 `message`
+- `subagent_input` 缺少 `message`
 - child 正忙但未设置 `interrupt=true`
 - `after_seq` / `limit` / `wait_ms` 非法
 - 自定义 child `session_id` 已存在
@@ -497,35 +491,30 @@ curl -sS -X POST "$BASE_URL/api/runtime/sessions/$PARENT_SESSION_ID/agents/$AGEN
 
 ## Agent Tool Argument Contract (model-facing)
 
-本节记录运行时 agent tools 的参数契约。HTTP endpoint 与工具一一对应（见上文 endpoint summary），但工具层额外做了 fail-closed 校验，避免"参数被静默丢弃"导致 child 拿到空任务或指向错误会话。
+以下参数用于模型调用工具。HTTP 请求体请分别参照上面的端点示例。
 
 ### 通用规则
 
-- 引用已有 child session 的工具（`close_agent` / `resume_agent`）用 `id` 或 `session_id` 定位目标；值必须是 `spawn_agent` / `list_agents` 返回的真实 session id，或 `session_ref_*` handle。
+- 引用已有 child session 的工具（`subagent_close` / `subagent_resume`）用 `id` 或 `session_id` 定位目标；值必须是 `subagent_spawn` / `subagent_list` 返回的真实 session id，或 `session_ref_*` handle。
 - 下面这些取值一律按"未提供"处理并报 `id is required`，不会再去创建或恢复任何会话：
   - 缺键，或 JSON `null`；
   - 从渲染结果里被复制回来的占位文本：`<nil>`、`nil`、`null`、`undefined`（大小写与首尾空格不敏感）。
-- 该规则修掉了一个已知缺陷：`resume_agent {"id": null}` 曾把 `null` 渲染成字面量 `<nil>` 并当成 session id 使用，最终产生名为 `<nil>` 的会话行。需要重新取 id 时先调 `list_agents`。
+- 该规则修掉了一个已知缺陷：`subagent_resume {"id": null}` 曾把 `null` 渲染成字面量 `<nil>` 并当成 session id 使用，最终产生名为 `<nil>` 的会话行。需要重新取 id 时先调 `subagent_list`。
 
-### `spawn_agent`
+### `subagent_spawn`
 
 - `message`（必填）：child 的初始任务 prompt。
-- 别名：`goal` / `task` / `prompt`。`spawn_subagents`、`spawn_team` 用 `goal` 表达同一概念，为这些工具写好的参数可直接复用；命中别名时结果 metadata 会带 `arg_aliases: ["goal->message"]`。
+- `goal`、`task`、`prompt` 可作为 `message` 的兼容输入，命中时结果元数据会记录 `arg_aliases`。
 - 缺少任务正文（或只有空白）时整个调用被拒绝：`message is required (accepted aliases: goal, task, prompt)`，并且不会创建 child session —— 空 prompt 的 child 无从知道自己的任务。
 - 未知参数 fail-closed，并尽量给出替代方案：
-  - `tools_whitelist` / `tools` / `whitelist` → `spawn_agent does not restrict the child tool surface; use read_only/permission_mode, or spawn_subagents for per-task tools_whitelist`；
+  - `tools_whitelist` / `tools` / `whitelist` → `subagent_spawn does not restrict the child tool surface; use read_only/permission_mode, or subagent_spawn_batch for per-task tools_whitelist`；
   - `description` / `content` / `text` / `instruction(s)` / `task_description` → `did you mean message`；
   - `objective` / `task_goal` / `goal_text` → `did you mean message (alias goal)`。
-- 支持的可选参数（allowlist）：`id`、`session_id`、`agent_type`、`difficulty`、`difficulty_rationale`、`provider`、`model`、`reasoning_effort`、`thinking_effort`、`permission_mode`、`completion_requirement`、`isolation`、`read_only`、`fork_context`、`fork_turns`、`timeout_sec`、`progress_timeout_sec`、`approval_timeout_sec`、`cancel_grace_sec`。
+- 角色、权限、上下文继承和路由参数见[便携 Agent 定义](../aicli/agents.md)。普通子会话固定使用 `completion_requirement=none`。需要持久化团队时参见 [Team 使用手册](../user-guide/team.md)。
 
-### `spawn_team`
+### `subagent_spawn_batch`
 
-- 每个 task 必须提供 `goal` 或 `title`；两者都空时报错并提示 `spawn_agent` 用 `message`、team task 用 `goal`。
-- teammate / task 的其余字段见 `SpawnTeammateSpec` 与 `SpawnTaskSpec`。
-
-### `spawn_subagents`
-
-- 批量委派时每个子任务用 `goal`，并可在子任务上写 `tools_whitelist` 等逐任务参数；需要"逐任务工具白名单"时应使用 `spawn_subagents`，`spawn_agent` 不接受该参数。
+- 批量委派要求顶层 `agents` 数组，每个子任务用 `goal`，并可在子任务上写 `tools_whitelist` 等逐任务参数；需要"逐任务工具白名单"时应使用 `subagent_spawn_batch`，`subagent_spawn` 不接受该参数。
 - 模型直接给出的子任务在解码阶段按 planner 同款契约 fail-closed（此前只有 planner 生成的图会校验）：
   - `difficulty` 必须是可识别难度（`easy|normal|hard|expert`，以及 `low|medium|high`、`simple|standard|default`、`trivial` 等同义词，大小写与 `-`/空格不敏感），命中后归一化为规范值；无法识别时报错并回显原值，不再静默降级为默认档。
   - `id` 不能为空白；同一批内 `id` 不能重复（重复 id 会让 `depends_on` 无法唯一定位，因此直接拒绝）；省略 `id` 仍由运行时生成 `subagent_N`。
@@ -537,8 +526,6 @@ curl -sS -X POST "$BASE_URL/api/runtime/sessions/$PARENT_SESSION_ID/agents/$AGEN
 
 ### 未知参数的可观测性（`ignored_args`）
 
-- 除 `spawn_agent`（未知键直接失败）外，其他 broker 工具不会因为多传键而让整个调用失败，但也不会再静默丢弃：结果 metadata 会带 `ignored_args: ["<key>", ...]`，并把可操作提示合并进 `next_action`（例如把 `goal` 传给 `wait_agent` → 提示改用 `spawn_agent` / `send_message`；把 `tools_whitelist` 传给不支持的工具 → 提示改用 `spawn_subagents` 的逐任务参数）。运行时会把 `next_action` 作为后续动作提示渲染给模型，因此拼错的键下一轮就能被纠正，而不是被反复重试。
+- 除 `subagent_spawn`（未知键直接失败）外，其他 broker 工具不会因为多传键而让整个调用失败，但也不会再静默丢弃：结果 metadata 会带 `ignored_args: ["<key>", ...]`，并把可操作提示合并进 `next_action`（例如把 `goal` 传给 `subagent_wait` → 提示改用 `subagent_spawn` / `subagent_send`；把 `tools_whitelist` 传给不支持的工具 → 提示改用 `subagent_spawn_batch` 的逐任务参数）。运行时会把 `next_action` 作为后续动作提示渲染给模型，因此拼错的键下一轮就能被纠正，而不是被反复重试。
 - 工具定义（`properties`）里出现的属性一定属于该工具的合法参数：有测试守护 schema 与实现读取的键保持一致，避免"schema 宣传了但代码从不读取"的再次出现。
-- 创建类工具对显式 id 的占位值做了区分处理：
-  - `spawn_agent` 的 `id` / `session_id`、`spawn_team` 的 `team_id` 若收到渲染占位文本（`<nil>` / `null` / `nil` / `undefined`，大小写与空格不敏感）会直接报错，避免创建名为 `<nil>` 的会话或团队；省略该字段即由运行时生成。
-  - `teammates[].id`、`teammates[].session_id`、`tasks[].id`、`workspace_id` 这类可省略字段遇到占位值会被丢弃并由运行时生成真实 id。
+- `subagent_spawn` 可省略 `id` / `session_id` 让运行时生成标识。显式传入 `<nil>`、`null`、`nil`、`undefined` 等占位文本会被拒绝。

@@ -1,8 +1,8 @@
 # `aicli` / `aicli chat` 与 Skills 使用说明
 
 > 迁移说明（2026-03-30）：
-> - 当前 `aicli` 实现在 `E:\projects\ai\ai-agent-runtime\backend\cmd\aicli`
-> - 下面的 `go run ./cmd/aicli ...` 示例默认都在 `E:\projects\ai\ai-agent-runtime\backend` 目录执行
+> - 当前 `aicli` 实现在 `backend/cmd/aicli`
+> - 下面的 `go run ./cmd/aicli ...` 示例默认都在 `backend` 目录执行
 
 ## 目标
 
@@ -42,7 +42,7 @@
 ## Skills 来源
 
 - 系统级 skills：`skills_runtime.skill_dir`
-- 外部扩展 skills：`skills_runtime.extra_skill_dirs`
+- 外部扩展技能目录可在 `skills_runtime.skill_dirs` 或 `skills_runtime.extra_skill_dirs` 中指定。
 - 临时追加目录：`aicli --skills-dir <dir>`（等价于 `aicli chat --skills-dir <dir>`）
 
 ## `aicli` / `aicli chat` 加载顺序
@@ -77,10 +77,10 @@
 ```text
 /functions
 /functions --json
-/functions Run shell command echo PREVIEW_OK
-/functions Run shell command echo PREVIEW_OK --json
-/function skill__run_shell_command
-/function skill__run_shell_command --json
+/functions runtime smoke
+/functions runtime smoke --json
+/function skill__skill_runtime_smoke
+/function skill__skill_runtime_smoke --json
 /skills
 /skills image
 /skills reload
@@ -264,18 +264,12 @@ skills runtime 初始化后，会预构建：
 
 ## Prompt 写法建议
 
-### 显式验证 skill 调用
+### 验证技能选择
+
+先用 `/skills` 确认当前目录能找到 [skill_runtime_smoke](../../.agents/skills/skill_runtime_smoke/skill.yaml)。用 `/functions runtime smoke --json` 检查候选和最终暴露结果。若交互模式隐藏了文本技能函数，见下文的提及设置。
 
 ```text
-Do not use bash directly. You must call tool skill__run_shell_command with prompt set to echo AICLI_SKILL_OK, then return only the tool output.
-```
-
-### 验证 route-first 行为
-
-配合 `--skills-mode prefer`：
-
-```text
-Run shell command echo AICLI_PREFER_OK and return only the command output.
+请调用 skill__skill_runtime_smoke，传入 prompt "runtime smoke"，只返回技能输出。
 ```
 
 ### 一般任务
@@ -288,19 +282,16 @@ Read file E:\\projects\\ai\\ai-agent-runtime\\README.md and give me a 3-line sum
 Fetch https://example.com and summarize the page in 5 bullet points.
 ```
 
-## 已验证示例
+## 从源码验证
 
-2026-03-10 实测：
+在已配置可用模型的仓库根目录执行以下命令。
 
 ```bash
-cd E:\projects\ai\ai-agent-runtime\backend
-go run ./cmd/aicli chat --provider nvidia --no-interactive --skills-top-k 1 --skills-mode prefer --message "Run shell command echo AICLI_PREFER_OK and return only the command output."
+cd backend
+go run ./cmd/aicli chat --skills-dir ../.agents/skills --no-interactive --skills-top-k 1 --skills-mode prefer --skills-debug --message "runtime smoke: call skill__skill_runtime_smoke and return only its output."
 ```
 
-结果：
-
-- 模型命中 `skill__run_shell_command`
-- 最终输出 `AICLI_PREFER_OK`
+预期技能返回 `SKILL_RUNTIME_OK`。要确认调用发生，还应检查工具调用记录。仅看到相同的最终文本无法证明模型执行了技能。
 
 ## `$` 技能提及（mention 注入，P3，默认 auto）
 
@@ -336,7 +327,7 @@ skills_runtime:
   catalog_resident: true            # 常驻技能目录（2026-10-03 起默认 on；显式 false 关闭）
 ```
 
-CLI 覆盖（可选）：`--skills-mention=off|auto|on`。
+也可以通过环境变量 `SKILLS_RUNTIME_MENTION_INJECTION` 指定提及注入模式，见[配置定义](../../backend/internal/agentconfig/config.go)。
 
 **Web 前端（workspace composer）**：交互行为与 `aicli chat` 对齐——在输入框输入 `$` 打开技能候选
 （数据源为运行时技能目录 `/api/runtime/skills`，仅列文本类且名称可被完整引用的技能；

@@ -23,7 +23,7 @@
 用途：
 
 - 平台通用能力
-- 通用 shell / file / fetch / runtime smoke
+- 仓库示例包括 [skill_runtime_smoke](../../.agents/skills/skill_runtime_smoke/skill.yaml) 和 [fetch_url_content](../../.agents/skills/fetch_url_content/skill.yaml)
 
 约束：
 
@@ -36,7 +36,7 @@
 
 来源：
 
-- `skills_runtime.extra_skill_dirs`
+- `skills_runtime.skill_dirs` 与 `skills_runtime.extra_skill_dirs`，另有[兼容目录发现](../../backend/cmd/runtime-server/main.go)
 - `aicli chat --skills-dir <dir>`
 
 用途：
@@ -51,7 +51,7 @@
 
 来源：
 
-- `POST /api/skills`
+- `POST /api/runtime/skills`
 - `PUT /api/runtime/skills/{name}`
 - `POST /api/runtime/skills/batch`
 
@@ -127,7 +127,7 @@ aicli chat --skills-dir ./team-skills --skills-dir ./project-skills
 
 以下接口支持来源过滤：
 
-- `GET /api/skills`
+- `GET /api/runtime/skills`
 - `GET /api/runtime/skills/search`
 - `GET /api/runtime/skills/stats`
 - `GET /api/runtime/skills/export`
@@ -140,7 +140,7 @@ aicli chat --skills-dir ./team-skills --skills-dir ./project-skills
 示例：
 
 ```bash
-curl "http://127.0.0.1:8081/api/skills?source_layer=external"
+curl "http://127.0.0.1:8081/api/runtime/skills?source_layer=external"
 curl "http://127.0.0.1:8081/api/runtime/skills/search?q=shell&source_dir=C:/team-skills"
 curl "http://127.0.0.1:8081/api/runtime/skills/stats?source_layer=system"
 curl "http://127.0.0.1:8081/api/runtime/skills/export?source_layer=external"
@@ -156,7 +156,7 @@ curl "http://127.0.0.1:8081/api/runtime/skills/export?source_layer=external"
 
 受保护的接口包括：
 
-- `POST /api/skills`
+- `POST /api/runtime/skills`
 - `PUT /api/runtime/skills/{name}`
 - `DELETE /api/runtime/skills/{name}`
 - `POST /api/runtime/skills/batch`
@@ -253,7 +253,7 @@ skills 变更接口现在会同步写入 runtime metrics：
 
 支持接口：
 
-- `POST /api/skills?persist=true`
+- `POST /api/runtime/skills?persist=true`
 - `PUT /api/runtime/skills/{name}?persist=true`
 - `POST /api/runtime/skills/batch?persist=true`
 - `POST /api/runtime/skills/import?persist=true`
@@ -270,11 +270,12 @@ skills 变更接口现在会同步写入 runtime metrics：
 - 明确禁止把 runtime skill 写入 `system` 目录
 - 如果 skill 带有 prompt，prompt 会优先拆到 companion `prompt.md`
 
-示例：
+以下 Bash 示例假设已配置可写的外部目录 `C:/team-skills`，服务监听 `127.0.0.1:8081`。若服务要求管理令牌，请先在本地设置 `SKILLS_ADMIN_TOKEN`。操作会创建并持久化 `team_echo`。
 
 ```bash
-curl -X POST "http://127.0.0.1:8081/api/skills?persist=true&target_dir=C:/team-skills" \
+curl -X POST "http://127.0.0.1:8081/api/runtime/skills?persist=true&target_dir=C:/team-skills" \
   -H "Content-Type: application/json" \
+  -H "X-Skills-Admin-Token: $SKILLS_ADMIN_TOKEN" \
   -d '{
     "name": "team_echo",
     "description": "Team-local echo skill",

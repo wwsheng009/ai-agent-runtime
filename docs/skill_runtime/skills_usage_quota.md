@@ -145,14 +145,7 @@ scope 来源优先级：
 - `api_key_scopes`
 - 默认值
 
-gin / 网关上下文说明：
-
-- 如果上游 gin middleware 已经把 `user_id` / `tenant_id` / `project_id` / `role` 写入 gin context，网关会自动透传给 `skills`
-- 如果 middleware 只写入 claims map，网关也会尝试从以下 context key 中提取：
-  - `claims`
-  - `jwt_claims`
-  - `user_claims`
-  - `auth_claims`
+通过代理传递用户或租户信息时，请核对可信身份来源与服务端配置。旧网关从 Gin 上下文提取 claims 的做法仅适用于当时的部署。
 
 JWT claims 说明：
 
@@ -445,20 +438,6 @@ curl -H "X-Skills-Admin-Token: <token>" \
 3. 配置的 header 列表
 4. `api_key_scopes`
 5. 默认值
-
-此外，网关在转发 `/api/skills/*` 时，如果 gin 上下文里已有：
-
-- `user_id`
-- `tenant_id`
-- `project_id`
-
-会自动透传成：
-
-- `X-Skills-Auth-User`
-- `X-Skills-Auth-Tenant`
-- `X-Skills-Auth-Project`
-
-这让后续真正接入 auth middleware 时，不需要改 skills handler 主逻辑。
 
 ## 监控
 

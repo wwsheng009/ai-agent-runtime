@@ -1,7 +1,7 @@
 # Skills API Result Contract
 
 > 迁移说明（2026-03-30）：
-> - 本文描述的 HTTP 契约当前由 `E:\projects\ai\ai-agent-runtime\backend` 中的独立 `runtime-server` 提供
+> - 本文描述的 HTTP 契约当前由 `backend` 中的独立 `runtime-server` 提供
 > - `ai-gateway` 已不再挂载 `/api/agent`、`/api/skills`
 
 ## Scope
@@ -11,7 +11,7 @@ This document describes the JSON response contract for:
 - `POST /api/runtime/skills/{name}/execute` (admin/debug; not the primary entry)
 - `POST /api/agent/chat` (non-stream mode; canonical)
 
-The implementation lives in `E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\handler.go`.
+The implementation lives in `backend/internal/api/runtimeapi/handler.go`.
 
 **入口说明**
 
@@ -421,7 +421,7 @@ These fields are also exposed through typed SDK structures:
 
 ## Representative Tests
 
-- `internal/api/skills/handler_test.go`
+- `internal/api/runtimeapi/handler_test.go`
 - `TestExecuteSkill_RunsWorkflow`
 - `TestAgentChat_UsesLLMAndPersistsSession`
 - `TestAgentChat_WorkspacePathBuildsContextAndStillUsesLLM`

@@ -144,7 +144,7 @@ embedding:
 
 - verify `skills_runtime.enabled=true`
 - verify runtime config file path and skill directory
-- run a normal `GET /api/skills` and `GET /api/runtime/skills/stats`
+- run a normal `GET /api/runtime/skills` and `GET /api/runtime/skills/stats`
 - fix invalid skill manifests, then retry reindex
 - restart standalone `runtime-server` if bootstrap state is inconsistent
 
@@ -175,7 +175,7 @@ curl http://127.0.0.1:8081/api/runtime/skills/stats
 3. Compare current skill inventory:
 
 ```bash
-curl http://127.0.0.1:8081/api/skills
+curl http://127.0.0.1:8081/api/runtime/skills
 ```
 
 4. If needed, run manual reindex:
@@ -244,6 +244,6 @@ Escalate when any of the following is true:
 2. check `GET /api/runtime/status`
 3. check `GET /api/runtime/health`
 4. check `GET /api/runtime/skills/stats`
-5. check `GET /api/skills`
+5. check `GET /api/runtime/skills`
 6. run `POST /api/runtime/skills/search/reindex`
 7. inspect runtime audit logs and any external metrics pipeline

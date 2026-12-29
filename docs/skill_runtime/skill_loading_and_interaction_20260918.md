@@ -2,7 +2,7 @@
 
 > 时点：2026-09-18（P1 `expose_skills` + P2 `/skill` 回合化落地后）
 > 范围：`backend/internal/skill`、`backend/internal/api/skills`、`backend/cmd/aicli`、`frontend/src`
-> 方法：全部结论以当前工作区代码为准（附 文件:行号），并附今日对运行中服务的实测证据。
+> **历史实测**。下文的包名、技能清单和命令保留当时原貌。现行接口见 [Skill Runtime](README.md)，当前操作见 [CLI 技能使用](aicli_skills_usage.md)。
 > 关联文档：`skill_invocation_mechanism.md`（两条链路的早期版本）、`../plan/skill-model-driven-invocation-plan.md`（P0–P2 方案与进度）。
 
 ---

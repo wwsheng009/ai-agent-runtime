@@ -1,6 +1,6 @@
 # Skill Runtime 当前架构与设计对照
 
-> 2026-03-30 更新：本文描述的 runtime 能力已经迁移到 `E:\projects\ai\ai-agent-runtime\backend`。`ai-gateway` 不再挂载 `/api/agent`、`/api/skills`，也不再保留 `internal/api/skills`、`internal/runtime`、`internal/mcp`、`internal/team` 的实现。本文中的核心实现路径已尽量改为当前 `backend/` 真实位置；仍保留的旧 `internal/runtime/<subpkg>` 文案，请按 `backend/internal/<subpkg>` 理解。涉及 `internal/gateway/router/gin.go`、`pkg/monitoring/runtime_observability_collector.go`、`/monitor/*` 的描述视为历史状态。
+> 当前 HTTP 宿主为独立的 `runtime-server`。接口和调用示例见[运行与运维 API](runtime_operations_api.md)。文末的阶段评估和优先级保留早期规划背景。
 
 ## 目标重述
 
@@ -82,7 +82,7 @@
 - 从独立 runtime 配置读取 `skills_runtime`
 - 读取 runtime 配置
 - 组装 `Registry / Loader / LLMRuntime / SessionManager / HotReload / EmbeddingRouter`
-- 把 `skills.Handler` 挂到独立 `runtime-server` 路由
+- 把 `runtimeapi.Handler` 挂到独立 `runtime-server` 路由
 
 ### 2. Skill / Tool / MCP Runtime
 
@@ -130,8 +130,8 @@
 核心文件：
 
 - `backend/internal/chat/manager.go`
-- `backend/internal/api/skills/handler.go`
-- `backend/internal/api/skills/session_runtime_handlers.go`
+- `backend/internal/api/runtimeapi/handler.go`
+- `backend/internal/api/runtimeapi/session_runtime_handlers.go`
 - `docs/skill_runtime/skills_api_result_contract.md`
 - `docs/skill_runtime/skills_api_stream_contract.md`
 - `docs/skill_runtime/session_agent_api.md`
@@ -151,7 +151,7 @@
 - `backend/internal/embedding/search.go`
 - `backend/internal/observability/metrics.go`
 - `backend/cmd/runtime-server/main.go`
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 
 职责：
 
@@ -208,7 +208,7 @@ Registry + LLM/MCP + Session + Policies
 
 ### 1. 宿主接线配置：`SkillsRuntimeConfig`
 
-这层配置位于网关主配置中，决定：
+这层配置位于引导配置 `config.yaml` 的 `skills_runtime` 段，决定：
 
 - 是否启用 `skills runtime`
 - 系统级和外部 skills 目录
@@ -218,7 +218,7 @@ Registry + LLM/MCP + Session + Policies
 
 它回答的是：
 
-- runtime 是否挂到网关
+- 宿主是否启用 skills runtime
 - 暴露哪些管理面
 - 使用哪些目录和治理策略
 
@@ -252,9 +252,9 @@ Registry + LLM/MCP + Session + Policies
 | `SemanticEmbeddingRouter` | bootstrap | vector index、`Registry` | embedding index | router、search、hot reload sync |
 | `Executor` | handler / agent / `aicli` | `Registry`、`LLMRuntime`、MCP | 无长期状态，按请求执行 | skill execute、agent、CLI function |
 | `SessionManager` | bootstrap | session storage | session / history / lifecycle | handler、agent chat |
-| `skills.Handler` | `runtime-server` | runtime 全组件 + policies | API 级状态、usage tracker、search telemetry、policy snapshot | HTTP `/api/runtime/*` + `/api/agent/chat`（主入口：`/api/agent/chat`） |
+| `runtimeapi.Handler` | `runtime-server` | runtime 全组件 + policies | API 级状态、usage tracker、search telemetry、policy snapshot | HTTP `/api/runtime/*` + `/api/agent/chat`（主入口：`/api/agent/chat`） |
 | `SkillFunction` | `aicli` | `Executor`、session history、metadata | 无长期状态，按轮暴露 skill function | `aicli chat` |
-| runtime observability API | `skills.Handler` + runtime event bus | runtime metrics、trace/event store、governance snapshot | status/health/traces/governance 视图 | `/api/runtime/*` |
+| runtime observability API | `runtimeapi.Handler` + runtime event bus | runtime metrics、trace/event store、governance snapshot | status/health/traces/governance 视图 | `/api/runtime/*` |
 
 从这张表可以看到：
 
@@ -270,23 +270,23 @@ Registry + LLM/MCP + Session + Policies
 当前独立 HTTP 宿主是 `backend/cmd/runtime-server/main.go`。它负责：
 
 - 解析 `serve/start/stop/status` 子命令、配置路径、监听地址与 PID 文件
-- 按 `./.aicli/config.yaml -> $HOME/.aicli/config.yaml -> ./aicli.yaml -> ./config.yaml -> ./configs/config.yaml` 搜索配置（首个存在即采用）
+- 读取引导配置，再按显式覆盖或用户层加载运行参数，详见[配置搜索路径](../user-guide/README.md#33-配置搜索路径)
 - 创建 `RuntimeManager`
 - 创建 `bootstrap.Manager`
 - 建立 MCP runtime、session hub、background manager、service control、config document service、file transfer service
-- 创建并接线 `skills.Handler`
+- 创建并接线 `runtimeapi.Handler`
 - 将 handler 注册到 mux route table
 
 当前启动链路可以概括为：
 
-`cmd/runtime-server/main.go -> RuntimeManager -> bootstrap.Manager -> skills.Handler -> mux routes`
+`cmd/runtime-server/main.go -> RuntimeManager -> bootstrap.Manager -> runtimeapi.Handler -> mux routes`
 
-当前 route source of truth 是 `backend/internal/api/skills/handler.go`，主 route group 包括：
+当前 route source of truth 是 `backend/internal/api/runtimeapi/handler.go`，主 route group 包括：
 
 - `POST /api/agent/chat`
 - `/api/runtime/skills/*`
 - `/api/runtime/sessions/*`
-- `/api/runtime/teams/*`
+- `/api/runtime/team-templates` 和 `/api/runtime/team-runs` 及其子资源。Worker 通过 [`team_task_report`](team_task_outcome_contract.md) 上报当前任务结果。
 - `/api/runtime/agent-control/*`
 - `/api/runtime/status`、`/api/runtime/health`、`/api/runtime/traces*`、`/api/runtime/usage/*`
 - `/api/runtime/service`、`/api/runtime/service/restart`
@@ -341,7 +341,7 @@ Registry + LLM/MCP + Session + Policies
 
 ### 3. `Handler` 是当前最厚的 façade
 
-`skills.Handler` 目前同时承接：
+`runtimeapi.Handler` 目前同时承接：
 
 - execution API
 - agent chat
@@ -357,7 +357,7 @@ Registry + LLM/MCP + Session + Policies
 ### 4. 观测层是单向桥接
 
 runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
-`skills.Handler` 会把这些状态整理成 self-hosted API：
+`runtimeapi.Handler` 会把这些状态整理成 self-hosted API：
 
 - `/api/runtime/status`
 - `/api/runtime/health`
@@ -371,30 +371,30 @@ runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
 
 ### 启动流
 
-`backend/configs/config.yaml -> runtime-server -> RuntimeManager -> bootstrap.Manager -> skills.Handler -> mux routes`
+`引导配置 → runtime-server → RuntimeManager → bootstrap.Manager → runtimeapi.Handler → mux routes`
 
 关键落点：
 
 - `backend/cmd/runtime-server/main.go`
 - `backend/internal/bootstrap/manager.go`
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 
 ### 单 Skill 执行流
 
-`POST /api/runtime/skills/{name}/execute (admin/debug) -> skills.Handler -> types.Request -> skill.Executor -> handler/workflow/llm/mcp -> session persistence -> response`
+`POST /api/runtime/skills/{name}/execute (admin/debug) -> runtimeapi.Handler -> types.Request -> skill.Executor -> handler/workflow/llm/mcp -> session persistence -> response`
 
 关键落点：
 
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 - `backend/internal/skill/executor.go`
 
 ### Agent Chat 流
 
-`POST /api/agent/chat -> session/history -> route candidates -> matched skill or llm fallback -> orchestration summary -> optional SSE -> session persistence`
+`POST /api/agent/chat` 组装会话和上下文后，按请求走 ReAct 或编排路径，支持流式输出。显式 `expose_skills` 会启用 ReAct，详见[技能调用机制](skill_invocation_mechanism.md)。
 
 关键落点：
 
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 - `backend/internal/agent/agent.go`
 - `backend/internal/llm/runtime.go`
 
@@ -404,7 +404,7 @@ runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
 
 关键落点：
 
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 - `backend/internal/skill/embedding_router.go`
 - `backend/internal/embedding/index.go`
 
@@ -414,7 +414,7 @@ runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
 
 关键落点：
 
-- `backend/internal/api/skills/handler.go`
+- `backend/internal/api/runtimeapi/handler.go`
 - `backend/internal/observability/metrics.go`
 - `backend/cmd/runtime-server/main.go`
 
@@ -425,11 +425,11 @@ runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
 | Skill Runtime 内核 | 动态加载、路由、执行、热更新 | 已基本落地，且已接入网关与 API | 低 |
 | Tool / MCP Runtime | tool call loop、MCP skills、workflow | 已具备统一 runtime，local/remote/ABAP MCP 已验证 | 低到中 |
 | Context / Retrieval | session、embedding、semantic routing、search | session 与 local embedding 已到位，context pack 已形成统一入口 | 中到低 |
-| Agent 编排 | planner、ReAct、observation、fallback | route-first 为主，planner-first 已可配置为默认模式 | 中到低 |
+| Agent 编排 | planner、ReAct、observation、fallback | 根据请求和运行配置选择执行路径 | 中到低 |
 | 平台治理 | auth、tenant、policy、usage、versioning | governance API + usage/quota/auth 已落地，versioning 已接入 | 低到中 |
 | Coding 垂直能力 | repo map、AST、patch、git、multi-agent | 作为垂直能力包单独推进 | 不纳入平台主线评估 |
 
-## 当前实施状态
+## 历史阶段评估（不代表当前验收状态）
 
 ### 绿灯
 
@@ -453,7 +453,7 @@ runtime 本身直接产出 metrics、telemetry、trace 和治理统计；
 - 当前没有“平台无法运行”的核心阻塞
 - 主要缺口是治理与统一抽象，不是骨架缺失
 
-## 下一阶段建议
+## 当时的下一阶段建议
 
 ### P1 平台主线
 

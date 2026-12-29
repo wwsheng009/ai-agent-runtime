@@ -2,10 +2,10 @@
 
 ## 问题定义
 
-在当前仓库中，AI 调用 skill 并不是单一机制，而是两条不同的链路：
+本文对照两个宿主中的技能调用路径。
 
-1. `aicli chat` 的 `skills-as-functions` 链路
-2. `skills API / agent chat` 的 `route-first` 链路
+1. `aicli chat` 可将已加载的技能注册为函数，按本轮输入和策略筛选。
+2. `POST /api/agent/chat` 支持显式暴露技能的 ReAct 回合，也可以按运行配置进入路由与编排。
 
 如果只看 `skill.yaml`，会很容易产生两个疑问：
 
@@ -37,16 +37,9 @@
 
 ### 2. 在 `POST /api/agent/chat` 中
 
-后端通常会先 route skill，再决定是否调用 LLM。
+请求的 `expose_skills` 非空时，[AgentChat](../../backend/internal/api/runtimeapi/handler.go) 会启用 ReAct。处理器将技能说明和可用程序加入模型上下文，由模型决定下一步。实际调用仍受权限和工具可见性约束。
 
-也就是说，这条链路里很多时候是：
-
-- 后端知道有哪些 skill
-- 后端判断当前 prompt 命中哪个 skill
-- 命中后直接执行 skill
-- 没命中才 fallback 到 LLM
-
-所以这里不一定存在“模型先感知 skill，再主动调用”的过程。
+未走 ReAct 的请求可进入后端编排。此时运行时可以按路由结果直接执行技能，也可以按规划策略或模型回退路径处理请求。
 
 ## Skill 元数据分别被谁使用
 
@@ -121,8 +114,10 @@ user prompt
 
 结果是：
 
-- `run_shell_command` 会变成 `skill__run_shell_command`
-- `view_file_content` 会变成 `skill__view_file_content`
+- `skill_runtime_smoke` 对应 `skill__skill_runtime_smoke`
+- `fetch_url_content` 对应 `skill__fetch_url_content`
+
+目录中已注册的函数，仍可能因本轮路由、权限或文本技能提及设置而不向模型展示。
 
 ## 2. 本轮 prompt 决定暴露哪些 skill
 
@@ -234,104 +229,51 @@ user prompt
 - `{{metadata.*}}`
 - `{{results.*}}`
 
-例如内置 skill `run_shell_command`：
+以 [fetch_url_content](../../.agents/skills/fetch_url_content/skill.yaml) 的工作流片段为例，调用方传入完整 HTTP(S) URL。执行环境需要提供 `fetch` 工具并允许网络访问。
 
 ```yaml
 workflow:
   steps:
-    - id: run_command
-      tool: bash
+    - id: fetch_content
+      name: Fetch URL content
+      tool: fetch
       args:
-        command: "{{prompt}}"
+        url: "{{prompt}}"
+        format: "text"
+        timeout: 30
 ```
 
-这里调用时传入的 `prompt`，最终会被替换成 bash 的 `command` 参数。
+这里 `prompt` 的值会填入 `fetch` 的 `url` 参数。
 
 所以你如果只看 manifest 里没有直接出现具体 prompt 内容，这是正常的：
 
 - prompt 是运行时注入的
 - 不会预先写死在 skill 文件里
 
-## 链路二：`skills API / agent chat` 的 route-first 机制
+## 链路二：HTTP Agent Chat
 
-这一条链和 `aicli chat` 明显不同。
+### 请求与上下文
 
-### 整体链路
+`POST /api/agent/chat` 解析会话、历史、工作区和使用范围。要区分模型选择和后端编排，先检查请求的 `enable_react`、`expose_skills`、`skill_args`，再查看实际工具事件或编排结果。
 
-```text
-user prompt
--> handler builds session/history/context
--> router.Route(prompt)
--> if matched: execute skill directly
--> else: llm fallback
-```
+### 显式暴露与 ReAct
 
-## 1. `AgentChat` 先构造上下文
+当 `expose_skills` 非空时，处理器设置 `EnableReAct=true`。具备 LLM 运行时的 ReAct 分支调用 `buildSkillExposureMessages`，使用技能名、可见性、工作区和参数构造上下文。显式点名只说明请求了该技能，是否调用程序要看后续工具记录。流式和非流式分支均有这一步。
 
-`POST /api/agent/chat`（兼容：`POST /api/agent/chat`）收到请求后，会先构造：
+### 路由与编排
 
-- session
-- history
-- workspace context
-- context pack
-- usage scope
+[Orchestrate](../../backend/internal/agent/orchestrator.go) 根据请求和规划策略选择路径。进入 [runWithPreparedRoutes](../../backend/internal/agent/agent.go) 时，运行时可选择最佳候选交给 `executeSkillMode`。返回的 `agent_route` 表示采用了 Agent 路由结果。若进入 `llm_fallback`，模型处理的是回退请求。技能内部也可以调用模型。
 
-然后根据请求和 runtime config 决定是否开启 route-first / planner-first。
+### 如何验证
 
-## 2. 后端先 route，而不是模型先感知
+| 观察到的证据 | 能说明什么 |
+| --- | --- |
+| `GET /api/runtime/skills` 列出了技能 | 服务已加载该技能 |
+| 候选列表中出现技能 | 路由器认为它相关 |
+| 本轮暴露了函数或注入了技能说明 | 模型可以看到相应信息 |
+| 执行结果或工具记录包含该次调用 | 可以进一步核对执行状态、输出和权限错误 |
 
-如果启用了 routing：
-
-- handler 会先取最后一条用户消息
-- 调 `routeCandidates()`
-- 内部走 `Router.Route(prompt)`
-
-这里，`prompt` 的第一层用途同样是路由。
-
-但是和 `aicli` 不同的是：
-
-- 当前 route 发生在后端
-- 模型并没有先看到 skill schema
-
-## 3. 命中 skill 就直接执行
-
-`Agent` 的 `runWithPreparedRoutes()` 逻辑非常直接：
-
-- 有候选 skill 就取最佳候选
-- 直接 `executeSkillMode()`
-- 没命中才进入默认模式
-
-而在更高一层 `Orchestrate()` 中：
-
-- route 命中且 agent 结果可用，则返回 `agent_route`
-- 否则才走 `llm_fallback`
-
-这意味着 `skills API / agent chat` 的主线不是“LLM tool selection”，而是“backend route selection”。
-
-## 4. 这里模型什么时候才参与
-
-只有两种主要情况：
-
-1. 没有匹配到 skill，进入 `llm_fallback`
-2. 命中了 skill，但该 skill 本身是默认 LLM skill，`Executor` 内部再去调用 `LLMRuntime`
-
-因此在这条链上，模型未必知道“我现在在调用一个 skill”。
-
-很多时候模型只是：
-
-- 被 fallback 调用
-- 或作为某个 skill 的内部执行引擎
-
-## 两条链路的本质区别
-
-| 维度 | `aicli chat` | `skills API / agent chat` |
-| --- | --- | --- |
-| skill 是否暴露给模型 | 是 | 不一定 |
-| 模型是否主动选择 skill | 是 | 通常不是 |
-| 主要机制 | function/tool call | route-first orchestration |
-| prompt 的第一层用途 | skill 暴露筛选 | backend route |
-| prompt 的第二层用途 | function 参数传入 skill | runtime request 传入 skill |
-| skill 未命中时 | 仍可保留普通 tools 或内置 functions | fallback 到 LLM |
+各字段见 [JSON 结果契约](skills_api_result_contract.md)和 [SSE 契约](skills_api_stream_contract.md)。
 
 ## 为什么你会觉得“没看到 prompt 被使用”
 
@@ -357,14 +299,9 @@ user prompt
 
 ## 当前机制的局限
 
-### 1. `aicli` 与 `AgentChat` 不是同一条调度链
+### 1. 宿主的技能暴露策略
 
-目前：
-
-- `aicli` 更接近 skills-as-functions
-- `AgentChat` 更接近 route-first orchestration
-
-二者共享 skill runtime 内核，但对模型的暴露方式不同。
+CLI 的函数目录、交互式文本提及和 HTTP 的显式暴露采用不同的输入与筛选规则。排查时应使用同一宿主、会话和请求的证据。
 
 ### 2. `trigger` 和 function description 是两套信号
 
@@ -375,13 +312,9 @@ user prompt
 
 这两套信号还没有完全统一成单一的“面向 AI 的能力描述”。
 
-### 3. 模型并不会直接学习完整 skill 语义
+### 3. 函数描述与技能正文
 
-模型实际看到的只是：
-
-- function name
-- description
-- parameters
+普通函数描述包含名称、说明和参数。文本提及或显式暴露还可以将技能正文加入上下文。
 
 因此 skill 的可发现性强弱，很大程度上取决于：
 
@@ -404,9 +337,9 @@ user prompt
 
 ## 建议阅读
 
-- `docs/skill_runtime/aicli_skills_usage.md`
-- `docs/skill_runtime/current_architecture.md`
-- `docs/skill_runtime/README.md`
+- [CLI 使用与调试](aicli_skills_usage.md)
+- [运行架构](current_architecture.md)
+- [Skill Runtime 索引](README.md)
 
 如果要继续收口这套机制，后续最自然的方向是：
 

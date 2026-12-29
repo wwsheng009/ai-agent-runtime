@@ -1,25 +1,10 @@
 # Skills API Client
 
-> 迁移说明（2026-03-30）：
-> - `skills / agent` HTTP 服务、`pkg/skillsapi` 与 `cmd/skillsapi-demo` 的当前实现位于 `E:\projects\ai\ai-agent-runtime\backend`
-> - `ai-gateway` 已不再挂载 `/api/agent`、`/api/skills`
-> - 下面示例默认面向独立 `runtime-server`，推荐监听地址为 `http://127.0.0.1:8081`
+[Go 客户端](../../backend/pkg/skillsapi/client.go) 封装 Skill、Agent Chat、会话与部分运维接口。[可运行示例](../../backend/cmd/skillsapi-demo/main.go)和下文均以显式监听 `127.0.0.1:8081` 的独立 `runtime-server` 为例。
 
-## 目标
+## 常用方法
 
-为 `skills / agent` HTTP 接口提供一层可复用的 Go client，而不是让调用方自己拼接 URL、query 和鉴权头。
-
-当前客户端实现位于：
-
-- `E:\projects\ai\ai-agent-runtime\backend\pkg\skillsapi\client.go`
-
-可运行示例命令：
-
-- `E:\projects\ai\ai-agent-runtime\backend\cmd\skillsapi-demo\main.go`
-
-## 当前能力
-
-已支持：
+在 `backend/` 下运行 `go doc ./pkg/skillsapi.Client` 可查看当前版本的完整方法签名。以下按用途列举。
 
 - `ListSkills`
 - `GetSkill`
@@ -62,29 +47,6 @@
 - `GetSession`
 - `UpdateSession`
 - `DeleteSession`
-- `ReportTaskOutcome`
-- `CompleteTask`
-- `FailTask`
-- `BlockTask`
-- `GetTeamTask`
-- `ListTeamTasks`
-- `ListTaskDependencies`
-- `ListTaskDependents`
-- `CreateTeamTask`
-- `UpdateTeamTask`
-- `AddTaskDependency`
-- `SendTeamMailboxMessage`
-- `CreateTeam`
-- `ListTeams`
-- `ListTeammates`
-- `PlanTeamTasks`
-- `GetTaskGraph`
-- `ClaimReadyTasks`
-- `ReclaimExpiredTasks`
-- `MarkReadyTasks`
-- `ReplanTask`
-- `ListTeamMailbox`
-- `AckTeamMailboxMessage`
 - `GetSessionHistory`
 - `ClearSessionHistory`
 - `GetSessionStats`
@@ -183,7 +145,7 @@ authPolicy, err := client.GetAuthPolicy(ctx)
 
 仓库里带了一个最小可运行 consumer，会直接使用 `AgentChat` / `AgentChatStream` 和 typed helper。
 
-推荐先在 `E:\projects\ai\ai-agent-runtime\backend` 启动独立服务：
+推荐先在 `backend` 启动独立服务：
 
 ```bash
 go run ./cmd/runtime-server serve --listen 127.0.0.1:8081
@@ -202,7 +164,7 @@ go run ./cmd/skillsapi-demo -mode session-agent -agent-action events -url http:/
 
 更完整的命令说明见：
 
-- `E:\projects\ai\ai-agent-runtime\backend\cmd\skillsapi-demo\README.md`
+- `backend/cmd/skillsapi-demo/README.md`
 
 运行期更新 auth/scope resolver：
 
@@ -288,128 +250,11 @@ events, err := client.ListSessionAgentEvents(ctx, parent.Session.ID, spawned.Age
 
 - `docs/skill_runtime/session_agent_api.md`
 
-## Team Task Outcome Client
+## Team 集成边界
 
-Canonical Team task outcome API:
+`pkg/skillsapi.Client` 提供普通子会话和 AgentControl 方法。Team 模板与运行实例请按[产品 HTTP 接口](runtime_operations_api.md#team-模板和运行实例)单独访问。查询任务和 Worker 分别使用 `GET /api/runtime/team-runs/{id}/tasks` 与 `GET /api/runtime/team-runs/{id}/workers`。
 
-- `POST /api/runtime/teams/{id}/tasks/{task_id}/outcome`
-
-Go client methods:
-
-- `ReportTaskOutcome`
-- `CompleteTask`
-- `FailTask`
-- `BlockTask`
-- `GetTeamTask`
-- `ListTeamTasks`
-- `ListTaskDependencies`
-- `ListTaskDependents`
-- `CreateTeamTask`
-- `UpdateTeamTask`
-- `AddTaskDependency`
-- `SendTeamMailboxMessage`
-- `CreateTeam`
-- `ListTeams`
-- `ListTeammates`
-- `ClaimReadyTasks`
-- `ReplanTask`
-- `ListTeamMailbox`
-- `AckTeamMailboxMessage`
-
-Example:
-
-```go
-resp, err := client.ReportTaskOutcome(ctx, "team-1", "task-1", skillsapi.ReportTaskOutcomeRequest{
-  TaskStatus: "handoff",
-  Summary:    "pass to reviewer",
-  Blocker:    "need security review",
-  HandoffTo:  "mate-2",
-  TeammateID: "mate-1",
-  AutoReplan: boolPtr(false),
-})
-```
-
-Compatibility notes:
-
-- `ReportTaskOutcome` uses the canonical `/outcome` endpoint.
-- `CompleteTask`, `FailTask`, and `BlockTask` are typed convenience wrappers that set `task_status` and then call the canonical `/outcome` endpoint.
-- `/complete`, `/fail`, and `/block` are historical HTTP alias notes, not current live routes in `backend/internal/api/skills/handler.go`.
-
-Task and mailbox helpers:
-
-```go
-taskResp, err := client.GetTeamTask(ctx, "team-1", "task-1", skillsapi.GetTeamTaskOptions{
-  IncludeDependencies: true,
-  IncludeDependents:   true,
-})
-
-teamResp, err := client.CreateTeam(ctx, skillsapi.CreateTeamRequest{
-  WorkspaceID:   "workspace-a",
-  LeadSessionID: "lead-session",
-  Status:        "active",
-})
-
-teamsResp, err := client.ListTeams(ctx, skillsapi.ListTeamsParams{
-  Status:      "active",
-  WorkspaceID: "workspace-a",
-})
-
-teammatesResp, err := client.ListTeammates(ctx, teamResp.Team.ID, skillsapi.ListTeammatesParams{
-  State: "idle",
-})
-
-tasksResp, err := client.ListTeamTasks(ctx, "team-1", skillsapi.ListTeamTasksParams{
-  Status:              []string{"running"},
-  IncludeDependencies: true,
-  IncludeDependents:   true,
-})
-
-depsResp, err := client.ListTaskDependencies(ctx, "team-1", "task-1")
-dependentsResp, err := client.ListTaskDependents(ctx, "team-1", "task-1")
-
-createTaskResp, err := client.CreateTeamTask(ctx, "team-1", skillsapi.CreateTeamTaskRequest{
-  Title:    "new task",
-  Goal:     "ship feature",
-  Status:   "pending",
-  Priority: 2,
-})
-
-newStatus := "ready"
-updateTaskResp, err := client.UpdateTeamTask(ctx, "team-1", createTaskResp.Task.ID, skillsapi.UpdateTeamTaskRequest{
-  Status: &newStatus,
-})
-
-_, err = client.AddTaskDependency(ctx, "team-1", createTaskResp.Task.ID, "task-dep-1")
-
-sendMailResp, err := client.SendTeamMailboxMessage(ctx, "team-1", skillsapi.SendTeamMailboxMessageRequest{
-  FromAgent: "lead",
-  ToAgent:   "mate-1",
-  Kind:      "question",
-  Body:      "confirm the task boundary",
-})
-
-claimResp, err := client.ClaimReadyTasks(ctx, "team-1", skillsapi.ClaimReadyTasksRequest{
-  Limit: 1,
-})
-
-replanResp, err := client.ReplanTask(ctx, "team-1", "task-1", skillsapi.ReplanTaskRequest{
-  AutoPersist: true,
-})
-
-mailboxResp, err := client.ListTeamMailbox(ctx, "team-1", skillsapi.ListTeamMailboxParams{
-  ToAgent:    "mate-1",
-  UnreadOnly: true,
-  Limit:      20,
-})
-
-_, err = client.AckTeamMailboxMessage(ctx, "team-1", "mail-1", "mate-1")
-```
-
-读取统一治理视图：
-
-```go
-governance, err := client.GetGovernancePolicy(ctx)
-```
+运行中的 Worker 通过 [`team_task_report`](team_task_outcome_contract.md) 提交结果。客户端无需也无法通过 HTTP 提交 Team 任务结果。
 
 ## 基础查询
 
@@ -549,11 +394,11 @@ reloadResp, err := client.ReloadRuntimeMCPs(ctx)
 
 ## 执行 Skill
 
-注意：`ExecuteSkill` 是 **admin/debug** 入口，业务侧推荐统一使用 `AgentChat`。
+`ExecuteSkill` 供管理与调试使用。业务调用请用 `AgentChat`。示例假设 `ListSkills` 已能查到仓库的 [skill_runtime_smoke](../../.agents/skills/skill_runtime_smoke/skill.yaml)。
 
 ```go
-resp, err := client.ExecuteSkill(ctx, "run_shell_command", skillsapi.ExecuteSkillRequest{
-  Prompt: "echo hello",
+resp, err := client.ExecuteSkill(ctx, "skill_runtime_smoke", skillsapi.ExecuteSkillRequest{
+  Prompt: "runtime smoke",
   UserID: "demo-user",
 })
 ```
@@ -603,7 +448,7 @@ if summary.UsesUntrustedRemoteMCP() {
 如果调用失败返回的是 `*skillsapi.APIError`，还可以直接按错误码分支：
 
 ```go
-resp, err := client.ExecuteSkill(ctx, "run_shell_command", req)
+resp, err := client.ExecuteSkill(ctx, "skill_runtime_smoke", req)
 if err != nil {
   var apiErr *skillsapi.APIError
   if errors.As(err, &apiErr) && apiErr.HasCode("AGENT_PERMISSION") {
@@ -1131,7 +976,7 @@ ledgerResp, err := client.GetUsageLedger(ctx, skillsapi.GetUsageLedgerParams{
     UserID:    "alice",
   },
   Entrypoint: "execute",
-  Skill:      "run_shell_command",
+  Skill:      "skill_runtime_smoke",
   Limit:      20,
 })
 ```

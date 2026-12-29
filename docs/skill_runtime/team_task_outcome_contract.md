@@ -44,7 +44,7 @@ Example:
 
 `complete_task` is injected at the Team worker assignment boundary together with the Run, worker, and task identity. The agent loop requires a successful `team_task_report` observation before considering the worker turn satisfied; it gives a bounded recovery reminder if the model ends a turn without one.
 
-Ordinary `spawn_agent` children use `completion_requirement=none`. They cannot opt into `complete_task` or inherit a parent's Team task identity. `spawn_subagents` task items may define their own completion requirement, but this does not create a Team identity.
+Ordinary `subagent_spawn` children use `completion_requirement=none`. They cannot opt into `complete_task` or inherit a parent's Team task identity. `subagent_spawn_batch` task items may define their own completion requirement, but this does not create a Team identity.
 
 The worker runner can also parse a structured JSON or `TASK_*` status block from the session's final output. This is an execution-result parser, not a second broker tool or a second task write API. A successful broker outcome remains the canonical direct-report path.
 
