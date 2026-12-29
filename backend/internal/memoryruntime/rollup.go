@@ -128,6 +128,24 @@ func (r *Runtime) RollupTurnDigests(ctx context.Context, sessionID string, final
 	if err != nil {
 		return result, err
 	}
+	digests, err := r.Store.ListTurnDigestsForRollupGeneration(ctx, session.ID, session.SessionGeneration, r.rollupReadLimit())
+	if err != nil {
+		return result, err
+	}
+	// A session-end drain can see a shared pending window even if it found
+	// no local receipt. Verify before creating a window or claiming its job.
+	reason, err := r.rollupSource(ctx, session, digests)
+	if err != nil {
+		return result, err
+	}
+	if reason != "" {
+		result.Skipped++
+		return result, nil
+	}
+	return r.rollupDigests(ctx, session, digests, finalize)
+}
+
+func (r *Runtime) rollupReadLimit() int {
 	limit := r.Config.TurnDigestMaxPendingPerSession
 	if limit <= 0 {
 		limit = 200
@@ -135,10 +153,11 @@ func (r *Runtime) RollupTurnDigests(ctx context.Context, sessionID string, final
 	if configured := r.Config.TurnDigestMaxDigestsPerRun; configured > 0 && configured < limit {
 		limit = configured
 	}
-	digests, err := r.Store.ListTurnDigestsForRollupGeneration(ctx, session.ID, session.SessionGeneration, limit)
-	if err != nil {
-		return result, err
-	}
+	return limit
+}
+
+func (r *Runtime) rollupDigests(ctx context.Context, session SessionRef, digests []memorystore.TurnDigest, finalize bool) (RollupResult, error) {
+	result := RollupResult{}
 	for _, digest := range digests {
 		if digest.SessionGeneration != session.SessionGeneration {
 			result.Failed++

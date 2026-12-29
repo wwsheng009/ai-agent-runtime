@@ -1503,6 +1503,31 @@ ALTER TABLE memory_dream_runs ADD COLUMN completion_tokens INTEGER NOT NULL DEFA
 ALTER TABLE memory_dream_runs ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
 `,
 		},
+		{
+			Version: 35,
+			Name:    "memory_v35_local_recovery_review",
+			UpSQL: `
+CREATE TABLE memory_recovery_review (
+    tenant_id TEXT NOT NULL,
+    project_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    queue TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    review_id TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL,
+    misses INTEGER NOT NULL,
+    first_ms INTEGER NOT NULL,
+    last_ms INTEGER NOT NULL,
+    until_ms INTEGER NOT NULL,
+    released_ms INTEGER,
+    PRIMARY KEY (tenant_id, project_key, source_key, queue, subject_id)
+);
+CREATE INDEX memory_recovery_review_active
+    ON memory_recovery_review(tenant_id, project_key, source_key, queue, until_ms);
+CREATE INDEX memory_recovery_review_retention
+    ON memory_recovery_review(tenant_id, project_key, last_ms);
+`,
+		},
 	}
 }
 

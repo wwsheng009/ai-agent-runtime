@@ -608,8 +608,8 @@ func (r *Runtime) runSessionEndDrain(ctx context.Context, sessionID string, gene
 	return result, nil
 }
 
-func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger Trigger, onlySession string, finalize bool) (RunResult, error) {
-	result := RunResult{Trigger: trigger}
+func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger Trigger, onlySession string, finalize bool) (result RunResult, retErr error) {
+	result.Trigger = trigger
 	if r == nil || r.Store == nil || !r.enabled() || r.Config.GenerationDisabled || !r.Config.TurnDigestEnabled {
 		return result, nil
 	}
@@ -617,7 +617,9 @@ func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger
 	if limit <= 0 {
 		limit = 20
 	}
-	pendingSessions, err := r.pendingDigestSessions(ctx, onlySession, limit)
+	batch := r.recoveryBatch(digestQueue, &r.digestMisses)
+	defer batch.finish(ctx, &retErr)
+	pendingSessions, err := r.pendingDigestSessions(ctx, onlySession, limit, batch)
 	if err != nil {
 		return result, err
 	}
@@ -627,10 +629,15 @@ func (r *Runtime) runPendingTurnDigestsWithFinalize(ctx context.Context, trigger
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		session, findErr := r.findSession(ctx, pending.SessionID)
+		session, reason, findErr := r.digestRecoverySession(ctx, pending.SessionID)
 		if findErr != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, pending.SessionID+": "+findErr.Error())
+			continue
+		}
+		if reason != "" {
+			batch.miss(pending.SessionID, reason)
+			result.skipSource(reason)
 			continue
 		}
 		captureBacked, captureErr := r.captureBackedSession(ctx, session)
@@ -802,6 +809,10 @@ func (r *Runtime) applyRollup(ctx context.Context, sessionID string, finalize bo
 		return
 	}
 	rolled, err := r.RollupTurnDigests(ctx, sessionID, finalize)
+	mergeRollupResult(result, sessionID, rolled, err)
+}
+
+func mergeRollupResult(result *RunResult, sessionID string, rolled RollupResult, err error) {
 	if err != nil {
 		result.RollupFailed++
 		result.Errors = append(result.Errors, sessionID+": rollup: "+err.Error())

@@ -2,7 +2,6 @@ package memoryruntime
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -24,8 +23,8 @@ const (
 // first. Each job receives an independent timeout below the maintenance stage
 // deadline; an in-flight provider call therefore becomes a durable
 // failure/retry transition instead of a stage-wide context deadline.
-func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger, maxWork int) (RunResult, error) {
-	result := RunResult{Trigger: trigger}
+func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger, maxWork int) (result RunResult, retErr error) {
+	result.Trigger = trigger
 	if r == nil || r.Store == nil || !r.enabled() || r.Config.GenerationDisabled ||
 		!r.Config.TurnDigestEnabled || r.Source == nil || r.Extractor == nil {
 		return result, nil
@@ -48,8 +47,10 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 		maxWork = 200
 	}
 
-	now := r.now()
-	jobs, err := r.Store.ListDueCaptureExtractionJobs(ctx, now, captureJobQueueLimit)
+	batch := r.recoveryBatch(captureQueue, &r.captureMisses)
+	defer batch.finish(ctx, &retErr)
+	now := batch.now
+	jobs, err := r.Store.ListDueCaptureExtractionJobsExcluding(ctx, now, captureJobQueueLimit, batch.filter())
 	if err != nil {
 		return result, err
 	}
@@ -66,14 +67,26 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 			break
 		}
 		receipt, receiptErr := receiptSource.GetTurnCaptureReceipt(ctx, job.CaptureReceiptID)
+		if sourceLookupMiss(receiptErr) {
+			batch.miss(job.ID, "receipt_not_in_local_scope")
+			result.skipSource("receipt_not_in_local_scope")
+			continue
+		}
 		if receiptErr != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, job.ID+": "+safeMemoryErrorText(safeMemoryError(receiptErr)))
 			continue
 		}
+		if receipt.State != "materialized" {
+			result.skipSource("receipt_not_materialized")
+			continue
+		}
+		capture := turnCaptureFromCanonicalReceipt(receipt, r.Store.ProjectKey())
 		if receipt.ID != job.CaptureReceiptID || receipt.SessionID != job.SessionID ||
-			receipt.SessionGeneration != job.SessionGeneration {
-			result.Skipped++
+			receipt.SessionGeneration != job.SessionGeneration || job.JobKey != memorystore.TurnCaptureJobKey(capture) ||
+			job.SourceHash != receipt.RangeHash || job.SourceRevision != receipt.CanonicalRevision ||
+			job.SourceStartSeq != receipt.MessageSeqStart || job.SourceEndSeq != receipt.MessageSeqEnd {
+			result.skipSource("receipt_identity_mismatch")
 			continue
 		}
 		digest, digestErr := r.Store.GetTurnDigestByCaptureReceipt(ctx, receipt.ID)
@@ -82,12 +95,25 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 			result.Errors = append(result.Errors, receipt.ID+": "+safeMemoryErrorText(safeMemoryError(digestErr)))
 			continue
 		}
-		if digest.Status != memorystore.TurnDigestPending {
+		if digest.Status != memorystore.TurnDigestPending && digest.Status != memorystore.TurnDigestInvalidated {
+			continue
+		}
+		if !sameTurnCaptureIdentity(digest, capture) {
+			result.Failed++
+			result.Errors = append(result.Errors, job.ID+": capture digest identity mismatch")
+			continue
+		}
+		if digest.Status == memorystore.TurnDigestInvalidated {
+			if _, err := r.Store.CancelInvalidatedCaptureJob(ctx, job.ID); err != nil {
+				return result, err
+			}
+			result.Skipped++
 			continue
 		}
 		session, sessionErr := r.findSession(ctx, receipt.SessionID)
-		if errors.Is(sessionErr, errSessionUserMismatch) {
-			result.Skipped++
+		if sourceLookupMiss(sessionErr) {
+			batch.miss(job.ID, "session_not_in_local_scope")
+			result.skipSource("session_not_in_local_scope")
 			continue
 		}
 		if sessionErr != nil {
@@ -96,7 +122,8 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 			continue
 		}
 		if !r.ownsCapture(session, receipt) {
-			result.Skipped++
+			batch.miss(job.ID, "session_not_in_local_scope")
+			result.skipSource("session_not_in_local_scope")
 			continue
 		}
 		if ok, reason := r.eligible(ctx, session, trigger); !ok {
@@ -109,20 +136,9 @@ func (r *Runtime) RunDueCaptureJobsBounded(ctx context.Context, trigger Trigger,
 			result.Errors = append(result.Errors, receipt.ID+": "+safeMemoryErrorText(safeMemoryError(err)))
 			continue
 		}
-		projectKey := strings.TrimSpace(receipt.ProjectKey)
-		if projectKey == "" {
-			projectKey = strings.TrimSpace(r.Config.ProjectKey)
-		}
-		jobKey := memorystore.TurnCaptureJobKey(memorystore.TurnCapture{
-			ProjectKey: projectKey, SessionID: receipt.SessionID,
-			SessionGeneration: receipt.SessionGeneration, TurnID: receipt.TurnID,
-			CanonicalRevision: receipt.CanonicalRevision,
-			MessageSeqStart:   receipt.MessageSeqStart, MessageSeqEnd: receipt.MessageSeqEnd,
-			RangeHash: receipt.RangeHash,
-		})
 		jobCtx, cancel := context.WithTimeout(ctx, jobTimeout)
 		part, runErr := r.runMaterializedTurnCapture(
-			jobCtx, trigger, session, receipt, digest, windowSource, jobKey,
+			jobCtx, trigger, session, receipt, digest, windowSource, job.JobKey,
 		)
 		cancel()
 		mergeRunResult(&result, part)

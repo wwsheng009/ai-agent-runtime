@@ -394,9 +394,25 @@ func (s *Store) commitTurnCaptureExtraction(
 	if s == nil {
 		return 0, fmt.Errorf("memorystore: store is nil")
 	}
-	db, err := s.ensureV2()
-	if err != nil {
-		return 0, err
+	return s.withV2IORetry(ctx, func(db *sql.DB) (int, error) {
+		return s.commitTurnCaptureExtractionOnce(ctx, db, jobID, workerID, claimAttempt,
+			capture, digestID, outputHash, digestText, candidates, diagnostics)
+	})
+}
+
+func (s *Store) commitTurnCaptureExtractionOnce(
+	ctx context.Context,
+	db *sql.DB,
+	jobID, workerID string,
+	claimAttempt int,
+	capture TurnCapture,
+	digestID, outputHash string,
+	digestText TurnCaptureDigestText,
+	candidates []Candidate,
+	diagnostics []ExtractionDiagnostic,
+) (int, error) {
+	if db == nil {
+		return 0, fmt.Errorf("memorystore: v2 database is nil")
 	}
 	jobID = strings.TrimSpace(jobID)
 	workerID = strings.TrimSpace(workerID)
@@ -418,7 +434,7 @@ func (s *Store) commitTurnCaptureExtraction(
 	now := time.Now().UTC()
 	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
-		return 0, fmt.Errorf("memorystore: begin turn extraction commit: %w", err)
+		return 0, sqliteutil.DescribeError("memorystore: begin turn extraction commit", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := validateMaintenanceLeaseTx(ctx, tx, capture.ProjectKey); err != nil {
@@ -595,7 +611,7 @@ WHERE tenant_id = ? AND id = ? AND project_key = ? AND capture_receipt_id = ?
 		return 0, fmt.Errorf("memorystore: turn digest changed during extraction commit")
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("memorystore: commit turn extraction result: %w", err)
+		return 0, sqliteutil.DescribeError("memorystore: commit turn extraction result", err)
 	}
 	return inserted, nil
 }

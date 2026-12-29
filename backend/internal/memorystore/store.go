@@ -128,10 +128,11 @@ type Store struct {
 	path string
 	cfg  Config
 
-	v2Path string
-	v2Mu   sync.Mutex
-	db     *sql.DB
-	v2Err  error
+	v2Path         string
+	v2Mu           sync.Mutex
+	v2IORecoveryMu sync.Mutex
+	db             *sql.DB
+	v2Err          error
 	// ftsEnabled records whether the current memory DB has a usable FTS5
 	// external-content index. It is initialized once under v2Mu.
 	ftsEnabled bool

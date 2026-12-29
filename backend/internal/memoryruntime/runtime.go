@@ -30,6 +30,11 @@ type Runtime struct {
 
 	rollupRecoveryMu     sync.Mutex
 	rollupRecoveryCursor string
+	captureMisses        recoveryMisses // job IDs
+	legacyMisses         recoveryMisses // job IDs
+	digestMisses         recoveryMisses // pre-receipt session IDs
+	rollupMisses         recoveryMisses // session IDs
+	thresholdMisses      recoveryMisses // session IDs
 
 	digestStatsMu sync.Mutex
 	digestStats   DigestStats
@@ -610,7 +615,7 @@ func (r *Runtime) findSession(ctx context.Context, sessionID string) (SessionRef
 			return session, nil
 		}
 	}
-	return SessionRef{}, fmt.Errorf("memoryruntime: session %s not found", sessionID)
+	return SessionRef{}, fmt.Errorf("memoryruntime: %w: %s", chat.ErrSessionNotFound, sessionID)
 }
 
 func (r *Runtime) eligible(ctx context.Context, session SessionRef, trigger Trigger) (bool, string) {

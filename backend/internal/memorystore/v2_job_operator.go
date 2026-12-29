@@ -171,6 +171,18 @@ func (s *Store) ListJobDiagnostics(ctx context.Context, f JobDiagnosticFilter) (
 // JobDiagnosticPage reports whether a further row exists. Probe one extra
 // row even at the public limit, without exposing it or counting it twice.
 func (s *Store) JobDiagnosticPage(ctx context.Context, f JobDiagnosticFilter) ([]JobDiagnostic, bool, error) {
+	return s.jobDiagnosticPage(ctx, f, nil)
+}
+
+// Keep worker-local filtering out of operator views of the shared backlog.
+func (s *Store) PendingLegacyExtractionJobs(ctx context.Context, filter *RecoveryFilter) ([]JobDiagnostic, error) {
+	jobs, _, err := s.jobDiagnosticPage(ctx, JobDiagnosticFilter{
+		Kind: "phase1_extract", Status: string(JobStatusPending), Limit: 500,
+	}, filter)
+	return jobs, err
+}
+
+func (s *Store) jobDiagnosticPage(ctx context.Context, f JobDiagnosticFilter, filter *RecoveryFilter) ([]JobDiagnostic, bool, error) {
 	db, err := s.ensureV2()
 	if err != nil {
 		return nil, false, err
@@ -186,6 +198,9 @@ func (s *Store) JobDiagnosticPage(ctx context.Context, f JobDiagnosticFilter) ([
 	if f.OlderThan > 0 {
 		where = append(where, "created_at <= ?")
 		args = append(args, time.Now().UTC().Add(-f.OlderThan).Format(time.RFC3339Nano))
+	}
+	if filter != nil {
+		where = append(where, filter.predicate("memory_jobs", "id", &args))
 	}
 	limit := f.Limit
 	if limit <= 0 {

@@ -1653,6 +1653,76 @@ func TestMemoryAPIBacklogProviderRouteFilter(t *testing.T) {
 	}
 }
 
+func TestMemoryAPIBacklogReleaseLocal(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	h, router := newMemoryTestRouter(t, root)
+	rt, store := newRegistryTestRuntime(t, root)
+	run := func(method, path, body string, admin bool, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/runtime/memory/jobs/"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if admin {
+			req.Header.Set("X-Skills-Admin-Token", "memory-admin")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "private-session")
+		require.NotContains(t, rec.Body.String(), "source_key")
+		return rec.Body.String()
+	}
+	const endpoint = "backlog-recover"
+	run(http.MethodPost, endpoint, `{"mode":"release_local","review_id":"0123456789abcdef0123456789abcdef"}`,
+		true, http.StatusServiceUnavailable)
+	require.NoFileExists(t, store.DBPath())
+	db, err := chat.OpenPersistentSessionStorage(chat.DefaultPersistentSessionStorageConfig(t.TempDir()))
+	require.NoError(t, err)
+	manager := chat.NewSessionManager(db, nil)
+	defer manager.Stop()
+	rt.Source = &memoryruntime.ChatSessionSource{Manager: manager, UserID: "owner"}
+	rt.Extractor = apiMemoryExtractor{}
+	h.SetMemoryRuntime(rt)
+	job, err := store.EnsureJob(ctx, memorystore.MemoryJob{
+		Kind: "phase1_extract", JobKey: "session:private-session:hash",
+	})
+	require.NoError(t, err)
+	before, err := store.GetJob(ctx, job.ID)
+	require.NoError(t, err)
+	sweep, err := rt.RecoverPendingPhase1(ctx, memoryruntime.TriggerStartup)
+	require.NoError(t, err)
+	require.Equal(t, 1, sweep.Skipped)
+	run(http.MethodGet, "backlog", "", false, http.StatusForbidden)
+	var report memoryruntime.MemoryBacklogReport
+	require.NoError(t, json.Unmarshal([]byte(run(http.MethodGet, "backlog", "", true, http.StatusOK)), &report))
+	require.True(t, report.ReviewAvailable)
+	require.Len(t, report.LocalReviews, 1)
+	id := report.LocalReviews[0].ID
+	prefix := `{"mode":"release_local","review_id":"` + id + `"`
+	apply := prefix + `,"apply":true,"confirm":true}`
+	run(http.MethodPost, endpoint, apply, false, http.StatusForbidden)
+	for _, invalid := range []string{
+		`{"mode":"release_local"}`, prefix + `,"class":"auth"}`, prefix + `,"limit":2}`,
+		prefix + `,"apply":true}`, `{"mode":"retry","review_id":"` + id + `"}`,
+	} {
+		run(http.MethodPost, endpoint, invalid, true, http.StatusBadRequest)
+	}
+	for _, tc := range []struct {
+		body              string
+		eligible, applied int
+	}{{prefix + `}`, 1, 0}, {apply, 1, 1}, {apply, 0, 0}} {
+		var result memoryruntime.BacklogRecoveryResult
+		body := run(http.MethodPost, endpoint, tc.body, true, http.StatusOK)
+		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		require.Equal(t, tc.eligible, result.Eligible)
+		require.Equal(t, tc.applied, result.Applied)
+		require.Equal(t, 1, result.Limit)
+	}
+	after, err := store.GetJob(ctx, job.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
 func TestMemoryAPIBacklogPreviewAndRecoveryRequiresConfirm(t *testing.T) {
 	workspace := t.TempDir()
 	handler, router := newMemoryTestRouter(t, workspace)

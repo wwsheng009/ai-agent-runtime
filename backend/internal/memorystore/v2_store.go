@@ -345,7 +345,7 @@ func (s *Store) appendV2(ctx context.Context, opts AppendNoteOptions) (Note, err
 func (s *Store) insertRecordTx(ctx context.Context, db *sql.DB, record Record, actor, sessionID string) error {
 	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
 	if err != nil {
-		return fmt.Errorf("memorystore: begin record tx: %w", err)
+		return sqliteutil.DescribeError("memorystore: begin record tx", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := validateMaintenanceLeaseTx(ctx, tx, record.ProjectKey); err != nil {
@@ -357,7 +357,10 @@ func (s *Store) insertRecordTx(ctx context.Context, db *sql.DB, record Record, a
 	if err := s.insertRecordSQLTx(ctx, tx, record, actor, sessionID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return sqliteutil.DescribeError("memorystore: commit record tx", err)
+	}
+	return nil
 }
 
 func (s *Store) insertRecordSQLTx(ctx context.Context, tx *sql.Tx, record Record, actor, sessionID string) error {
@@ -461,7 +464,7 @@ INSERT INTO memory_entries (
 		if isUniqueConstraint(err) {
 			return fmt.Errorf("memorystore: duplicate memory content or id")
 		}
-		return fmt.Errorf("memorystore: insert record: %w", err)
+		return sqliteutil.DescribeError("memorystore: insert record", err)
 	}
 	if err := insertSourceTx(ctx, tx, record, sessionID); err != nil {
 		return err
@@ -718,6 +721,8 @@ func (s *Store) selectForInjectV2Internal(opts InjectOptions, diagnostic bool) (
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	// Preserve explicit resumption intent when a caller supplies only Query.
+	opts.CurrentGoal = firstNonEmpty(opts.CurrentGoal, opts.Query)
 	topic, resume := recallTopic(opts)
 	opts.Query = topic
 	opts.TaskID = strings.TrimSpace(opts.TaskID)

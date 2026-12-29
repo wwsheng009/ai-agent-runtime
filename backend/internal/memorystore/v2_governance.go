@@ -549,6 +549,7 @@ func (s *Store) Reset(ctx context.Context) error {
 		{`DELETE FROM memory_recall_traces WHERE tenant_id = ? AND project_key = ?`, []interface{}{tenantID, projectKey}},
 		{`DELETE FROM memory_suppressions WHERE tenant_id = ? AND project_key = ?`, []interface{}{tenantID, projectKey}},
 		{`DELETE FROM memory_session_modes WHERE project_key = ?`, []interface{}{projectKey}},
+		{`DELETE FROM memory_recovery_review WHERE tenant_id = ? AND project_key = ?`, []interface{}{tenantID, projectKey}},
 		{`DELETE FROM memory_jobs WHERE tenant_id = ? AND project_key = ?`, []interface{}{tenantID, projectKey}},
 		{`DELETE FROM memory_turn_windows WHERE tenant_id = ? AND project_key = ?`, []interface{}{s.tenantID(), projectKey}},
 		{`DELETE FROM memory_turn_digests WHERE tenant_id = ? AND project_key = ?`, []interface{}{s.tenantID(), projectKey}},

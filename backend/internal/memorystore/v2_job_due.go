@@ -15,6 +15,14 @@ import (
 func (s *Store) ListDueCaptureExtractionJobs(
 	ctx context.Context, now time.Time, limit int,
 ) ([]MemoryJob, error) {
+	return s.ListDueCaptureExtractionJobsExcluding(ctx, now, limit, nil)
+}
+
+// ListDueCaptureExtractionJobsExcluding applies local source misses before
+// LIMIT so a full page of foreign work cannot repeatedly hide owned work.
+func (s *Store) ListDueCaptureExtractionJobsExcluding(
+	ctx context.Context, now time.Time, limit int, filter *RecoveryFilter,
+) ([]MemoryJob, error) {
 	if s == nil {
 		return nil, fmt.Errorf("memorystore: store is nil")
 	}
@@ -32,6 +40,8 @@ func (s *Store) ListDueCaptureExtractionJobs(
 		limit = 500
 	}
 	nowText := now.UTC().Format(time.RFC3339Nano)
+	args := []any{s.tenantID(), s.cfg.ProjectKey, nowText, nowText, nowText, nowText}
+	predicate := filter.predicate("memory_jobs", "id", &args)
 	rows, err := db.QueryContext(ctx, `
 SELECT id, kind, job_key, scope, project_key, status, priority,
        COALESCE(worker_id, ''), COALESCE(lease_until, ''), attempt, max_attempts,
@@ -54,9 +64,10 @@ WHERE tenant_id = ? AND project_key = ? AND kind = 'phase1_extract/v2'
   AND (COALESCE(available_at, '') = '' OR available_at <= ?)
   AND (COALESCE(retry_at, '') = '' OR retry_at <= ?)
   AND (COALESCE(deferred_until, '') = '' OR deferred_until <= ?)
+  AND `+predicate+`
 ORDER BY priority DESC, created_at DESC, id ASC
 LIMIT ?
-`, s.tenantID(), s.cfg.ProjectKey, nowText, nowText, nowText, nowText, limit)
+`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("memorystore: list due capture extraction jobs: %w", err)
 	}

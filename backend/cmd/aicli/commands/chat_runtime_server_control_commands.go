@@ -538,7 +538,7 @@ func executeRemoteMemoryJobsCommand(
 ) CommandResult {
 	if len(args) == 0 {
 		return commandErrorResult(fmt.Errorf(
-			"用法: /memory jobs backlog [limit] [--class <class>] [--retry|--dead-letter] [--apply --yes] | replay-preview [limit] | replay <digest-id> --yes [--reason <text>] | deadline-repair [limit] [--apply --yes]",
+			memoryBacklogUsage + "\n或: /memory jobs replay-preview [limit] | replay <digest-id> --yes [--reason <text>] | deadline-repair [limit] [--apply --yes]",
 		))
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
@@ -561,16 +561,17 @@ func executeRemoteMemoryJobsCommand(
 		return commandTextResult(remoteJSONText(response))
 	case "backlog", "backlog-recover", "backlog_recover":
 		options, valid := parseMemoryBacklogOptions(strings.Join(args[1:], " "))
-		if !valid || (options.apply && !hasExactCommandFlag(strings.Join(args[1:], " "), "--yes")) {
-			return commandErrorResult(fmt.Errorf(
-				"用法: /memory jobs backlog [limit 1..500] [--class <class>] [--retry|--dead-letter] [--apply --yes] [--reason <text>]",
-			))
+		if !valid {
+			return commandErrorResult(fmt.Errorf(memoryBacklogUsage))
 		}
 		if sub != "backlog" && options.mode == "" {
-			return commandErrorResult(fmt.Errorf("用法: /memory jobs backlog-recover requires --retry or --dead-letter"))
+			return commandErrorResult(fmt.Errorf("用法: /memory jobs backlog-recover requires --retry, --dead-letter or --release-local"))
+		}
+		values := url.Values{}
+		if session != nil && strings.TrimSpace(session.WorkspaceAnchor) != "" {
+			values.Set("workspace_path", strings.TrimSpace(session.WorkspaceAnchor))
 		}
 		if options.mode == "" {
-			values := url.Values{}
 			values.Set("limit", strconv.Itoa(options.limit))
 			var response map[string]interface{}
 			if _, err := caller.doRuntimeServerJSON(
@@ -585,6 +586,9 @@ func executeRemoteMemoryJobsCommand(
 			"mode": string(options.mode), "limit": options.limit,
 			"apply": options.apply, "confirm": options.apply,
 		}
+		if options.reviewID != "" {
+			body["review_id"] = options.reviewID
+		}
 		if options.class != "" {
 			body["class"] = string(options.class)
 		}
@@ -594,7 +598,7 @@ func executeRemoteMemoryJobsCommand(
 		var response map[string]interface{}
 		if _, err := caller.doRuntimeServerJSON(
 			context.Background(), session, http.MethodPost,
-			"/api/runtime/memory/jobs/backlog-recover", "", body, &response,
+			"/api/runtime/memory/jobs/backlog-recover", values.Encode(), body, &response,
 		); err != nil {
 			return commandErrorResult(fmt.Errorf("server memory backlog recovery 失败: %w", err))
 		}

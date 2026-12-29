@@ -78,4 +78,27 @@ func TestListDueCaptureExtractionJobsFiltersTerminalBackoffAndMalformedRows(t *t
 	require.Len(t, jobs, 2)
 	require.Equal(t, duePriority.ID, jobs[0].ID, "priority and expired lease must be claimable")
 	require.Equal(t, due.ID, jobs[1].ID)
+	jobs, err = store.ListDueCaptureExtractionJobsExcluding(ctx, now, 1, &RecoveryFilter{LocalIDs: []string{duePriority.ID}})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Equal(t, due.ID, jobs[0].ID, "filter source misses before LIMIT, not after the page is full")
+	require.NoError(t, store.RecordRecoveryMisses(ctx, "local", "capture_jobs", map[string]string{
+		duePriority.ID: "receipt_not_in_local_scope",
+	}, now))
+	for _, tc := range []struct {
+		source, queue string
+		at            time.Time
+		want          string
+	}{
+		{"local", "capture_jobs", now, due.ID},
+		{"owner", "capture_jobs", now, duePriority.ID},
+		{"local", "legacy_jobs", now, duePriority.ID},
+		{"local", "capture_jobs", now.Add(15 * time.Minute), duePriority.ID},
+	} {
+		filter := &RecoveryFilter{Source: tc.source, Queue: tc.queue, Now: tc.at}
+		jobs, err = store.ListDueCaptureExtractionJobsExcluding(ctx, tc.at, 1, filter)
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		require.Equal(t, tc.want, jobs[0].ID)
+	}
 }

@@ -15,8 +15,8 @@ import (
 //
 // Recovery is bounded by MaxSessionsPerRun. Active sessions still need to pass
 // the idle eligibility gate; terminal sessions are retried immediately.
-func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (RunResult, error) {
-	result := RunResult{Trigger: trigger}
+func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (result RunResult, retErr error) {
+	result.Trigger = trigger
 	if r == nil || r.Store == nil || r.Source == nil || r.Extractor == nil ||
 		!r.enabled() || r.Config.GenerationDisabled {
 		return result, nil
@@ -24,9 +24,9 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 	// Filter by kind/status in SQL. Listing every job newest-first would let
 	// newer v2/consolidation rows push older pending legacy jobs past the 500
 	// row window, so those jobs would never be recovered or superseded.
-	jobs, err := r.Store.ListJobDiagnostics(ctx, memorystore.JobDiagnosticFilter{
-		Kind: "phase1_extract", Status: string(memorystore.JobStatusPending), Limit: 500,
-	})
+	batch := r.recoveryBatch(legacyQueue, &r.legacyMisses)
+	defer batch.finish(ctx, &retErr)
+	jobs, err := r.Store.PendingLegacyExtractionJobs(ctx, batch.filter())
 	if err != nil {
 		return result, err
 	}
@@ -34,7 +34,8 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 	if maxSessions <= 0 {
 		maxSessions = 2
 	}
-	seen := make(map[string]struct{})
+	// Store the lookup result for every session, including multi-page jobs.
+	seen := make(map[string]string) // nonempty reason if the source was not local
 	processed := 0
 	for _, job := range jobs {
 		if job.Kind != "phase1_extract" || job.Status != string(memorystore.JobStatusPending) {
@@ -44,20 +45,41 @@ func (r *Runtime) RecoverPendingPhase1(ctx context.Context, trigger Trigger) (Ru
 		if sessionID == "" {
 			continue
 		}
-		if _, ok := seen[sessionID]; ok {
+		if missing, ok := seen[sessionID]; ok {
+			if missing != "" {
+				batch.miss(job.ID, missing)
+			}
 			continue
 		}
-		seen[sessionID] = struct{}{}
+		seen[sessionID] = ""
 		if processed >= maxSessions {
 			break
 		}
-		session, findErr := r.findSession(ctx, sessionID)
+		session, reason, findErr := r.recoverySession(ctx, sessionID)
 		if findErr != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, sessionID+": recover pending phase1: "+findErr.Error())
 			continue
 		}
+		if reason != "" {
+			seen[sessionID] = reason
+			batch.miss(job.ID, reason)
+			result.skipSource(reason)
+			continue
+		}
 		captureBacked, captureErr := r.captureBackedSession(ctx, session)
+		// A project digest alone does not establish that this session store
+		// owns the receipt. Do not cancel legacy jobs on another store's behalf.
+		if source, ok := r.Source.(SessionTurnCaptureReceiptGenerationSource); ok && captureBacked && captureErr == nil {
+			var local bool
+			local, captureErr = source.HasTurnCaptureReceiptsForSessionGeneration(ctx, sessionID, session.SessionGeneration)
+			if captureErr == nil && !local {
+				seen[sessionID] = "receipt_not_in_local_scope"
+				batch.miss(job.ID, seen[sessionID])
+				result.skipSource("receipt_not_in_local_scope")
+				continue
+			}
+		}
 		if captureErr != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, sessionID+": recover pending phase1: "+captureErr.Error())

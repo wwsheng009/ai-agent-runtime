@@ -14,8 +14,8 @@ import (
 // The method is intended to run from the maintenance loop, which supplies the
 // maintenance lease context. Job identity and generation fences make repeated
 // threshold sweeps safe.
-func (r *Runtime) RunTurnThreshold(ctx context.Context, maxSessions int) (RunResult, error) {
-	result := RunResult{Trigger: TriggerTurnThreshold}
+func (r *Runtime) RunTurnThreshold(ctx context.Context, maxSessions int) (result RunResult, retErr error) {
+	result.Trigger = TriggerTurnThreshold
 	if r == nil || !r.enabled() || r.Config.GenerationDisabled ||
 		r.Config.GenerationTrigger != string(TriggerTurnThreshold) ||
 		!r.Config.TurnDigestEnabled || r.Store == nil {
@@ -43,7 +43,9 @@ func (r *Runtime) RunTurnThreshold(ctx context.Context, maxSessions int) (RunRes
 	if threshold <= 0 {
 		threshold = 50
 	}
-	pending, err := r.Store.ListPendingTurnCaptureSessions(ctx, threshold, maxSessions)
+	batch := r.recoveryBatch(thresholdQueue, &r.thresholdMisses)
+	defer batch.finish(ctx, &retErr)
+	pending, err := r.Store.ListPendingTurnCaptureSessionsExcluding(ctx, threshold, maxSessions, batch.filter())
 	if err != nil {
 		return result, err
 	}
@@ -57,10 +59,15 @@ func (r *Runtime) RunTurnThreshold(ctx context.Context, maxSessions int) (RunRes
 			result.Skipped++
 			continue
 		}
-		session, err := r.findSession(ctx, group.SessionID)
+		session, reason, err := r.recoverySession(ctx, group.SessionID)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, "turn_threshold: session identity unavailable")
+			continue
+		}
+		if reason != "" {
+			batch.miss(group.SessionID, reason)
+			result.skipSource(reason)
 			continue
 		}
 		// Reused session IDs must never let stale captures satisfy the active

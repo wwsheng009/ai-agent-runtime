@@ -386,6 +386,10 @@ func (s *Store) GetTurnDigestByTurnGeneration(ctx context.Context, sessionID, tu
 // ListPendingTurnDigestSessions returns sessions with pending digest rows,
 // oldest digest first.
 func (s *Store) ListPendingTurnDigestSessions(ctx context.Context, projectKey string, limit int) ([]TurnDigestSession, error) {
+	return s.ListPendingTurnDigestSessionsExcluding(ctx, projectKey, limit, nil)
+}
+
+func (s *Store) ListPendingTurnDigestSessionsExcluding(ctx context.Context, projectKey string, limit int, filter *RecoveryFilter) ([]TurnDigestSession, error) {
 	db, err := s.ensureV2()
 	if err != nil {
 		return nil, err
@@ -396,15 +400,18 @@ func (s *Store) ListPendingTurnDigestSessions(ctx context.Context, projectKey st
 	if limit <= 0 {
 		limit = 100
 	}
+	args := []any{s.tenantID(), strings.TrimSpace(projectKey)}
+	predicate := filter.predicate("memory_turn_digests", "session_id", &args)
 	rows, err := db.QueryContext(ctx, `
 SELECT project_key, session_id, COUNT(1), MIN(digest_seq), MAX(digest_seq)
 FROM memory_turn_digests
 WHERE tenant_id = ? AND project_key = ? AND status = 'pending'
   AND capture_receipt_id = ''
+  AND `+predicate+`
 GROUP BY project_key, session_id
 ORDER BY MIN(digest_seq) ASC
 LIMIT ?
-`, s.tenantID(), strings.TrimSpace(projectKey), limit)
+`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("memorystore: list pending turn digest sessions: %w", err)
 	}
@@ -847,6 +854,10 @@ SELECT COUNT(1) FROM memory_turn_digests WHERE tenant_id = ? AND project_key = ?
 // ListPendingTurnCaptureSessions returns a bounded oldest-first list of
 // session-generation groups with pending canonical capture digests.
 func (s *Store) ListPendingTurnCaptureSessions(ctx context.Context, minPending, limit int) ([]PendingTurnCaptureSession, error) {
+	return s.ListPendingTurnCaptureSessionsExcluding(ctx, minPending, limit, nil)
+}
+
+func (s *Store) ListPendingTurnCaptureSessionsExcluding(ctx context.Context, minPending, limit int, filter *RecoveryFilter) ([]PendingTurnCaptureSession, error) {
 	db, err := s.ensureV2()
 	if err != nil {
 		return nil, err
@@ -857,15 +868,18 @@ func (s *Store) ListPendingTurnCaptureSessions(ctx context.Context, minPending, 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	args := []any{s.tenantID(), s.cfg.ProjectKey}
+	predicate := filter.predicate("memory_turn_digests", "session_id", &args)
 	rows, err := db.QueryContext(ctx, `
 SELECT project_key, session_id, session_generation, COUNT(1)
 FROM memory_turn_digests
 WHERE tenant_id = ? AND project_key = ? AND capture_receipt_id <> '' AND status = 'pending'
+  AND `+predicate+`
 GROUP BY project_key, session_id, session_generation
 HAVING COUNT(1) >= ?
 ORDER BY MIN(digest_seq) ASC, session_id ASC, session_generation ASC
 LIMIT ?
-`, s.tenantID(), s.cfg.ProjectKey, minPending, limit)
+`, append(args, minPending, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("memorystore: list pending turn capture sessions: %w", err)
 	}
@@ -979,6 +993,15 @@ WHERE tenant_id = ? AND project_key = ? AND session_id = ?
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
+		return 0, err
+	}
+	filter := "j.session_id = ?"
+	jobArgs := []any{strings.TrimSpace(sessionID)}
+	if generation != nil {
+		filter += " AND j.session_generation = ?"
+		jobArgs = append(jobArgs, *generation)
+	}
+	if _, err := cancelInvalidatedCaptureJobsTx(ctx, tx, s.tenantID(), s.cfg.ProjectKey, now, filter, jobArgs...); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {

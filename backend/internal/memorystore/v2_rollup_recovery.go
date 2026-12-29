@@ -30,6 +30,10 @@ SELECT EXISTS(
 // extraction outbox. afterSessionID is an exclusive keyset cursor; callers can
 // advance past ineligible or backoff sessions without loading the full queue.
 func (s *Store) ListTurnDigestRollupSessions(ctx context.Context, projectKey, afterSessionID string, limit int) ([]TurnDigestSession, error) {
+	return s.ListTurnDigestRollupSessionsExcluding(ctx, projectKey, afterSessionID, limit, nil)
+}
+
+func (s *Store) ListTurnDigestRollupSessionsExcluding(ctx context.Context, projectKey, afterSessionID string, limit int, filter *RecoveryFilter) ([]TurnDigestSession, error) {
 	db, err := s.ensureV2()
 	if err != nil {
 		return nil, err
@@ -44,15 +48,18 @@ func (s *Store) ListTurnDigestRollupSessions(ctx context.Context, projectKey, af
 	if limit > 1000 {
 		limit = 1000
 	}
+	args := []any{s.tenantID(), projectKey, strings.TrimSpace(afterSessionID)}
+	predicate := filter.predicate("memory_turn_digests", "session_id", &args)
 	rows, err := db.QueryContext(ctx, `
 SELECT project_key, session_id, COUNT(1), MIN(digest_seq), MAX(digest_seq)
 FROM memory_turn_digests
 WHERE tenant_id = ? AND project_key = ? AND session_id > ? AND status = 'done'
   AND rollup_status IN ('pending', 'failed')
+  AND `+predicate+`
 GROUP BY project_key, session_id
 ORDER BY session_id ASC
 LIMIT ?
-`, s.tenantID(), projectKey, strings.TrimSpace(afterSessionID), limit)
+`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("memorystore: list rollup recovery sessions: %w", err)
 	}

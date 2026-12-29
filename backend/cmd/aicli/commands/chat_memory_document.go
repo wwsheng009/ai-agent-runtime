@@ -689,14 +689,35 @@ func memoryCaptureLines(report memoryruntime.MemoryBacklogReport) []string {
 	if report.SummaryRevision != nil {
 		lines = append(lines, fmt.Sprintf("当前摘要 revision=%d", *report.SummaryRevision))
 	}
+	if c := report.LocalCooldown; c != nil {
+		lines = append(lines, fmt.Sprintf("本地来源冷却（不计入项目积压）: capture=%d legacy=%d digest=%d rollup=%d threshold=%d",
+			c.CaptureJobs, c.LegacyJobs, c.DigestSessions, c.RollupSessions, c.ThresholdSessions))
+	}
+	if !report.ReviewAvailable {
+		lines = append(lines, "本地持久化审核不可用")
+	} else if len(report.LocalReviews) == 0 {
+		lines = append(lines, "本地持久化审核：无生效中的冷却")
+	}
 	if !report.JobsAvailable {
 		return append(lines, "Job 数据不可用")
 	}
 	return append(lines, fmt.Sprintf("Job（按状态取最新，不与回执相加）: %s complete=%t", report.SummaryLine(), report.JobsComplete))
 }
 
+func memoryLocalReviewLine(item memorystore.RecoveryReview) string {
+	return fmt.Sprintf("review_id=%s queue=%s reason=%s misses=%d until=%s",
+		item.ID, item.Queue, item.Reason, item.Misses, time.UnixMilli(item.UntilMS).Format(time.RFC3339))
+}
+
 func buildChatMemoryBacklogDocument(report memoryruntime.MemoryBacklogReport) render.Document {
 	lines := memoryCaptureLines(report)
+	if len(report.LocalReviews) > 0 {
+		lines = append(lines, fmt.Sprintf("本地审核（最多 %d 条，未确认来源已删除）：", report.Limit))
+		for _, item := range report.LocalReviews {
+			lines = append(lines, memoryLocalReviewLine(item))
+		}
+		lines = append(lines, "预览解除：/memory jobs backlog --release-local <review_id>")
+	}
 	if !report.JobsAvailable {
 		return textLinesDocument(lines)
 	}
@@ -732,6 +753,19 @@ func buildChatMemoryBacklogRecoveryDocument(result memoryruntime.BacklogRecovery
 	mode := "dry-run"
 	if result.Apply {
 		mode = "apply"
+	}
+	if result.Mode == memoryruntime.BacklogRecoveryRelease {
+		lines := []string{fmt.Sprintf("本地冷却解除 (%s): eligible=%d applied=%d；不改变共享任务状态", mode, result.Eligible, result.Applied)}
+		if result.Review == nil || (result.Apply && result.Applied == 0) {
+			return textLinesDocument(append(lines, "该审核已失效或不属于本地来源，请刷新 /memory jobs backlog"))
+		}
+		lines = append(lines, memoryLocalReviewLine(*result.Review))
+		if !result.Apply {
+			lines = append(lines, "确认解除：/memory jobs backlog --release-local "+result.Review.ID+" --apply --yes")
+		} else {
+			lines = append(lines, "已解除本地冷却。下次扫描仍会核对来源。")
+		}
+		return textLinesDocument(lines)
 	}
 	classLabel := string(result.Class)
 	if classLabel == "" {

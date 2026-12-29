@@ -105,6 +105,9 @@ func (s *Store) InvalidateSessionRange(ctx context.Context, sessionID string, in
 		return result, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := validateMaintenanceLeaseTx(ctx, tx, s.cfg.ProjectKey); err != nil {
+		return result, err
+	}
 
 	digestRefs, err := queryInvalidationDigests(ctx, tx, s.tenantID(), s.cfg.ProjectKey, sessionID, inv.SessionGeneration, criteria, criteriaArgs)
 	if err != nil {
@@ -333,6 +336,7 @@ func invalidateDigestSeqs(ctx context.Context, tx *sql.Tx, tenantID, projectKey,
 			generationFilter = ` AND session_generation = ?`
 			args = append(args, *generation)
 		}
+		seqStart := len(args)
 		for _, seq := range batch {
 			args = append(args, seq)
 		}
@@ -351,6 +355,12 @@ WHERE project_key = ? AND session_id = ? AND status != 'invalidated'
 		}
 		affected, _ := res.RowsAffected()
 		total += affected
+		// Reuse the exact range, including the rewind's creation-time cutoff.
+		if _, err := cancelInvalidatedCaptureJobsTx(ctx, tx, tenantID, projectKey, now,
+			"j.session_id = ? AND j.id IN (SELECT process_job_id FROM memory_turn_digests WHERE digest_seq IN ("+placeholders+"))",
+			append([]any{sessionID}, args[seqStart:]...)...); err != nil {
+			return total, err
+		}
 	}
 	return total, nil
 }

@@ -22,10 +22,10 @@ func (r *Runtime) RecoverPendingRollups(ctx context.Context, trigger Trigger) (R
 	return result, nil
 }
 
-func (r *Runtime) pendingDigestSessions(ctx context.Context, onlySession string, limit int) ([]memorystore.TurnDigestSession, error) {
+func (r *Runtime) pendingDigestSessions(ctx context.Context, onlySession string, limit int, batch *recoveryBatch) ([]memorystore.TurnDigestSession, error) {
 	onlySession = strings.TrimSpace(onlySession)
 	if onlySession == "" {
-		return r.Store.ListPendingTurnDigestSessions(ctx, r.Config.ProjectKey, limit)
+		return r.Store.ListPendingTurnDigestSessionsExcluding(ctx, r.Config.ProjectKey, limit, batch.filter())
 	}
 	// Apply a targeted session filter before limiting, rather than searching a
 	// global first page which can be filled by unrelated (or ineligible) work.
@@ -46,7 +46,7 @@ func (r *Runtime) pendingDigestSessions(ctx context.Context, onlySession string,
 // recoverPendingRollups is independent of extraction discovery: a crash after
 // the extraction acknowledgement or a failed summarizer leaves only L1 work.
 // Jobs/windows already provide durable idempotency and lease/backoff guards.
-func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, onlySession string, attempted map[string]struct{}, result *RunResult) error {
+func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, onlySession string, attempted map[string]struct{}, result *RunResult) (retErr error) {
 	if r == nil || r.Store == nil || !r.enabled() || r.Config.GenerationDisabled || !r.Config.TurnDigestEnabled {
 		return nil
 	}
@@ -58,6 +58,8 @@ func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, on
 	}
 	r.rollupRecoveryMu.Lock()
 	defer r.rollupRecoveryMu.Unlock()
+	batch := r.recoveryBatch(rollupQueue, &r.rollupMisses)
+	defer batch.finish(ctx, &retErr)
 
 	var sessions []memorystore.TurnDigestSession
 	onlySession = strings.TrimSpace(onlySession)
@@ -82,14 +84,15 @@ func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, on
 		if limit > 1000 {
 			limit = 1000
 		}
+		excluded := batch.filter()
 		var err error
-		sessions, err = r.Store.ListTurnDigestRollupSessions(ctx, r.Config.ProjectKey, r.rollupRecoveryCursor, limit)
+		sessions, err = r.Store.ListTurnDigestRollupSessionsExcluding(ctx, r.Config.ProjectKey, r.rollupRecoveryCursor, limit, excluded)
 		if err != nil {
 			return err
 		}
 		if len(sessions) == 0 && r.rollupRecoveryCursor != "" {
 			r.rollupRecoveryCursor = ""
-			sessions, err = r.Store.ListTurnDigestRollupSessions(ctx, r.Config.ProjectKey, "", limit)
+			sessions, err = r.Store.ListTurnDigestRollupSessionsExcluding(ctx, r.Config.ProjectKey, "", limit, excluded)
 			if err != nil {
 				return err
 			}
@@ -114,19 +117,21 @@ func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, on
 		if _, ok := attempted[pending.SessionID]; ok {
 			continue
 		}
-		session, err := r.findSession(ctx, pending.SessionID)
+		session, reason, err := r.digestRecoverySession(ctx, pending.SessionID)
 		if err != nil {
 			result.RollupFailed++
 			result.Errors = append(result.Errors, pending.SessionID+": rollup recovery: "+err.Error())
+			continue
+		}
+		if reason != "" {
+			batch.miss(pending.SessionID, reason)
+			result.skipSource(reason)
 			continue
 		}
 		if ok, _ := r.eligible(ctx, session, TriggerSessionEnd); !ok {
 			continue
 		}
 		if !r.digestRecoveryEligible(trigger, session) {
-			continue
-		}
-		if (trigger == TriggerIdle || trigger == TriggerBoth) && !r.pendingDigestIdleEligible(session, pending.Pending) {
 			continue
 		}
 		// Discovery is session-keyed for compatibility, but the actionable
@@ -142,7 +147,23 @@ func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, on
 		if len(generationDigests) == 0 {
 			continue
 		}
-		pending.Pending = len(generationDigests)
+		if (trigger == TriggerIdle || trigger == TriggerBoth) && !r.pendingDigestIdleEligible(session, len(generationDigests)) {
+			continue
+		}
+		if r.Config.TurnDigestWindowSummaryEnabled {
+			generationDigests = generationDigests[:min(len(generationDigests), r.rollupReadLimit())]
+		}
+		reason, err = r.rollupSource(ctx, session, generationDigests)
+		if err != nil {
+			result.RollupFailed++
+			result.Errors = append(result.Errors, session.ID+": rollup source: "+safeMemoryErrorText(err))
+			continue
+		}
+		if reason != "" {
+			batch.miss(session.ID, reason)
+			result.skipSource(reason)
+			continue
+		}
 		pending.MaxSeq = generationDigests[len(generationDigests)-1].DigestSeq
 		processed++
 		if !r.Config.TurnDigestWindowSummaryEnabled {
@@ -151,7 +172,9 @@ func (r *Runtime) recoverPendingRollups(ctx context.Context, trigger Trigger, on
 			}
 			continue
 		}
-		r.applyRollup(ctx, session.ID, r.shouldFinalizeRollup(ctx, session, false), result)
+		// Use the verified slice, not a new page that could include other work.
+		rolled, err := r.rollupDigests(ctx, session, generationDigests, r.shouldFinalizeRollup(ctx, session, false))
+		mergeRollupResult(result, session.ID, rolled, err)
 	}
 	return nil
 }

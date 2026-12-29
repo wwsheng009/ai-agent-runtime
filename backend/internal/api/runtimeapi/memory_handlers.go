@@ -1577,6 +1577,7 @@ type memoryJobDeadlineRepairRequest struct {
 type memoryBacklogRecoverRequest struct {
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	Mode          string `json:"mode"`
+	ReviewID      string `json:"review_id,omitempty"`
 	Class         string `json:"class,omitempty"`
 	Limit         int    `json:"limit,omitempty"`
 	Apply         bool   `json:"apply,omitempty"`
@@ -1680,7 +1681,8 @@ func (h *Handler) PreviewMemoryJobBacklog(w http.ResponseWriter, r *http.Request
 	h.writeJSON(w, http.StatusOK, report)
 }
 
-// RecoverMemoryJobBacklog applies one bounded class-filtered recovery action.
+// RecoverMemoryJobBacklog applies one bounded class-filtered recovery action
+// or releases one negative lookup on the bound session source.
 // apply=true requires an explicit confirm flag; without it the request is a
 // dry-run plan, matching the CLI surface.
 func (h *Handler) RecoverMemoryJobBacklog(w http.ResponseWriter, r *http.Request) {
@@ -1698,9 +1700,9 @@ func (h *Handler) RecoverMemoryJobBacklog(w http.ResponseWriter, r *http.Request
 		return
 	}
 	mode := memoryruntime.BacklogRecoveryMode(strings.ToLower(strings.TrimSpace(req.Mode)))
-	if mode != memoryruntime.BacklogRecoveryRetry && mode != memoryruntime.BacklogRecoveryDeadLetter {
+	if mode != memoryruntime.BacklogRecoveryRetry && mode != memoryruntime.BacklogRecoveryDeadLetter && mode != memoryruntime.BacklogRecoveryRelease {
 		h.writeError(w, http.StatusBadRequest,
-			errors.New(errors.ErrValidationFailed, "mode must be retry or dead_letter"))
+			errors.New(errors.ErrValidationFailed, "mode must be retry, dead_letter or release_local"))
 		return
 	}
 	if req.Apply && !req.Confirm {
@@ -1714,12 +1716,27 @@ func (h *Handler) RecoverMemoryJobBacklog(w http.ResponseWriter, r *http.Request
 			errors.New(errors.ErrValidationFailed, "invalid backlog class"))
 		return
 	}
+	options := memoryruntime.BacklogRecoveryOptions{
+		Mode: mode, Class: class, Limit: req.Limit, Apply: req.Apply, Reason: req.Reason, ReviewID: req.ReviewID,
+	}
+	if !options.ValidReviewTarget() {
+		h.writeError(w, http.StatusBadRequest,
+			errors.New(errors.ErrValidationFailed, "release_local requires one review_id and no batch filters"))
+		return
+	}
 	workspace, err := h.resolveMemoryWorkspace(r, req.WorkspacePath)
 	if err != nil {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, err.Error()))
 		return
 	}
 	rt := h.MemoryRuntimeForWorkspace(workspace)
+	// A review is meaningful only on the source that observed it. Never
+	// bootstrap a different worker or start maintenance on a preview.
+	if mode == memoryruntime.BacklogRecoveryRelease && (rt == nil || rt.Store == nil) {
+		h.writeError(w, http.StatusServiceUnavailable,
+			errors.New(errors.ErrValidationFailed, "local recovery source unavailable"))
+		return
+	}
 	if rt == nil {
 		rt, err = h.EnableMemoryRuntimeForWorkspace(workspace)
 		if err != nil || rt == nil || rt.Store == nil {
@@ -1728,9 +1745,7 @@ func (h *Handler) RecoverMemoryJobBacklog(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	result, err := rt.RecoverJobBacklog(r.Context(), memoryruntime.BacklogRecoveryOptions{
-		Mode: mode, Class: class, Limit: req.Limit, Apply: req.Apply, Reason: req.Reason,
-	})
+	result, err := rt.RecoverJobBacklog(r.Context(), options)
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable,
 			errors.New(errors.ErrValidationFailed, "memory backlog recovery unavailable"))

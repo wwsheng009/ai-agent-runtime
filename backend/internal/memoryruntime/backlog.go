@@ -2,6 +2,7 @@ package memoryruntime
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"sort"
@@ -50,9 +51,23 @@ type MemoryBacklogItem struct {
 	DeadLetter      bool               `json:"dead_letter"`
 }
 
+// LocalRecoveryCooldown counts temporary negative lookups on this worker,
+// NOT project backlog or confirmed orphans. Owners may already have finished.
+type LocalRecoveryCooldown struct {
+	CaptureJobs       int `json:"capture_jobs"`
+	LegacyJobs        int `json:"legacy_jobs"`
+	DigestSessions    int `json:"digest_sessions"`
+	RollupSessions    int `json:"rollup_sessions"`
+	ThresholdSessions int `json:"threshold_sessions"`
+}
+
 // MemoryBacklogReport is a bounded classification report. It deliberately
 // omits job keys, session identities, raw error text, and provider diagnostics.
 type MemoryBacklogReport struct {
+	LocalCooldown   *LocalRecoveryCooldown       `json:"local_recovery_cooldown,omitempty"`
+	LocalReviews    []memorystore.RecoveryReview `json:"local_recovery_reviews,omitempty"`
+	ReviewAvailable bool                         `json:"local_recovery_review_available"`
+
 	Receipts        *CaptureBacklog     `json:"receipts"`
 	JobWindow       string              `json:"job_window"`
 	JobsComplete    bool                `json:"jobs_complete"`
@@ -75,27 +90,43 @@ type BacklogRecoveryMode string
 const (
 	BacklogRecoveryRetry      BacklogRecoveryMode = "retry"
 	BacklogRecoveryDeadLetter BacklogRecoveryMode = "dead_letter"
+	BacklogRecoveryRelease    BacklogRecoveryMode = "release_local"
 )
 
 type BacklogRecoveryOptions struct {
-	Mode   BacklogRecoveryMode
-	Class  MemoryBacklogClass
-	Limit  int
-	Apply  bool
-	Reason string
+	ReviewID string
+	Mode     BacklogRecoveryMode
+	Class    MemoryBacklogClass
+	Limit    int
+	Apply    bool
+	Reason   string
+}
+
+// ValidReviewTarget prevents a single-review operation from becoming a batch
+// action (or vice versa) at any of the operator entry points.
+func (o BacklogRecoveryOptions) ValidReviewTarget() bool {
+	if o.Mode != BacklogRecoveryRelease {
+		return o.ReviewID == ""
+	}
+	if len(o.ReviewID) != 32 || o.Class != "" || o.Reason != "" || (o.Limit != 0 && o.Limit != 1) {
+		return false
+	}
+	_, err := hex.DecodeString(o.ReviewID)
+	return err == nil && o.ReviewID == strings.ToLower(o.ReviewID)
 }
 
 type BacklogRecoveryResult struct {
-	Mode     BacklogRecoveryMode `json:"mode"`
-	Class    MemoryBacklogClass  `json:"class,omitempty"`
-	Limit    int                 `json:"limit"`
-	Apply    bool                `json:"apply"`
-	Scanned  int                 `json:"scanned"`
-	Eligible int                 `json:"eligible"`
-	Applied  int                 `json:"applied"`
-	Failed   int                 `json:"failed"`
-	ByClass  map[string]int      `json:"by_class"`
-	Items    []MemoryBacklogItem `json:"items"`
+	Review   *memorystore.RecoveryReview `json:"local_recovery_review,omitempty"`
+	Mode     BacklogRecoveryMode         `json:"mode"`
+	Class    MemoryBacklogClass          `json:"class,omitempty"`
+	Limit    int                         `json:"limit"`
+	Apply    bool                        `json:"apply"`
+	Scanned  int                         `json:"scanned"`
+	Eligible int                         `json:"eligible"`
+	Applied  int                         `json:"applied"`
+	Failed   int                         `json:"failed"`
+	ByClass  map[string]int              `json:"by_class"`
+	Items    []MemoryBacklogItem         `json:"items"`
 }
 
 // PreviewJobBacklog classifies the failed/pending/dead-letter queue without
@@ -128,6 +159,29 @@ func (r *Runtime) PreviewJobBacklog(ctx context.Context, limit int) (MemoryBackl
 	report.JobWindow = "newest_per_status"
 	report.ProjectWindow = "retained_project_events_and_current_summary"
 	report.Receipts = r.captureBacklog(ctx, store, report.Limit)
+	now := r.now()
+	cooldown := LocalRecoveryCooldown{
+		CaptureJobs:       len(r.captureMisses.excluded(now)),
+		LegacyJobs:        len(r.legacyMisses.excluded(now)),
+		DigestSessions:    len(r.digestMisses.excluded(now)),
+		RollupSessions:    len(r.rollupMisses.excluded(now)),
+		ThresholdSessions: len(r.thresholdMisses.excluded(now)),
+	}
+	// Old read-only databases may not have the review ledger yet. Do not
+	// migrate them on preview or represent missing observations as zero.
+	if source := r.recoverySourceKey(); source != "" {
+		reviews, counts, readErr := store.ActiveRecoveryReviews(ctx, source, "", now, report.Limit)
+		report.ReviewAvailable = readErr == nil
+		report.LocalReviews = reviews
+		cooldown.CaptureJobs += counts[captureQueue]
+		cooldown.LegacyJobs += counts[legacyQueue]
+		cooldown.DigestSessions += counts[digestQueue]
+		cooldown.RollupSessions += counts[rollupQueue]
+		cooldown.ThresholdSessions += counts[thresholdQueue]
+	}
+	if cooldown != (LocalRecoveryCooldown{}) {
+		report.LocalCooldown = &cooldown
+	}
 	if revision, err := store.ActiveSummaryRevision(ctx); err == nil {
 		report.SummaryRevision = &revision
 	}
@@ -203,6 +257,34 @@ func (r *Runtime) RecoverJobBacklog(ctx context.Context, options BacklogRecovery
 	}
 	if r == nil || r.Store == nil {
 		return result, nil
+	}
+	if !options.ValidReviewTarget() {
+		return result, fmt.Errorf("memoryruntime: invalid local review target")
+	}
+	if result.Mode == BacklogRecoveryRelease {
+		source := r.recoverySourceKey()
+		if source == "" {
+			return result, fmt.Errorf("memoryruntime: release requires a scoped local review")
+		}
+		result.Limit = 1
+		store, err := r.Store.DiagnosticView(ctx)
+		if err != nil {
+			return result, err
+		}
+		defer store.Close()
+		reviews, _, err := store.ActiveRecoveryReviews(ctx, source, options.ReviewID, r.now(), 1)
+		if err != nil || len(reviews) == 0 {
+			return result, err
+		}
+		result.Review, result.Scanned, result.Eligible = &reviews[0], 1, 1
+		if !result.Apply {
+			return result, nil
+		}
+		applied, err := r.Store.ReleaseRecoveryReview(ctx, source, options.ReviewID, r.now())
+		if applied {
+			result.Applied = 1
+		}
+		return result, err
 	}
 	if result.Mode != BacklogRecoveryRetry && result.Mode != BacklogRecoveryDeadLetter {
 		return result, fmt.Errorf("memoryruntime: invalid backlog recovery mode %q", result.Mode)

@@ -1121,14 +1121,15 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 			jobVerb, jobArgs := splitFirstToken(rest)
 			if strings.EqualFold(jobVerb, "backlog") {
 				options, valid := parseMemoryBacklogOptions(jobArgs)
-				if !valid || (options.apply && !hasExactCommandFlag(jobArgs, "--yes")) {
-					return commandTextResult(
-						"用法: /memory jobs backlog [limit 1..500] [--class <class>] [--retry|--dead-letter] [--apply --yes] [--reason <text>]",
-					), true, nil
+				if !valid {
+					return commandTextResult(memoryBacklogUsage), true, nil
 				}
 				runtime := &memoryruntime.Runtime{Store: store}
+				if options.mode == "" || options.mode == memoryruntime.BacklogRecoveryRelease {
+					runtime = chatMemoryDiagnosticRuntime(session, store)
+				}
 				if options.mode == "" {
-					report, reportErr := chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), options.limit)
+					report, reportErr := runtime.PreviewJobBacklog(context.Background(), options.limit)
 					if reportErr != nil {
 						return commandTextResult("错误: memory backlog 分类不可用（内部诊断已隐藏）"), true, nil
 					}
@@ -1137,10 +1138,7 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 						Action: CommandContinue,
 					}, true, nil
 				}
-				result, recoveryErr := runtime.RecoverJobBacklog(context.Background(), memoryruntime.BacklogRecoveryOptions{
-					Mode: options.mode, Class: options.class, Limit: options.limit,
-					Apply: options.apply, Reason: options.reason,
-				})
+				result, recoveryErr := runtime.RecoverJobBacklog(context.Background(), options.recovery())
 				if recoveryErr != nil {
 					return commandTextResult("错误: memory backlog 恢复不可用（内部诊断已隐藏）"), true, nil
 				}
@@ -1595,23 +1593,41 @@ func parseMemoryJobOperatorOptions(options string) (string, bool) {
 	return reason, true
 }
 
+const memoryBacklogUsage = "用法: /memory jobs backlog [limit 1..500] [--class <class>] [--retry|--dead-letter] [--apply --yes] [--reason <text>]\n" +
+	"或: /memory jobs backlog --release-local <review_id> [--apply --yes]"
+
 type chatMemoryBacklogOptions struct {
-	limit  int
-	mode   memoryruntime.BacklogRecoveryMode
-	class  memoryruntime.MemoryBacklogClass
-	apply  bool
-	reason string
+	reviewID string
+	limit    int
+	mode     memoryruntime.BacklogRecoveryMode
+	class    memoryruntime.MemoryBacklogClass
+	apply    bool
+	reason   string
+}
+
+func (o chatMemoryBacklogOptions) recovery() memoryruntime.BacklogRecoveryOptions {
+	return memoryruntime.BacklogRecoveryOptions{
+		Mode: o.mode, Class: o.class, Limit: o.limit, ReviewID: o.reviewID,
+		Apply: o.apply, Reason: o.reason,
+	}
 }
 
 func parseMemoryBacklogOptions(options string) (chatMemoryBacklogOptions, bool) {
 	result := chatMemoryBacklogOptions{limit: 100}
 	fields := strings.Fields(options)
-	seenLimit, seenApply, seenDryRun := false, false, false
+	seenLimit, seenApply, seenDryRun, confirmed := false, false, false, false
 	for index := 0; index < len(fields); index++ {
 		token := fields[index]
 		switch {
 		case strings.EqualFold(token, "--yes"):
-			continue
+			confirmed = true
+		case strings.EqualFold(token, "--release-local"):
+			if result.mode != "" || index+1 >= len(fields) || seenLimit {
+				return chatMemoryBacklogOptions{}, false
+			}
+			index++
+			result.mode, result.reviewID = memoryruntime.BacklogRecoveryRelease, fields[index]
+			result.limit, seenLimit = 1, true
 		case strings.EqualFold(token, "--retry"):
 			if result.mode != "" {
 				return chatMemoryBacklogOptions{}, false
@@ -1677,6 +1693,9 @@ func parseMemoryBacklogOptions(options string) (chatMemoryBacklogOptions, bool) 
 		}
 	}
 	if result.mode == "" && (result.class != "" || result.apply || result.reason != "") {
+		return chatMemoryBacklogOptions{}, false
+	}
+	if (result.apply && !confirmed) || !result.recovery().ValidReviewTarget() {
 		return chatMemoryBacklogOptions{}, false
 	}
 	return result, true

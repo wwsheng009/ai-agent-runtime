@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
 type recordingExtractor struct {
@@ -170,6 +171,45 @@ func TestRunDueCaptureJobsProcessesNewestCaptureFirst(t *testing.T) {
 	}
 	require.Equal(t, memorystore.JobStatusSucceeded, statusByTurn[newID])
 	require.Equal(t, memorystore.JobStatusPending, statusByTurn[oldID])
+}
+
+func TestRunDueCaptureJobsReconcilesInvalidatedDigest(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mismatch=%t", mismatch), func(t *testing.T) {
+			ctx := context.Background()
+			rt, store, _, extractor, capture := newMaterializedCaptureRuntime(t, 0, true)
+			// Simulate a pre-fix rewind where the digest changed but its job did not.
+			db, err := sqliteutil.OpenFile(store.DBPath(), true)
+			require.NoError(t, err)
+			defer db.Close()
+			turnID := capture.TurnID
+			if mismatch {
+				turnID += "-different"
+			}
+			_, err = db.ExecContext(ctx, "UPDATE memory_turn_digests SET status='invalidated', turn_id=? WHERE capture_receipt_id=?", turnID, capture.ID)
+			require.NoError(t, err)
+			result, err := rt.RunDueCaptureJobsBounded(ctx, TriggerStartup, 1)
+			require.NoError(t, err)
+			require.Zero(t, extractor.calls)
+			digest, err := store.GetTurnDigestByCaptureReceipt(ctx, capture.ID)
+			require.NoError(t, err)
+			job, err := store.GetJob(ctx, digest.ProcessJobID)
+			require.NoError(t, err)
+			require.Zero(t, job.Attempt)
+			if mismatch {
+				require.Equal(t, 1, result.Failed)
+				require.Equal(t, memorystore.JobStatusPending, job.Status)
+				return
+			}
+			require.Equal(t, 1, result.Skipped)
+			require.Zero(t, result.Failed)
+			require.Equal(t, memorystore.JobStatusCancelled, job.Status)
+			require.Equal(t, "capture_digest_invalidated", job.LastError)
+			due, err := store.ListDueCaptureExtractionJobs(ctx, time.Now(), 1)
+			require.NoError(t, err)
+			require.Empty(t, due)
+		})
+	}
 }
 
 func TestRunDueCaptureJobsProviderFailures(t *testing.T) {
