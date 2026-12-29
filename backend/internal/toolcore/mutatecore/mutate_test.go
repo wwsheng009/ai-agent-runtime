@@ -76,6 +76,23 @@ func TestWriteExpectedRevisionReplayAndConflict(t *testing.T) {
 	}
 }
 
+func TestWriteCreateOnlyDoesNotReplaceConcurrentFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(path, []byte("replacement"), 0644, true); CodeOf(err) != CodePrecondition {
+		t.Fatalf("expected conflict, got %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "other" {
+		t.Fatalf("target %q, %v", got, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("temporary files left behind: %v, %v", files, err)
+	}
+}
+
 func TestWriteRefusesBinaryOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "blob.bin")
 	if err := os.WriteFile(path, bytes.Repeat([]byte{0}, 16), 0o644); err != nil {

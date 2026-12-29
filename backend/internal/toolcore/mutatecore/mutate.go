@@ -158,7 +158,7 @@ func Write(path, content string, opts WriteOptions) (WriteResult, error) {
 		encoding = state.Encoding
 	}
 	encoded := Encode(content, encoding)
-	if err := WriteAtomic(path, encoded, opts.Mode); err != nil {
+	if err := writeAtomic(path, encoded, opts.Mode, expected == RevisionAbsent); err != nil {
 		return WriteResult{}, err
 	}
 	return WriteResult{

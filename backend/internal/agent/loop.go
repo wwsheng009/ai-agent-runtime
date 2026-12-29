@@ -48,6 +48,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolexec"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolschema"
@@ -4021,6 +4022,7 @@ func answerExposureEnabled(options map[string]interface{}) bool {
 
 // act 行动阶段：执行工具调用
 func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step int, depth int, historySnapshot []types.Message, toolCalls []types.ToolCall, toolWhitelist []string) ([]toolExecutionResult, error) {
+	ctx = WithToolWhitelist(ctx, toolWhitelist)
 	ctx = toolctx.WithSearchRoute(ctx, loop.requestProvider(), loop.requestModel())
 	for index := range toolCalls {
 		toolCalls[index] = loop.bindFreeformToolCall(ctx, toolCalls[index])
@@ -4586,8 +4588,12 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 		metadata["mcp_name"] = toolInfo.MCPName
 		metadata["trust_level"] = toolInfo.MCPTrustLevel
 		metadata["execution_mode"] = toolInfo.ExecutionMode
+		if localMutation(toolInfo) {
+			callCtx = toolmutation.BindLocal(callCtx, tc.Name)
+		}
+		approvalPatched := false
 		if engine != nil {
-			decision, evalErr := engine.Evaluate(callCtx, runtimepolicy.EvalRequest{
+			decision, evalErr := loop.agent.evaluateRegisteredCall(callCtx, engine, runtimepolicy.EvalRequest{
 				SessionID:  sessionID,
 				TraceID:    traceID,
 				ToolCallID: tc.ID,
@@ -4595,7 +4601,8 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 				ToolInfo:   &toolInfo,
 				Args:       tc.Args,
 				Mode:       permissionModeFromContext(ctx),
-			})
+			}, toolWhitelist)
+			approvalPatched = decision.Stage == runtimepolicy.StageAsk && len(decision.PatchedArgs) > 0
 			if evalErr != nil {
 				result.Error = evalErr.Error()
 				loop.emitToolDenied(sessionID, tc, step, traceID, "permission_engine", result.Error, metadata)
@@ -4651,12 +4658,19 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 			}
 		}
 
-		preflightInfo := loop.lookupToolInfoForPreflight(callCtx, tc.Name, &toolInfo)
-		decision := loop.prepareToolExecution(callCtx, metadata, tc.Name, tc.ID, tc.Args, preflightInfo)
+		callCtx, dispatch, dispatchErr := loop.agent.registeredDispatch(callCtx, sessionID, traceID, tc, toolInfo, toolWhitelist, approvalPatched)
+		if dispatchErr != nil {
+			result.Error = dispatchErr.Error()
+			loop.emitToolDenied(sessionID, tc, step, traceID, classifyDeniedPolicy(result.Error), result.Error, metadata)
+			results[i] = loop.finalizeDeniedToolResult(ctx, gateway, sessionID, tc, step, traceID, result, metadata, nil)
+			loop.agent.runPostToolUseHooks(ctx, sessionID, results[i])
+			continue
+		}
+		decision := loop.prepareToolExecution(callCtx, metadata, dispatch.name, tc.ID, dispatch.args, &dispatch.info)
 		if !decision.Allow {
 			if decision.SoftEmpty {
 				applySoftEmptyPreflightResult(&result, metadata, decision)
-				loop.finishToolExecutionOutcome(metadata, tc.Name, decision.Digest, "")
+				loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, "")
 				result = loop.finalizeSoftEmptyToolResult(ctx, gateway, sessionID, tc, step, traceID, result, metadata, map[string]interface{}{
 					"mcp_name":       toolInfo.MCPName,
 					"execution_mode": toolInfo.ExecutionMode,
@@ -4667,7 +4681,7 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 			}
 			result.Error = decision.Error
 			loop.emitToolDenied(sessionID, tc, step, traceID, "tool_preflight", result.Error, metadata)
-			loop.finishToolExecutionOutcome(metadata, tc.Name, decision.Digest, result.Error)
+			loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 			result = loop.finalizeDeniedToolResult(ctx, gateway, sessionID, tc, step, traceID, result, metadata, map[string]interface{}{
 				"mcp_name":       toolInfo.MCPName,
 				"execution_mode": toolInfo.ExecutionMode,
@@ -4696,12 +4710,12 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 			rawMeta   map[string]interface{}
 		)
 		if caller, ok := loop.agent.mcpManager.(richToolCaller); ok {
-			rawOutput, rawMeta, err = caller.CallToolWithMeta(callCtx, toolInfo.MCPName, tc.Name, tc.Args)
+			rawOutput, rawMeta, err = caller.CallToolWithMeta(callCtx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 		} else {
-			rawOutput, err = loop.agent.mcpManager.CallTool(callCtx, toolInfo.MCPName, tc.Name, tc.Args)
+			rawOutput, err = loop.agent.mcpManager.CallTool(callCtx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 		}
 		recordToolExecutionOutcome(&result, metadata, rawOutput, rawMeta, err)
-		loop.finishToolExecutionOutcome(metadata, tc.Name, decision.Digest, result.Error)
+		loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 
 		envelope, gatewayErr := gateway.Process(ctx, newRawToolResult(sessionID, tc, step, result.Output, result.Error, metadata))
 		if gatewayErr != nil && envelope != nil {
@@ -5312,16 +5326,21 @@ func (loop *ReActLoop) resolveAvailableTools(ctx context.Context, goal string, t
 			current, removed := loop.agent.RevalidateToolSurface(tools, toolWhitelist)
 			// Only replace the durable prefix at a turn boundary. Resumes and
 			// continuations still ship the narrowed projection, never the stale grant.
-			if stable && refreshable && toolWhitelist == nil && !loop.disableToolsRequested() &&
-				(len(removed) > 0 || loop.shouldRefreshStableToolSurface(current)) {
+			if stable && refreshable && !loop.disableToolsRequested() {
+				if toolWhitelist != nil && !whitelistNeedsModelChoices(removed, toolWhitelist) {
+					return cloneToolDefinitions(current), true, removed, nil
+				}
+				if len(removed) == 0 && !loop.shouldRefreshStableToolSurface(current) {
+					return cloneToolDefinitions(current), true, removed, nil
+				}
 				expanded, filtered, expandErr := loop.computeAvailableTools(ctx, goal, toolWhitelist, false)
 				if expandErr != nil {
 					return nil, false, nil, expandErr
 				}
-				if len(removed) > 0 || toolSurfaceAddsCapabilities(current, expanded) {
+				if len(removed) > 0 || toolSurfaceAddsCapabilities(current, expanded) || availableModelChoices(expanded).improves(current) {
 					filtered = append(filtered, removed...)
 					sort.Strings(filtered)
-					return expanded, false, slices.Compact(filtered), nil
+					return expanded, toolWhitelist != nil, slices.Compact(filtered), nil
 				}
 			}
 			return cloneToolDefinitions(current), true, removed, nil
@@ -5461,9 +5480,8 @@ func (loop *ReActLoop) computeAvailableTools(ctx context.Context, goal string, t
 	return tools, surfaceFilteredTools, nil
 }
 
-// toolSurfaceLedger 组装来源账本分类输入：broker 编排面 + goal capability 直配名单
-// （当前 goal 经 aicli_goal MCP 包装到达，CapabilityTools 留空 → 按包装层归类；
-// 名单入口保留给未来非包装面）。
+// Goal capabilities declare their source at registration. The broker supplies
+// the orchestration classification for the remaining definitions.
 func (loop *ReActLoop) toolSurfaceLedger() toolsurface.Ledger {
 	return toolsurface.Ledger{Broker: loop.agent.GetToolBroker()}
 }
@@ -5511,16 +5529,17 @@ func isSimpleGoalProjectedToolSurface(tools []types.ToolDefinition) bool {
 
 // shouldRefreshStableToolSurface 判断会话级冻结工具面是否需要在 turn 边界重建：
 //   - 历史遗留的 goal-projection 面需要一次性扩展；
+//   - 旧版参数或窄授权下选出的工具已有可用的替代能力；
 //   - MCP 目录在会话生命周期内变化（异步建连完成 / 热重载 / 服务或工具启停）后，
 //     冻结面里缺失当前已授权的 MCP 工具（例如 list_pages）。
 //
-// 仅追加能力方向（新增工具）会触发重建；工具被移除/禁用由 MCP 生命周期事件
+// MCP 工具被移除/禁用由 MCP 生命周期事件
 // 显式清除会话冻结面（A 路径），避免重连期间目录短暂为空导致反复重建。
 func (loop *ReActLoop) shouldRefreshStableToolSurface(cached []types.ToolDefinition) bool {
 	if isSimpleGoalProjectedToolSurface(cached) {
 		return true
 	}
-	return loop.liveMCPToolSurfaceAddsCapabilities(cached)
+	return loop.shouldRefreshModelChoices(cached) || loop.liveMCPToolSurfaceAddsCapabilities(cached)
 }
 
 // liveMCPToolSurfaceAddsCapabilities 检查当前 MCP 注册表（ListTools 实时读取）
@@ -5533,6 +5552,9 @@ func (loop *ReActLoop) liveMCPToolSurfaceAddsCapabilities(cached []types.ToolDef
 	for _, definition := range cached {
 		if name := strings.ToLower(strings.TrimSpace(definition.Name)); name != "" {
 			known[name] = true
+			if toolmutation.Merged(definition) {
+				known[toolmutation.Companion(name)] = true
+			}
 		}
 	}
 	policy := loop.agent.GetToolExecutionPolicy()
@@ -5688,6 +5710,7 @@ func optimizeModelToolSurface(tools []types.ToolDefinition) []types.ToolDefiniti
 	if len(tools) == 0 {
 		return nil
 	}
+	tools = toolmutation.Project(tools)
 	// Prefer shell > bash > execute_shell_command so models see one primary
 	// shell surface with Codex-like content-success semantics.
 	preferredShellName := ""
@@ -5696,7 +5719,12 @@ func optimizeModelToolSurface(tools []types.ToolDefinition) []types.ToolDefiniti
 	preferredSearchRank := 0
 	preferredReadName := ""
 	preferredReadRank := 0
+	var choices modelToolChoices
 	for _, definition := range tools {
+		if toolsurface.IsMCPDefinition(definition) {
+			continue
+		}
+		choices.observe(definition)
 		name := strings.ToLower(strings.TrimSpace(definition.Name))
 		if rank := shellToolSurfaceRank(name); rank > preferredShellRank {
 			preferredShellRank = rank
@@ -5714,6 +5742,13 @@ func optimizeModelToolSurface(tools []types.ToolDefinition) []types.ToolDefiniti
 
 	optimized := make([]types.ToolDefinition, 0, len(tools))
 	for _, definition := range tools {
+		if toolsurface.IsMCPDefinition(definition) {
+			optimized = append(optimized, definition)
+			continue
+		}
+		if choices.redundant(definition) {
+			continue
+		}
 		name := strings.ToLower(strings.TrimSpace(definition.Name))
 		if preferredShellName != "" && shellToolSurfaceRank(name) > 0 && name != preferredShellName {
 			continue
@@ -5747,6 +5782,7 @@ func optimizeModelToolSurface(tools []types.ToolDefinition) []types.ToolDefiniti
 		case "todos":
 			item.Description = "创建和管理结构化任务列表跟踪多步任务。状态：pending/in_progress/completed；同一时间最多一个 in_progress。若列表较长请拆分为多次调用，每次只聚焦一组相关任务。"
 		}
+		choices.describe(&item)
 		optimized = append(optimized, item)
 	}
 	return optimized

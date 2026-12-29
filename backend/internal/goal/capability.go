@@ -9,6 +9,8 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/aiclitools"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolsurface"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -53,7 +55,9 @@ func CapabilityRegistry() *aiclitools.Registry {
 
 func CapabilityMetadata() map[string]interface{} {
 	return map[string]interface{}{
-		"source": "aicli_goal",
+		"source":                          "aicli_goal",
+		toolresult.SourceKey:              toolresult.SourceToolkit,
+		toolsurface.MetadataSurfaceSource: string(toolsurface.SourceCapability),
 		// get_goal can legitimately flip from empty/nil to an active goal under the
 		// same zero-arg call; do not soft-cache empty results across the run.
 		runtimetypes.ToolMetadataEmptyReplayCacheKey: false,

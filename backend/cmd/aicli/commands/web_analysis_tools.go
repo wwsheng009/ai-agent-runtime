@@ -170,6 +170,7 @@ func chatWebAnalysisAvailableToolEntries(definitions []runtimetypes.ToolDefiniti
 }
 
 func chatWebAnalysisToolSource(definition runtimetypes.ToolDefinition) string {
+	definition = toolsurface.NormalizeGoalSource(definition)
 	if definition.Metadata == nil {
 		return ""
 	}

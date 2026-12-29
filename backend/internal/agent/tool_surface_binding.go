@@ -10,7 +10,9 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolsurface"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -34,11 +36,39 @@ func (a *Agent) RevalidateToolSurface(tools []types.ToolDefinition, whitelist []
 		policy = nil
 	}
 	var live map[string]skill.ToolInfo
+	var mutations map[string]skill.ToolInfo
 	kept := make([]types.ToolDefinition, 0, len(tools))
 	var removed []string
 	for _, def := range tools {
 		name := strings.TrimSpace(def.Name)
 		allowed := whitelistAdmits(whitelist, name) && policy.AllowsDefinition(name)
+		if toolmutation.LocalSnapshot(def) && !a.disableToolsRequested() {
+			if mutations == nil {
+				mutations = make(map[string]skill.ToolInfo)
+				if manager := a.GetMCPManager(); manager != nil {
+					for _, info := range manager.ListTools() {
+						if localMutation(info) && whitelistAdmits(whitelist, info.Name) && policy.AllowToolInfo(info) == nil {
+							mutations[info.Name] = info
+						}
+					}
+				}
+			}
+			main, hasMain := mutations[name]
+			allowed = allowed && hasMain
+			if toolmutation.Merged(def) {
+				other := toolmutation.Companion(name)
+				peer, hasPeer := mutations[other]
+				switch {
+				case !allowed && hasPeer:
+					// A run may request just the folded spelling. It remains an
+					// independently registered operation, including on a resume.
+					kept = append(kept, mutationDefinition(peer))
+				case allowed && (!hasPeer || !toolmutation.SameHost(main.Metadata, peer.Metadata)):
+					def = mutationDefinition(main)
+					removed = append(removed, other)
+				}
+			}
+		}
 		if allowed && toolregistry.IsMemoryTool(name) {
 			if live == nil {
 				live = liveMemoryTools(a.GetMCPManager())
@@ -50,9 +80,14 @@ func (a *Agent) RevalidateToolSurface(tools []types.ToolDefinition, whitelist []
 			removed = append(removed, name)
 			continue
 		}
-		kept = append(kept, def)
+		kept = append(kept, toolsurface.NormalizeGoalSource(def))
 	}
 	return kept, removed
+}
+
+func mutationDefinition(info skill.ToolInfo) types.ToolDefinition {
+	return types.ToolDefinition{Name: info.Name, Description: info.Description,
+		Parameters: normalizeToolParameters(info.InputSchema), Metadata: cloneInterfaceMap(info.Metadata)}
 }
 
 func liveMemoryTools(manager skill.MCPManager) map[string]skill.ToolInfo {

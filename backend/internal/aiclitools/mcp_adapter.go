@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 )
 
 type CapabilityMCPManager struct {
@@ -13,8 +14,10 @@ type CapabilityMCPManager struct {
 	Next           runtimeskill.MCPManager
 	ContextFactory SessionContextFactory
 	Path           ExposurePath
-	MCPName        string
-	Enabled        func() bool
+	// MCPName is set only for an actual server. Local capabilities share
+	// the manager interface without acquiring a synthetic MCP identity.
+	MCPName string
+	Enabled func() bool
 }
 
 func (m *CapabilityMCPManager) ListTools() []runtimeskill.ToolInfo {
@@ -56,7 +59,10 @@ func (m *CapabilityMCPManager) CallTool(ctx interface{}, mcpName, toolName strin
 // and the wrapped runtime tool surface.
 func (m *CapabilityMCPManager) CallToolWithMeta(ctx interface{}, mcpName, toolName string, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
 	toolName = strings.TrimSpace(toolName)
-	if m != nil && m.Registry != nil && m.enabled() {
+	// An explicitly addressed server must never invoke a same-named local
+	// capability. Normal local calls have an empty MCP name.
+	server := strings.TrimSpace(mcpName)
+	if m != nil && m.Registry != nil && (server == "" || server == strings.TrimSpace(m.MCPName)) && m.enabled() {
 		if cap, ok := m.Registry.Get(toolName); ok && cap.SupportsPath(m.exposurePath()) {
 			if cap.Execute == nil {
 				return nil, nil, fmt.Errorf("capability %q is not executable", toolName)
@@ -70,10 +76,10 @@ func (m *CapabilityMCPManager) CallToolWithMeta(ctx interface{}, mcpName, toolNa
 				session = m.ContextFactory(callCtx)
 			}
 			result, err := cap.Execute(callCtx, session, args)
-			if err != nil {
-				return result.Output, cloneMap(result.Metadata), err
+			if strings.TrimSpace(m.MCPName) == "" {
+				return result.Output, toolresult.WithSource(result.Metadata, toolresult.SourceToolkit), err
 			}
-			return result.Output, cloneMap(result.Metadata), nil
+			return result.Output, cloneMap(result.Metadata), err
 		}
 	}
 	if m != nil && m.Next != nil {
@@ -96,7 +102,10 @@ func (m *CapabilityMCPManager) ResolveToolSource(toolName string) string {
 	}
 	if m.Registry != nil && m.enabled() {
 		if cap, ok := m.Registry.Get(toolName); ok && cap.SupportsPath(m.exposurePath()) {
-			return "mcp"
+			if strings.TrimSpace(m.MCPName) == "" {
+				return toolresult.SourceToolkit
+			}
+			return toolresult.SourceMCP
 		}
 	}
 	if next, ok := m.Next.(interface{ ResolveToolSource(string) string }); ok {
@@ -111,7 +120,7 @@ func (m *CapabilityMCPManager) toolInfo(cap Capability) runtimeskill.ToolInfo {
 		Description: cap.Description,
 		InputSchema: cloneMap(cap.Parameters),
 		Metadata:    cloneMap(cap.Metadata),
-		MCPName:     firstNonEmpty(m.MCPName, string(m.exposurePath())),
+		MCPName:     strings.TrimSpace(m.MCPName),
 		Enabled:     true,
 	}
 }
@@ -134,15 +143,6 @@ func containsToolInfo(tools []runtimeskill.ToolInfo, name string) bool {
 		}
 	}
 	return false
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 var _ runtimeskill.MCPManager = (*CapabilityMCPManager)(nil)

@@ -18,6 +18,8 @@ func Normalize(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	name = strings.ReplaceAll(name, "-", "_")
 	switch name {
+	case "read_goal":
+		return "get_goal"
 	case "askuserquestion":
 		return "ask_user_question"
 	// Plan 家族（命名契约 B4）：旧 *_plan_mode 拼写归一到契约名。

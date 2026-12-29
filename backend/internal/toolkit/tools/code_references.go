@@ -27,7 +27,8 @@ func NewCodeReferencesTool() *CodeReferencesTool {
 			},
 			"kind": map[string]interface{}{
 				"type":        "string",
-				"description": "可选：引用种类过滤（如 call / import / type）；空表示全部。",
+				"description": "可选，查调用点用 call；省略则查询全部引用。",
+				"enum":        []string{"reference", "call", "import", "implement"},
 			},
 			"path_prefix": map[string]interface{}{
 				"type":        "string",
@@ -44,7 +45,7 @@ func NewCodeReferencesTool() *CodeReferencesTool {
 		"code_references",
 		"符号引用查询（索引增强，设计文档中的 `code.references`）：谁使用了符号 X。"+
 			"按符号身份匹配、比纯文本更精确（引用为索引侧启发式，可能含同名噪音）；索引不可用时自动降级为 grep（source=fallback，按文本近似）。"+
-			"kind 可选 reference|call|import|implement；省略则返回全部种类的引用。"+
+			"查询谁调用了该符号时指定 kind=call，省略 kind 查询所有引用。"+
 			codeEnvelopeSemantics,
 		"1.0.0",
 		parameters,

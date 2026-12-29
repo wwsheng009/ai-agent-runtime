@@ -2,9 +2,11 @@ package tools
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -16,12 +18,17 @@ type WriteTool struct {
 
 // NewWriteTool 创建 Write 工具
 func NewWriteTool() *WriteTool {
+	parameters := mutatecore.WriteParameters()
+	parameters["properties"].(map[string]any)["mode"] = map[string]any{
+		"type": "string", "enum": []string{"overwrite", "create"},
+		"description": "默认 overwrite。create 等价于 expected_sha256=absent，仅新建或重放相同内容。",
+	}
 	return &WriteTool{
 		BaseTool: toolkit.NewBaseTool(
 			"write",
-			"创建或覆盖单个文件内容；适合写入完整文件或较小分块。若需要写入多个文件或较长内容，请拆分为多个更小的 write/edit 调用，每次只聚焦一个文件和一个写入目标，按章节或按块逐步写入，避免单次工具参数过大导致截断。",
+			"创建或完整覆盖单个文件。连续调用 write 会覆盖前一块。长内容需拆分以避免参数截断时，先写首块，后续块用可用的追加工具。",
 			"1.0.0",
-			mutatecore.WriteParameters(),
+			parameters,
 			true,
 		),
 	}
@@ -52,5 +59,12 @@ func (w *WriteTool) Execute(ctx context.Context, params map[string]interface{}) 
 	if result, truncated := truncatedToolArgsResult(params); truncated {
 		return result, nil
 	}
-	return executeCoreSearchTool(ctx, w, params)
+	name, args, err := toolmutation.Resolve("write", params)
+	if err != nil {
+		return &toolkit.ToolResult{Error: err}, nil
+	}
+	if name != "write" {
+		return &toolkit.ToolResult{Error: fmt.Errorf("mode=append requires an authorized append_write tool")}, nil
+	}
+	return executeCoreSearchTool(ctx, w, args)
 }

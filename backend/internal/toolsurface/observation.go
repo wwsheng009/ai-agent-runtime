@@ -112,12 +112,15 @@ func Enrich(tools []runtimetypes.ToolDefinition, ledger Ledger, filtered []Filte
 	enriched := make([]runtimetypes.ToolDefinition, 0, len(tools))
 	counts := make(map[string]int, len(tools))
 	for _, def := range tools {
+		def = NormalizeGoalSource(def)
 		name := strings.TrimSpace(def.Name)
 		if name == "" {
 			continue
 		}
 		metadata := cloneMetadata(def.Metadata)
-		applyRegistryMetadata(metadata, name)
+		if !IsMCPDefinition(def) {
+			applyRegistryMetadata(metadata, name)
+		}
 		if _, exists := metadata[MetadataSurfaceSource]; !exists {
 			// 与 Build 共用 Classify 单一实现点：mcp_name → mcp:<server>，其余按
 			// 能力名单/broker 账本，最后 default core。

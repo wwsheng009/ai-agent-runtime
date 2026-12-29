@@ -1,0 +1,68 @@
+package commands
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
+	"github.com/wwsheng009/ai-agent-runtime/internal/tools"
+)
+
+func TestFunctionCatalogMutationChoices(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	c := newAICLIFunctionCatalog("openai", nil)
+	s := &ChatSession{FunctionCatalog: c}
+	register := func(manager *tools.Manager, only string) {
+		for _, desc := range manager.ListTools() {
+			if (only == "" || only == desc.Name) && toolmutation.Local(desc.Name, desc.Metadata) {
+				registerRuntimeBuiltinTool(c, manager, desc)
+			}
+		}
+	}
+	register(tools.NewDefaultManager(nil), "")
+	check := func(names []string, merged bool) {
+		t.Helper()
+		active, _ := c.SelectRequestFunctions(s, "edit the file")
+		for _, selection := range []*aicliFunctionSelection{active, c.SelectStableSessionFunctions(s)} {
+			require.ElementsMatch(t, names, selection.BuiltinFunctions)
+			require.ElementsMatch(t, names, selection.FinalFunctionNames)
+			require.Len(t, selection.Schemas, len(names))
+			for _, d := range toolDefinitionsFromSelection(selection) {
+				require.Equal(t, merged, toolmutation.Merged(d), "%s", d.Name)
+			}
+		}
+	}
+	check([]string{"edit", "write"}, true)
+	appendArgs := map[string]any{"mode": "append", "file_path": path, "content": "B", "expected_offset": 1}
+	editArgs := map[string]any{"file_path": path, "edits": []any{map[string]any{"old_string": "AB", "new_string": "C"}}}
+	_, err := c.ExecuteFunction(ctx, "write", map[string]any{"mode": "create", "file_path": path, "content": "A"})
+	require.NoError(t, err)
+	_, meta, err := c.ExecuteFunctionWithMeta(ctx, "write", appendArgs)
+	require.NoError(t, err)
+	require.Equal(t, true, meta["appended"])
+	_, meta, err = c.ExecuteFunctionWithMeta(ctx, "edit", editArgs)
+	require.NoError(t, err)
+	require.Equal(t, 1, meta["edits_applied"])
+	c.SetToolPolicy(policy.NewToolExecutionPolicy([]string{"write", "edit"}, false))
+	check([]string{"edit", "write"}, false)
+	_, err = c.ExecuteFunction(ctx, "write", appendArgs)
+	require.ErrorContains(t, err, "append_write")
+	_, err = c.ExecuteFunction(ctx, "edit", editArgs)
+	require.ErrorContains(t, err, "multiedit")
+	c.SetToolPolicy(policy.NewToolExecutionPolicy([]string{"append_write", "multiedit"}, false))
+	check([]string{"append_write", "multiedit"}, false)
+	_, err = c.ExecuteFunction(ctx, "append_write", map[string]any{"file_path": path, "content": "D"})
+	require.NoError(t, err)
+	c.SetToolPolicy(nil)
+	register(tools.NewDefaultManager(nil), "append_write")
+	_, err = c.ExecuteFunction(ctx, "write", appendArgs)
+	require.ErrorContains(t, err, "same host")
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "CD", string(content))
+}

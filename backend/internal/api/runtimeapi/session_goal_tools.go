@@ -11,8 +11,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 )
 
-const runtimeServerGoalMCPName = "aicli_goal"
-
 type runtimeServerGoalToolSessionContext struct {
 	handler   *Handler
 	sessionID string
@@ -32,7 +30,6 @@ func (h *Handler) runtimeServerToolSurfaceForSession(ctx context.Context, sessio
 		Registry: runtimegoal.CapabilityRegistry(),
 		Next:     next,
 		Path:     aiclitools.ExposureRuntimeServer,
-		MCPName:  runtimeServerGoalMCPName,
 		ContextFactory: func(ctx context.Context) aiclitools.ToolSessionContext {
 			return &runtimeServerGoalToolSessionContext{
 				handler:   h,

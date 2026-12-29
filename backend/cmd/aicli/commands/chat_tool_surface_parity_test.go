@@ -218,6 +218,32 @@ func TestGoalCapabilitySharedActorSchemaParity(t *testing.T) {
 	}
 }
 
+func TestGoalCapabilityLegacyReadAliasRespectsPolicy(t *testing.T) {
+	session, cleanup := newGoalCommandTestSession(t)
+	defer cleanup()
+	session.FunctionCatalog = newAICLIFunctionCatalog("openai", nil)
+	registerGoalFunctions(session)
+	surface := wrapGoalToolSurface(session, nil)
+	info, err := surface.FindTool("read_goal")
+	if err != nil || info.Name != getGoalFunctionName || info.MCPName != "" {
+		t.Fatalf("read_goal lookup returned %+v, %v", info, err)
+	}
+	ctx := context.Background()
+	actor, err := surface.CallTool(ctx, "", "read_goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.FunctionCatalog.SetToolPolicy(runtimepolicy.NewToolExecutionPolicy([]string{"read_goal"}, false))
+	shared, err := session.FunctionCatalog.ExecuteFunction(ctx, "read_goal", nil)
+	if err != nil || actor != shared || !strings.Contains(shared, `"goal": null`) {
+		t.Fatalf("read_goal result shared=%q actor=%v err=%v", shared, actor, err)
+	}
+	session.FunctionCatalog.SetToolPolicy(runtimepolicy.NewToolExecutionPolicy([]string{"view"}, false))
+	if _, err := session.FunctionCatalog.ExecuteFunction(ctx, "read_goal", nil); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected read_goal to obey get_goal policy, got %v", err)
+	}
+}
+
 func TestPostTurnReconcilersAndSync_PersistsGoalCompletion(t *testing.T) {
 	session, cleanup := newGoalCommandTestSession(t)
 	defer cleanup()

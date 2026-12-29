@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -38,16 +40,14 @@ const (
 	// SourceMCP 前缀形态为 "mcp:<server>"，无独立常量（按 mcp_name 拼装）。
 )
 
-// Ledger 携带来源账本分类所需的宿主输入。CapabilityTools 是「非 MCP 包装的
-// capability 工具名集合」（如未来 goal 直配面）；nil = 宿主无此类面，goal 工具
-// 经 aicli_goal 等 MCP 包装到达时按 mcp_name 归类。
+// Ledger 携带宿主提供的来源分类信息。内置能力也可以直接声明 surface_source。
 type Ledger struct {
 	Broker          brokerClassifier
 	CapabilityTools map[string]bool
 }
 
 // Classify 按既有元数据与账本输入给工具打来源标签（单一分类函数）：
-//   - "mcp:<server>"：定义带 mcp_name（含 goal capability 的 aicli_goal 包装）；
+//   - "mcp:<server>"：定义带真实的 mcp_name；
 //   - "capability"：CapabilityTools 命中（非 MCP 包装的能力面）；
 //   - "orchestration"：broker 编排面（job/subagent/team/schedule/plan/question）；
 //   - "core"：其余内置。
@@ -55,9 +55,13 @@ type Ledger struct {
 // 优先级：mcp_name > capability 名单 > broker > core——包装层归属优先于能力层语义，
 // 因为观测面回答的是"这个定义从哪个暴露层来"。
 func (l Ledger) Classify(def runtimetypes.ToolDefinition) SourceLabel {
+	def = NormalizeGoalSource(def)
 	if def.Metadata != nil {
 		if mcpName, ok := def.Metadata["mcp_name"].(string); ok && strings.TrimSpace(mcpName) != "" {
 			return SourceLabel("mcp:" + strings.TrimSpace(mcpName))
+		}
+		if def.Metadata[MetadataSurfaceSource] == string(SourceCapability) {
+			return SourceCapability
 		}
 	}
 	if len(l.CapabilityTools) > 0 && l.CapabilityTools[strings.TrimSpace(def.Name)] {
@@ -67,6 +71,37 @@ func (l Ledger) Classify(def runtimetypes.ToolDefinition) SourceLabel {
 		return SourceOrchestration
 	}
 	return SourceCore
+}
+
+// NormalizeGoalSource repairs pre-migration frozen definitions on a copy.
+// Require the internal capability marker as well as the name, so a remote
+// server or a user-defined tool sharing the same name retains its identity.
+func NormalizeGoalSource(def runtimetypes.ToolDefinition) runtimetypes.ToolDefinition {
+	meta := def.Metadata
+	if meta["source"] != "aicli_goal" || meta["mcp_raw_tool_name"] != nil ||
+		(meta["mcp_name"] != "aicli_goal" && meta[MetadataSurfaceSource] != "mcp:aicli_goal" && meta[toolresult.SourceKey] != toolresult.SourceMCP) {
+		return def
+	}
+	if server, _ := meta["mcp_name"].(string); server != "" && server != "aicli_goal" {
+		return def
+	}
+	if !toolregistry.IsSpellingOf("get_goal", def.Name) && !toolregistry.IsSpellingOf("update_goal", def.Name) {
+		return def
+	}
+	def.Metadata = cloneMetadata(meta)
+	delete(def.Metadata, "mcp_name")
+	def.Metadata[MetadataSurfaceSource] = string(SourceCapability)
+	def.Metadata[toolresult.SourceKey] = toolresult.SourceToolkit
+	return def
+}
+
+// IsMCPDefinition recognizes both live descriptors and frozen source ledgers.
+// Normalize legacy goal metadata first when reading a pre-migration snapshot.
+func IsMCPDefinition(def runtimetypes.ToolDefinition) bool {
+	server, _ := def.Metadata["mcp_name"].(string)
+	label, _ := def.Metadata[MetadataSurfaceSource].(string)
+	return strings.TrimSpace(server) != "" || def.Metadata["mcp_raw_tool_name"] != nil ||
+		strings.HasPrefix(label, "mcp:") || toolresult.SourceFromMetadata(def.Metadata) == toolresult.SourceMCP
 }
 
 // Build 把调用方收集的候选目录装配成带来源账本的 Surface。
@@ -86,6 +121,7 @@ func Build(catalog []runtimetypes.ToolDefinition, ledger Ledger) ([]runtimetypes
 	tools := make([]runtimetypes.ToolDefinition, 0, len(catalog))
 	seen := make(map[string]bool, len(catalog))
 	for _, def := range catalog {
+		def = NormalizeGoalSource(def)
 		name := strings.TrimSpace(def.Name)
 		if name == "" || seen[name] {
 			continue
@@ -122,6 +158,7 @@ func SummarizeSources(catalog []runtimetypes.ToolDefinition, ledger Ledger) map[
 	}
 	sources := make(map[string]string, len(catalog))
 	for _, def := range catalog {
+		def = NormalizeGoalSource(def)
 		name := strings.TrimSpace(def.Name)
 		if name == "" {
 			continue

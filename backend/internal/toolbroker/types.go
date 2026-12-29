@@ -858,7 +858,7 @@ func FinalizeAgentEventsResult(result *AgentEventsResult) *AgentEventsResult {
 	case result.Count > 0:
 		result.NextAction = "consume_events: use returned events now; only re-call subagent_events with a higher after_seq when new events are needed"
 	case result.TimedOut:
-		result.NextAction = "stop_empty_event_poll: timed out with 0 events; use subagent_wait for child readiness, subagent_send/subagent_followup for work, or proceed without re-calling the same subagent_events"
+		result.NextAction = "stop_empty_event_poll: timed out with 0 events. Use subagent_wait for readiness, subagent_input for follow-up work, or proceed without re-calling the same subagent_events."
 	default:
 		// Non-blocking empty read (wait_ms=0 or no wait). Explicitly steer away
 		// from tight unchanged polling loops that doom-loop exempts.

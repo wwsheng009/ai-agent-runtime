@@ -21,6 +21,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit/tools"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolnames"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolprotocol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
@@ -43,6 +44,7 @@ type projectedMCPTool struct {
 
 // Manager unifies toolkit tools and MCP tools.
 type Manager struct {
+	mutationHost  toolmutation.Host
 	toolkit       *toolkit.Registry
 	mcp           manager.Manager
 	sandbox       *runtimeexecutor.Sandbox
@@ -217,6 +219,9 @@ func (m *Manager) ListTools() []ToolDescriptor {
 			if provider, ok := tool.(toolkit.ToolDefinitionMetadataProvider); ok {
 				metadata = provider.DefinitionMetadata()
 			}
+			if localFileMutation(tool) {
+				m.mutationHost.Stamp(metadata, name)
+			}
 			parameters, exists := m.toolkit.ParameterSchema(name)
 			if !exists {
 				parameters = normalizeParameters(nil)
@@ -283,7 +288,10 @@ func (m *Manager) projectedMCPTools() []projectedMCPTool {
 		if index < len(callableNames) {
 			callableName = strings.TrimSpace(callableNames[index])
 		}
-		if remote {
+		// Goal capabilities, the broker and the scheduler dispatch by name
+		// before toolkit/MCP lookup. Reserve their spellings (including aliases)
+		// so a server never advertises a schema that dispatches to the host.
+		if remote || hostDispatchName(rawToolName) {
 			callableName = m.projectRemoteCallableName(info, used)
 		}
 		if callableName == "" {
@@ -296,6 +304,12 @@ func (m *Manager) projectedMCPTools() []projectedMCPTool {
 		projected = append(projected, projectedMCPTool{info: info, name: callableName})
 	}
 	return projected
+}
+
+func hostDispatchName(name string) bool {
+	entry, ok := toolregistry.LookupLive(name)
+	return ok && (entry.Group == toolregistry.GroupOrchestration ||
+		(entry.Group == toolregistry.GroupControl && !entry.ToolkitBuiltin))
 }
 
 // projectRemoteCallableName assigns every remote tool a client-owned,
@@ -514,7 +528,23 @@ func executeLocalToolkitTool(ctx context.Context, tool toolkit.Tool, toolName st
 	return output, metadata, err
 }
 
+func localFileMutation(tool toolkit.Tool) bool {
+	switch tool.(type) {
+	case *tools.WriteTool, *tools.AppendWriteTool, *tools.EditTool, *tools.MultieditTool:
+		return true
+	}
+	return false
+}
+
 func (m *Manager) executeWithMeta(ctx context.Context, name string, args map[string]interface{}) (string, map[string]interface{}, error) {
+	if toolmutation.BoundLocal(ctx, name) {
+		if m.toolkit != nil {
+			if tool, ok := m.toolkit.Get(name); ok && localFileMutation(tool) {
+				return executeLocalToolkitTool(ctx, tool, name, args)
+			}
+		}
+		return "", nil, fmt.Errorf("local mutation tool %s no longer available", name)
+	}
 	if name == "list_mcp_resources" {
 		metadata := toolresult.WithSource(toolresult.WithKind(nil, toolresult.KindText), toolresult.SourceMeta)
 		if toolprotocol.HasReporter(ctx) {

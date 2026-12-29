@@ -9,7 +9,6 @@ package toolbroker
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
@@ -21,7 +20,9 @@ func (b *Broker) executeJobList(ctx context.Context, sessionID string, args map[
 	if b.Background == nil {
 		return nil, nil, fmt.Errorf("background manager is not configured")
 	}
-	filter := background.JobFilter{Limit: 50}
+	query := strings.ToLower(strings.TrimSpace(brokerTaskStringArg(args, "query")))
+	limit := 50
+	filter := background.JobFilter{}
 	if value := strings.TrimSpace(brokerTaskStringArg(args, "session_id")); value != "" {
 		filter.SessionID = value
 	}
@@ -31,59 +32,29 @@ func (b *Broker) executeJobList(ctx context.Context, sessionID string, args map[
 		if value > 200 {
 			value = 200
 		}
-		filter.Limit = int(value)
+		limit = int(value)
 	}
 	statuses, err := jobStatusFilter(args)
 	if err != nil {
 		return nil, nil, err
 	}
 	filter.Status = statuses
-	jobs, err := b.Background.ListJobs(ctx, filter)
-	if err != nil {
-		return nil, nil, err
-	}
-	sort.Slice(jobs, func(i, j int) bool {
-		return jobs[i].CreatedAt.After(jobs[j].CreatedAt)
-	})
-	payload := make([]map[string]interface{}, 0, len(jobs))
-	for _, job := range jobs {
-		payload = append(payload, jobSummaryMap(job))
-	}
-	return map[string]interface{}{
-		"jobs":  payload,
-		"count": len(payload),
-	}, nil, nil
-}
-
-// executeJobSearch implements job_search: case-insensitive substring scan over
-// job commands (plus id/cwd) within the same bounded filter surface.
-func (b *Broker) executeJobSearch(ctx context.Context, sessionID string, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
-	if b.Background == nil {
-		return nil, nil, fmt.Errorf("background manager is not configured")
-	}
-	query := strings.ToLower(strings.TrimSpace(brokerTaskStringArg(args, "query")))
-	if query == "" {
-		return nil, nil, fmt.Errorf("query is required")
-	}
-	filter := background.JobFilter{Limit: 200}
-	if value := strings.TrimSpace(brokerTaskStringArg(args, "session_id")); value != "" {
-		filter.SessionID = value
+	filter.Limit = limit
+	if query != "" {
+		// Apply session/status first, then search the newest bounded window.
+		filter.Limit = 200
 	}
 	jobs, err := b.Background.ListJobs(ctx, filter)
 	if err != nil {
 		return nil, nil, err
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		return jobs[i].CreatedAt.After(jobs[j].CreatedAt)
-	})
 	payload := make([]map[string]interface{}, 0, len(jobs))
 	for _, job := range jobs {
-		haystack := strings.ToLower(job.Command + "\n" + job.ID + "\n" + job.Cwd)
-		if !strings.Contains(haystack, query) {
+		if query != "" && !strings.Contains(strings.ToLower(job.Command+"\n"+job.ID+"\n"+job.Cwd), query) {
 			continue
 		}
 		payload = append(payload, jobSummaryMap(job))
-		if len(payload) >= 50 {
+		if len(payload) >= limit {
 			break
 		}
 	}
@@ -91,6 +62,15 @@ func (b *Broker) executeJobSearch(ctx context.Context, sessionID string, args ma
 		"jobs":  payload,
 		"count": len(payload),
 	}, nil, nil
+}
+
+// Keep the historical search-only contract for pinned calls and narrow profiles.
+func (b *Broker) executeJobSearch(ctx context.Context, sessionID string, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
+	query := strings.TrimSpace(brokerTaskStringArg(args, "query"))
+	if query == "" {
+		return nil, nil, fmt.Errorf("query is required")
+	}
+	return b.executeJobList(ctx, sessionID, map[string]interface{}{"query": query, "session_id": args["session_id"]})
 }
 
 // jobStatusFilter parses the optional status filter (repeatable enum).

@@ -351,6 +351,11 @@ func TestWriteTool_DescriptionGuidesChunkedWrites(t *testing.T) {
 		t.Fatalf("expected content schema in properties, got %#v", props)
 	}
 	contentDesc, _ := contentSchema["description"].(string)
+	for _, guidance := range []string{desc, contentDesc} {
+		if !strings.Contains(guidance, "覆盖") || !strings.Contains(guidance, "追加") {
+			t.Fatalf("write must distinguish overwriting from appending chunks, got %q", guidance)
+		}
+	}
 	if !strings.Contains(contentDesc, "拆分") || !strings.Contains(contentDesc, "截断") {
 		t.Fatalf("expected content description to guide chunked writes, got %q", contentDesc)
 	}

@@ -59,6 +59,7 @@ var knownToolTaxonomy = map[string]ToolTaxonomy{
 	// profile or grant written against them still validates — through the one
 	// vocabulary, not through a second unreachable copy of the name list.
 	"subagent_spawn":             {Name: "subagent_spawn", Kind: types.ToolKindControl, ReadOnly: true},
+	"subagent_spawn_batch":       {Name: "subagent_spawn_batch", Kind: types.ToolKindControl, ReadOnly: true},
 	"subagent_send":              {Name: "subagent_send", Kind: types.ToolKindControl, ReadOnly: true},
 	"subagent_followup":          {Name: "subagent_followup", Kind: types.ToolKindControl, ReadOnly: true},
 	"subagent_input":             {Name: "subagent_input", Kind: types.ToolKindControl, ReadOnly: true},
@@ -96,7 +97,6 @@ var knownToolTaxonomy = map[string]ToolTaxonomy{
 	"todos":                      {Name: "todos", Kind: types.ToolKindControl, ReadOnly: true},
 	"artifact_read":              {Name: "artifact_read", Kind: types.ToolKindRead, ReadOnly: true},
 	"get_goal":                   {Name: "get_goal", Kind: types.ToolKindControl, ReadOnly: true},
-	"read_goal":                  {Name: "read_goal", Kind: types.ToolKindControl, ReadOnly: true},
 	"update_goal":                {Name: "update_goal", Kind: types.ToolKindControl, ReadOnly: true},
 	// Match memoryTool.DefinitionMetadata even when capability derivation has
 	// only a tool name. Local memory searches do not require network access;

@@ -35,6 +35,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/tokenestimate"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -6049,6 +6050,10 @@ func (a *SessionActor) resumeApprovedPendingTool(ctx context.Context, state *Run
 	runCtx := team.WithRunMeta(ctx, runMeta)
 	runCtx = a.withParentToolIdentity(runCtx, state.CurrentTurnID, state.CurrentEpisodeID)
 	a.rememberResumedExternalDirectoryAdmission(runCtx, session, state.PendingApproval, &pending, len(patchedArgs) > 0)
+	runCtx = agent.WithToolWhitelist(runCtx, pending.ToolWhitelist)
+	if pending.LocalMutation {
+		runCtx = toolmutation.BindLocal(runCtx, pending.ToolName)
+	}
 	message, err := a.agent.ExecuteApprovedToolCall(runCtx, a.id, runtimetypes.ToolCall{
 		ID:       pending.ToolCallID,
 		Type:     pending.ToolType,
@@ -6272,7 +6277,7 @@ func (a *SessionActor) executeRemainingPendingBatch(ctx context.Context, session
 		if strings.TrimSpace(call.ID) == "" || sessionHasToolResult(session, call.ID) {
 			continue
 		}
-		message, err := a.agent.ExecuteToolCall(ctx, a.id, call, session.GetMessages(), batch)
+		message, err := a.agent.ExecuteToolCall(agent.WithToolWhitelist(ctx, pending.ToolWhitelist), a.id, call, session.GetMessages(), batch)
 		if err != nil {
 			return err
 		}
@@ -7457,9 +7462,11 @@ func newPendingToolInvocation(ctx context.Context, toolCallID, toolName string, 
 		toolCallID = pendingToolCallIDFromContext(ctx, toolName, argsJSON)
 	}
 	pending := &PendingToolInvocation{
-		ToolCallID: toolCallID,
-		ToolName:   toolName,
-		CreatedAt:  time.Now().UTC(),
+		ToolWhitelist: agent.ToolWhitelistFromContext(ctx),
+		LocalMutation: toolmutation.BoundLocal(ctx, toolName),
+		ToolCallID:    toolCallID,
+		ToolName:      toolName,
+		CreatedAt:     time.Now().UTC(),
 	}
 	if len(argsJSON) > 0 {
 		pending.ArgsJSON = append(json.RawMessage(nil), argsJSON...)

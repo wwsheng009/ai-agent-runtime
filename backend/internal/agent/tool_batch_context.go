@@ -2,11 +2,31 @@ package agent
 
 import (
 	"context"
+	"slices"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 type toolBatchContextKey struct{}
+
+type toolWhitelistKey struct{}
+
+// WithToolWhitelist preserves the per-run restriction across approval pauses.
+// A nil list means unrestricted, an empty list denies every tool.
+func WithToolWhitelist(ctx context.Context, names []string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, toolWhitelistKey{}, slices.Clone(names))
+}
+
+func ToolWhitelistFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	names, _ := ctx.Value(toolWhitelistKey{}).([]string)
+	return slices.Clone(names)
+}
 
 // ToolBatchContext captures the full assistant tool batch plus completed tool results
 // before the currently executing tool call. It is used to persist crash-safe recovery

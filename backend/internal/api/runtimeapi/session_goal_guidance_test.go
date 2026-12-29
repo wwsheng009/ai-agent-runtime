@@ -39,6 +39,25 @@ func newGuidanceTestAgent() *agent.Agent {
 	return agent.NewAgent(&agent.Config{Name: "goal-guidance-test", Options: map[string]interface{}{}}, nil)
 }
 
+func TestSessionGoalToolsAreLocalCapabilities(t *testing.T) {
+	h, _, session := newGoalGuidanceTestHandler(t)
+	ctx := context.Background()
+	surface := h.runtimeServerToolSurfaceForSession(ctx, session.ID, nil, true)
+	require.NotNil(t, surface)
+	require.Len(t, surface.ListTools(), 2)
+	for _, name := range []string{"get_goal", "update_goal", "read_goal"} {
+		info, err := surface.FindTool(name)
+		require.NoError(t, err)
+		require.Empty(t, info.MCPName)
+		require.NotContains(t, info.Metadata, "mcp_name")
+		require.Equal(t, "capability", info.Metadata["surface_source"])
+		require.Equal(t, "toolkit", surface.(interface{ ResolveToolSource(string) string }).ResolveToolSource(name))
+	}
+	result, err := surface.CallTool(ctx, "", "read_goal", nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"goal":null}`, result.(string))
+}
+
 // TestApplyRuntimeServerGoalGuidanceInjectsActiveGoal：active goal 在 run 前被
 // 渲染进 agent options（与 CLI 本地路径同一渲染器 + 同一键）。
 func TestApplyRuntimeServerGoalGuidanceInjectsActiveGoal(t *testing.T) {

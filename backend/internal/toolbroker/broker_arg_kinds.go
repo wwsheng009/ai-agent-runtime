@@ -73,6 +73,16 @@ var brokerToolArgKinds = map[string]map[string]string{
 		"cols":                toolArgFieldNumber,
 		"rows":                toolArgFieldNumber,
 	},
+	ToolJobList: {
+		"session_id": toolArgFieldString,
+		"status":     toolArgFieldStringOrList,
+		"limit":      toolArgFieldNumber,
+		"query":      toolArgFieldString,
+	},
+	ToolJobSearch: {
+		"session_id": toolArgFieldString,
+		"query":      toolArgFieldString,
+	},
 	ToolJobOutput: {
 		"job_id":     toolArgFieldString,
 		"offset":     toolArgFieldNumber,

@@ -3,6 +3,8 @@ package aiclitools
 import (
 	"fmt"
 	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 )
 
 type Registry struct {
@@ -44,6 +46,12 @@ func (r *Registry) Get(name string) (Capability, bool) {
 		return Capability{}, false
 	}
 	cap, ok := r.caps[strings.TrimSpace(name)]
+	if !ok {
+		// Resolve live aliases only. Retired names are diagnostic hints.
+		if entry, live := toolregistry.LookupLive(name); live {
+			cap, ok = r.caps[entry.Name]
+		}
+	}
 	return cap, ok
 }
 

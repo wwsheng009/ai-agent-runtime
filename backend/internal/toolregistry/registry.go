@@ -269,8 +269,7 @@ var builtinEntries = []Entry{
 	{Name: "memory_pin", Group: GroupEdit, Exposure: sharedExposure, WriteLike: true, PlanWrite: true, ToolkitBuiltin: true},
 	{Name: "memory_correct", Group: GroupEdit, Exposure: sharedExposure, WriteLike: true, PlanWrite: true, ToolkitBuiltin: true},
 	{Name: "memory_forget", Group: GroupEdit, Exposure: sharedExposure, WriteLike: true, PlanWrite: true, ToolkitBuiltin: true},
-	{Name: "get_goal", Group: GroupControl, Exposure: sharedExposure, Essential: true},
-	{Name: "read_goal", Group: GroupControl, Exposure: sharedExposure, Essential: true},
+	{Name: "get_goal", Aliases: []string{"read_goal"}, Group: GroupControl, Exposure: sharedExposure, Essential: true},
 	{Name: "update_goal", Group: GroupControl, Exposure: sharedExposure, Essential: true},
 
 	// ---- 编排面（orchestration 组；由 broker 在运行期暴露）----

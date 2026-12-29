@@ -506,8 +506,8 @@ func TestGoalActorToolSurfaceExposesAndExecutesGoalTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected update_goal in actor tool surface: %v", err)
 	}
-	if updateInfo.MCPName != goalActorMCPName {
-		t.Fatalf("expected goal MCP source, got %q", updateInfo.MCPName)
+	if updateInfo.MCPName != "" || updateInfo.Metadata["surface_source"] != "capability" || updateInfo.Metadata["tool_source"] != "toolkit" {
+		t.Fatalf("expected local goal capability, got %+v", updateInfo)
 	}
 
 	output, err := surface.CallTool(context.Background(), "", updateGoalFunctionName, map[string]interface{}{

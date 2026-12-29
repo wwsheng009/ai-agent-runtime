@@ -264,6 +264,43 @@ func SetPlanWriteAllowPathsResolved(engine *Engine, paths ...string) {
 
 // Evaluate performs a permission evaluation for the given request.
 func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (Decision, error) {
+	return e.evaluate(ctx, req, e.resolveAsk)
+}
+
+// EvaluateWithDependency applies both tools' permission rules to one logical
+// operation. Resolve the implementation after hooks/callbacks have patched the
+// public arguments. Only the public call can be approved, persisted or edited.
+func (e *Engine) EvaluateWithDependency(ctx context.Context, req EvalRequest, resolve func(map[string]any) (*skill.ToolInfo, map[string]any, error)) (Decision, error) {
+	return e.evaluate(ctx, req, func(ctx context.Context, public Decision, effective EvalRequest) (Decision, error) {
+		if public.Type == DecisionDeny {
+			return public, nil
+		}
+		info, args, err := resolve(effective.Args)
+		if err != nil {
+			return withStage(Decision{Type: DecisionDeny}, StagePolicy, err.Error()), nil
+		}
+		if info != nil {
+			impl := EvalRequest{SessionID: effective.SessionID, TraceID: effective.TraceID,
+				ToolCallID: effective.ToolCallID, Mode: effective.Mode, ToolName: info.Name, ToolInfo: info, Args: args}
+			other, err := e.evaluate(ctx, impl, func(_ context.Context, d Decision, _ EvalRequest) (Decision, error) { return d, nil })
+			if err != nil || other.Type == DecisionDeny {
+				return other, err
+			}
+			// An implementation-side rewrite has no unambiguous inverse
+			// (e.g. truncate_first on append). Never run unreviewed args.
+			if len(other.PatchedArgs) > 0 {
+				return withStage(Decision{Type: DecisionDeny}, StagePolicy, "patch the public call instead of "+info.Name), nil
+			}
+			if other.Type == DecisionAsk && (public.Type != DecisionAsk || other.HardAsk && !public.HardAsk) {
+				other.PatchedArgs = public.PatchedArgs
+				public = other
+			}
+		}
+		return e.resolveAsk(ctx, public, effective)
+	})
+}
+
+func (e *Engine) evaluate(ctx context.Context, req EvalRequest, finish func(context.Context, Decision, EvalRequest) (Decision, error)) (Decision, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -613,7 +650,7 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (Decision, error
 		}
 	}
 	decision = applyRequestHookMetadata(decision, req.Metadata)
-	return e.resolveAsk(ctx, decision, req)
+	return finish(ctx, decision, req)
 }
 
 func teamRunStartApprovalDecision(mode Mode) *Decision {

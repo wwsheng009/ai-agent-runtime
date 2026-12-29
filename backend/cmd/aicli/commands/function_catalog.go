@@ -14,6 +14,8 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolregistry"
 	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 )
 
@@ -633,7 +635,7 @@ func (c *aicliFunctionCatalog) SelectRequestFunctions(session *ChatSession, prom
 	// 图片工具判定在前，保证既有图片暴露/抑制组合语义不变。
 	selection = c.filterMentionHiddenTextSkillFunctions(session, selection)
 	selection = c.filterSessionHiddenMCPFunctions(session, selection)
-	return c.ensureInvariantGoalFunctionsSelected(selection), exposureDetails
+	return projectMutationFunctions(c.ensureInvariantGoalFunctionsSelected(selection)), exposureDetails
 }
 
 func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession) *aicliFunctionSelection {
@@ -708,7 +710,34 @@ func (c *aicliFunctionCatalog) SelectStableSessionFunctions(session *ChatSession
 	}
 	selection = filterStableImageGenerationToolExposure(session, selection)
 	selection = c.filterSessionHiddenMCPFunctions(session, selection)
-	return c.normalizeFunctionSelection(c.ensureInvariantGoalFunctionsSelected(selection))
+	return projectMutationFunctions(c.normalizeFunctionSelection(c.ensureInvariantGoalFunctionsSelected(selection)))
+}
+
+// Only change the model selection. Legacy functions remain in the registry
+// for direct invocation, old turns and profiles that grant just one operation.
+func projectMutationFunctions(selection *aicliFunctionSelection) *aicliFunctionSelection {
+	if selection == nil {
+		return nil
+	}
+	defs := toolDefinitionsFromSelection(selection)
+	projected := toolmutation.Project(defs)
+	if len(projected) == len(defs) {
+		return selection
+	}
+	var hidden []string
+	for _, d := range projected {
+		if toolmutation.Merged(d) {
+			hidden = append(hidden, toolmutation.Companion(d.Name))
+			for i, schema := range selection.Schemas {
+				if schema["name"] == d.Name {
+					next := cloneFunctionSchema(schema)
+					next["description"], next["parameters"] = d.Description, d.Parameters
+					selection.Schemas[i] = next
+				}
+			}
+		}
+	}
+	return removeFunctionsFromSelection(selection, hidden...)
 }
 
 // skillMentionHideTextSkillFunction 报告交互式请求面是否应隐藏该文本类
@@ -879,18 +908,26 @@ func (c *aicliFunctionCatalog) ExecuteFunctionWithMeta(ctx context.Context, name
 	}
 	c.syncFromRegistryLocked()
 	fn, found := c.registry.Get(name)
+	if !found && toolregistry.IsSpellingOf(getGoalFunctionName, name) {
+		name = getGoalFunctionName
+		fn, found = c.registry.Get(name)
+	}
 	entry := c.entries[name]
+	var companion functions.Function
+	if other := toolmutation.Companion(name); other != "" {
+		companion, _ = c.registry.Get(other)
+	}
 	toolPolicy := c.toolPolicy
 	workspaceRootResolver := c.workspaceRootResolver
 	c.mu.Unlock()
 
 	args = toolargs.Normalize(args)
+	policyCtx := ctx
 	if entry != nil && !entry.isSkill && toolPolicy != nil {
 		// Anchor relative path arguments to the session workspace root the
 		// executor resolves against. Without this the sandbox check would run
 		// against the process working directory, so a relative argument could
 		// pass the check and still escape the bound project directory.
-		policyCtx := ctx
 		if workspaceRootResolver != nil {
 			if root := strings.TrimSpace(workspaceRootResolver()); root != "" {
 				policyCtx = toolctx.WithWorkspaceRoot(policyCtx, root)
@@ -902,6 +939,24 @@ func (c *aicliFunctionCatalog) ExecuteFunctionWithMeta(ctx context.Context, name
 	}
 	if !found || fn == nil {
 		return "", nil, fmt.Errorf("function '%s' not found", name)
+	}
+	if local, ok := fn.(*functions.RuntimeToolFunction); ok && toolmutation.Local(name, local.DefinitionMetadata()) {
+		target, params, err := toolmutation.Resolve(name, args)
+		if err != nil {
+			return "", nil, err
+		}
+		if target != name {
+			other, ok := companion.(*functions.RuntimeToolFunction)
+			if !ok || !toolmutation.Local(target, other.DefinitionMetadata()) || !toolmutation.SameHost(local.DefinitionMetadata(), other.DefinitionMetadata()) {
+				return "", nil, fmt.Errorf("%s requires local %s on the same host", name, target)
+			}
+			if err := toolPolicy.AllowToolCallWithContext(policyCtx, skill.ToolInfo{Name: target, Metadata: other.DefinitionMetadata()}, params); err != nil {
+				return "", nil, err
+			}
+			fn = other
+		}
+		ctx = toolmutation.BindLocal(ctx, target)
+		args = params
 	}
 	if rich, ok := fn.(functions.FunctionWithMetadata); ok {
 		return rich.ExecuteWithMeta(ctx, args)

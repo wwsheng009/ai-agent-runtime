@@ -31,7 +31,7 @@ func TestClassifyLabelsByPriority(t *testing.T) {
 		{runtimetypes.ToolDefinition{Name: "job_start"}, SourceOrchestration},
 		{runtimetypes.ToolDefinition{Name: "get_goal"}, SourceCapability},
 		{runtimetypes.ToolDefinition{Name: "take_snapshot", Metadata: map[string]interface{}{"mcp_name": "chrome-devtools"}}, SourceLabel("mcp:chrome-devtools")},
-		// 包装层优先：goal 经 aicli_goal 包装时按包装层标注。
+		// A real server with this name has no local capability marker.
 		{runtimetypes.ToolDefinition{Name: "get_goal", Metadata: map[string]interface{}{"mcp_name": "aicli_goal"}}, SourceLabel("mcp:aicli_goal")},
 	}
 	for _, tc := range cases {
@@ -41,6 +41,22 @@ func TestClassifyLabelsByPriority(t *testing.T) {
 
 func TestClassifyWithoutBrokerKeepsCore(t *testing.T) {
 	require.Equal(t, SourceCore, Ledger{}.Classify(runtimetypes.ToolDefinition{Name: "job_start"}))
+}
+
+func TestLocalGoalFrozenSourceMigration(t *testing.T) {
+	legacy := runtimetypes.ToolDefinition{Name: "update_goal", Metadata: map[string]any{
+		"source": "aicli_goal", "mcp_name": "aicli_goal", "tool_source": "mcp", "surface_source": "mcp:aicli_goal",
+	}}
+	defs := []runtimetypes.ToolDefinition{legacy}
+	require.Equal(t, "capability", SummarizeSources(defs, Ledger{})["update_goal"])
+	built, ok := Build(defs, Ledger{})
+	require.True(t, ok)
+	for _, def := range []runtimetypes.ToolDefinition{built[0], Enrich(defs, Ledger{}, nil).Tools[0]} {
+		require.NotContains(t, def.Metadata, "mcp_name")
+		require.Equal(t, "toolkit", def.Metadata["tool_source"])
+		require.Equal(t, "capability", def.Metadata["surface_source"])
+	}
+	require.Equal(t, "aicli_goal", legacy.Metadata["mcp_name"])
 }
 
 func TestBuildDedupesSortsAndStampsLedger(t *testing.T) {

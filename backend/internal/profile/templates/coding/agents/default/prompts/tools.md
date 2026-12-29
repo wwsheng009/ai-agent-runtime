@@ -6,15 +6,13 @@
 ## Symbol-level questions: use the code.* index tools
 
 This profile enables the index-backed `code.*` tools
-(`code_search` / `code_inspect` / `code_navigate` / `code_references` /
-`code_callers`). Reach for them when the question is about symbols rather than
-free text:
+when available. Choose the exposed tool that matches the question.
 
 - "Where is X defined?" / "which symbols match this name?" → `code_search`
 - "Show me X's implementation" (you know the name, not the line) → `code_inspect`
 - "What symbols does this file define?" → `code_navigate` (direction=members)
-- "Who calls X?" → `code_callers` (or `code_navigate` direction=refs)
-- "Who references X?" (any reference kind) → `code_references`
+- "Who calls X?" → `code_references` with `kind=call`, or `code_callers` if only that shortcut is available
+- "Who references X?" → `code_references` without a kind filter, or `code_navigate` with `direction=refs` when it offers that option
 
 These tools resolve the symbol graph from a local index, so they answer
 "definition / caller / reference" questions more precisely than a text match.

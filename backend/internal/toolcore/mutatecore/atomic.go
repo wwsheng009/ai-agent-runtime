@@ -16,6 +16,10 @@ const DefaultFileMode os.FileMode = 0o644
 // replace the directory entry instead of the linked inode. The same fallback
 // is used on Windows for symlinks; hard-link counts are not portable there.
 func WriteAtomic(path string, data []byte, fallbackMode os.FileMode) error {
+	return writeAtomic(path, data, fallbackMode, false)
+}
+
+func writeAtomic(path string, data []byte, fallbackMode os.FileMode, createOnly bool) error {
 	mode := fallbackMode
 	if mode == 0 {
 		mode = DefaultFileMode
@@ -23,7 +27,7 @@ func WriteAtomic(path string, data []byte, fallbackMode os.FileMode) error {
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		mode = info.Mode().Perm()
 	}
-	if linkInfo, err := os.Lstat(path); err == nil {
+	if linkInfo, err := os.Lstat(path); err == nil && !createOnly {
 		if linkInfo.Mode()&os.ModeSymlink != 0 || hasMultipleHardLinks(linkInfo) {
 			return writeInPlace(path, data, mode)
 		}
@@ -54,6 +58,18 @@ func WriteAtomic(path string, data []byte, fallbackMode os.FileMode) error {
 	if err := os.Chmod(tempPath, mode); err != nil {
 		_ = os.Remove(tempPath)
 		return newError(CodeInternal, "retry the write", fmt.Errorf("set file mode: %w", err))
+	}
+	if createOnly {
+		// Inspect and publication are separate operations. Link the completed
+		// sibling without replacing a file created between the two.
+		defer os.Remove(tempPath)
+		if err := os.Link(tempPath, path); err != nil {
+			if os.IsExist(err) {
+				return errorf(CodePrecondition, "re-read the target before writing", "write precondition failed: %s already exists", path)
+			}
+			return newError(CodeInternal, "check directory permissions and hard link support", fmt.Errorf("create %s: %w", path, err))
+		}
+		return nil
 	}
 	if err := os.Rename(tempPath, path); err != nil {
 		_ = os.Remove(tempPath)

@@ -30,7 +30,7 @@ func (a *Agent) ExecuteToolCall(ctx context.Context, sessionID string, call type
 	}
 	loop := NewReActLoop(a, a.llmRuntime, nil)
 	callCtx := WithToolBatchContext(ctx, batch, call.ID, completedBatchToolMessages(history, batch, call.ID))
-	results, err := loop.act(callCtx, "trace_"+uuid.NewString(), sessionID, 0, 0, cloneMessages(history), []types.ToolCall{call}, nil)
+	results, err := loop.act(callCtx, "trace_"+uuid.NewString(), sessionID, 0, 0, cloneMessages(history), []types.ToolCall{call}, ToolWhitelistFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +170,11 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 		result.Error = disabledToolReason + call.Name
 		return finalize(), nil
 	}
+	whitelist := ToolWhitelistFromContext(ctx)
+	if !whitelistAdmits(whitelist, call.Name) {
+		result.Error = "tool not allowed for this agent: " + call.Name
+		return finalize(), nil
+	}
 	if err := a.runPreToolUseHooks(ctx, sessionID, call); err != nil {
 		result.Error = err.Error()
 		return finalize(), nil
@@ -247,7 +252,6 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 	metadata["execution_mode"] = toolInfo.ExecutionMode
 
 	loop := NewReActLoop(a, a.llmRuntime, nil)
-	preflightInfo := loop.lookupToolInfoForPreflight(ctx, call.Name, &toolInfo)
 	var deny string
 	if call, deny = a.enforceApprovedToolHardConstraints(ctx, sessionID, traceID, call, &toolInfo); deny != "" {
 		result.Error = deny
@@ -256,15 +260,20 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 		return finalize(), nil
 	}
 	result.Call.Args = call.Args
-	decision := loop.prepareToolExecution(ctx, metadata, call.Name, call.ID, call.Args, preflightInfo)
+	ctx, dispatch, dispatchErr := a.registeredDispatch(ctx, sessionID, traceID, call, toolInfo, whitelist, true)
+	if dispatchErr != nil {
+		result.Error = dispatchErr.Error()
+		return finalize(), nil
+	}
+	decision := loop.prepareToolExecution(ctx, metadata, dispatch.name, call.ID, dispatch.args, &dispatch.info)
 	if !decision.Allow {
 		if decision.SoftEmpty {
 			applySoftEmptyPreflightResult(&result, metadata, decision)
-			loop.finishToolExecutionOutcome(metadata, call.Name, decision.Digest, "")
+			loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, "")
 			return finalize(), nil
 		}
 		result.Error = decision.Error
-		loop.finishToolExecutionOutcome(metadata, call.Name, decision.Digest, result.Error)
+		loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 		return finalize(), nil
 	}
 
@@ -282,12 +291,12 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 
 	var rawMeta map[string]interface{}
 	if caller, ok := a.mcpManager.(richToolCaller); ok {
-		result.Output, rawMeta, err = caller.CallToolWithMeta(ctx, toolInfo.MCPName, call.Name, call.Args)
+		result.Output, rawMeta, err = caller.CallToolWithMeta(ctx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 	} else {
-		result.Output, err = a.mcpManager.CallTool(ctx, toolInfo.MCPName, call.Name, call.Args)
+		result.Output, err = a.mcpManager.CallTool(ctx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 	}
 	recordToolExecutionOutcome(&result, metadata, result.Output, rawMeta, err)
-	loop.finishToolExecutionOutcome(metadata, call.Name, decision.Digest, result.Error)
+	loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 
 	message := finalize()
 	if pending != nil {

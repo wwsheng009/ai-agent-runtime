@@ -144,6 +144,23 @@ func TestCapabilityMCPManagerPreservesWrappedToolMetadataAndSource(t *testing.T)
 	}
 }
 
+func TestCapabilityMCPManagerHonorsExplicitServer(t *testing.T) {
+	manager := &CapabilityMCPManager{
+		Next: richNextMCPManager{},
+		Registry: NewRegistry(Capability{
+			Name: "update_goal", Exposure: []ExposurePath{ExposureActor},
+			Execute: func(context.Context, ToolSessionContext, map[string]any) (ToolResult, error) {
+				t.Fatal("external call dispatched to the local capability")
+				return ToolResult{}, nil
+			},
+		}),
+	}
+	output, err := manager.CallTool(context.Background(), "external", "update_goal", nil)
+	if err != nil || output != "patched" {
+		t.Fatalf("expected wrapped server response, got %v, %v", output, err)
+	}
+}
+
 func (f *fakeToolSessionContext) SessionID() string {
 	return f.sessionID
 }

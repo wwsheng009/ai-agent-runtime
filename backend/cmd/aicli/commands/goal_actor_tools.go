@@ -7,8 +7,6 @@ import (
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 )
 
-const goalActorMCPName = "aicli_goal"
-
 func wrapGoalToolSurface(session *ChatSession, next runtimeskill.MCPManager) runtimeskill.MCPManager {
 	return &aiclitools.CapabilityMCPManager{
 		Registry: goalCapabilityRegistry(),
@@ -19,8 +17,7 @@ func wrapGoalToolSurface(session *ChatSession, next runtimeskill.MCPManager) run
 		Enabled: func() bool {
 			return session != nil && !session.DisableTools && hasRuntimeSessionGoalPersistence(session)
 		},
-		Path:    aiclitools.ExposureActor,
-		MCPName: goalActorMCPName,
+		Path: aiclitools.ExposureActor,
 	}
 }
 

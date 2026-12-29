@@ -2,6 +2,7 @@ package chat
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
@@ -12,6 +13,8 @@ import (
 
 // PendingToolInvocation captures the tool call that is currently paused.
 type PendingToolInvocation struct {
+	ToolWhitelist        []string          `json:"tool_whitelist"`
+	LocalMutation        bool              `json:"local_mutation,omitempty"`
 	ToolCallID           string            `json:"tool_call_id"`
 	ToolType             string            `json:"tool_type,omitempty"`
 	ToolName             string            `json:"tool_name"`
@@ -330,6 +333,7 @@ func clonePendingToolInvocation(pending *PendingToolInvocation, includeResult bo
 		return nil
 	}
 	cloned := *pending
+	cloned.ToolWhitelist = slices.Clone(pending.ToolWhitelist)
 	cloned.ArgsJSON = append(json.RawMessage(nil), pending.ArgsJSON...)
 	if len(pending.BatchToolCalls) > 0 {
 		cloned.BatchToolCalls = make([]PendingToolCall, len(pending.BatchToolCalls))

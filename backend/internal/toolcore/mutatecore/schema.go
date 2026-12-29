@@ -19,7 +19,7 @@ func WriteParameters() map[string]interface{} {
 			},
 			"content": map[string]interface{}{
 				"type":        "string",
-				"description": "文件内容。若内容较长，请拆分为多个更小的写入块，按章节或按块逐步写入，避免一次性生成超长参数导致工具调用被截断。",
+				"description": "本次覆盖后的完整文件内容。为避免截断而拆分时，后续块需追加，重复覆盖会丢失前文。",
 			},
 			"expected_sha256": map[string]interface{}{
 				"type":        "string",

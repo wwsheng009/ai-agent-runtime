@@ -25,6 +25,8 @@ var brokerToolArgKeys = map[string][]string{
 	ToolPlanReview:              {"plan_id", "plan_path", "version", "compare_version"},
 	ToolJobStart:                {"command", "cwd", "priority", "restart_policy", "finalization_policy", "startup_acceptance", "timeout_sec", "interactive", "tty", "cols", "rows"},
 	ToolJobOutput:               {"job_id", "limit", "offset", "timeout_ms", "wait"},
+	ToolJobList:                 {"session_id", "status", "limit", "query"},
+	ToolJobSearch:               {"session_id", "query"},
 	ToolJobCancel:               {"job_id", "reason", "task_id"},
 	ToolJobMonitor:              {"cancel", "check_after_ms", "job_id", "max_duration_ms", "task_id"},
 	ToolJobControl:              {"action", "job_id", "reason", "task_id"},

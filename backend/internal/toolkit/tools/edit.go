@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
@@ -93,6 +94,9 @@ const editMaxFileBytes = mutatecore.EditMaxFileBytes
 func (e *EditTool) Execute(ctx context.Context, params map[string]interface{}) (*toolkit.ToolResult, error) {
 	if result, truncated := truncatedToolArgsResult(params); truncated {
 		return result, nil
+	}
+	if _, batch := params["edits"]; batch {
+		return &toolkit.ToolResult{Error: fmt.Errorf("edits requires an authorized multiedit tool")}, nil
 	}
 	return executeCoreSearchTool(ctx, e, params)
 }

@@ -600,10 +600,14 @@ func (b *Broker) Definitions() []types.ToolDefinition {
 		},
 		types.ToolDefinition{
 			Name:        ToolJobList,
-			Description: "List background jobs (the job_* read surface) without a job_id: newest-first page with id, status, kind, command, session, cwd, and exit code. Filter by session_id, status (pending/running/completed/failed/cancelled/timed_out/interrupted/expired/abandoned/paused), and limit (default 50, max 200). This is not a reminder listing; schedule_list owns automation tasks.",
+			Description: "List or search background jobs, newest first. Filter by session_id and status, then optionally match query within the newest 200 jobs. Use job_output with a returned id. For reminders use schedule_list.",
 			Parameters: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
+					"query": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional case-insensitive substring of command, job id or working directory.",
+					},
 					"session_id": map[string]interface{}{
 						"type":        "string",
 						"description": "Optional session filter.",
@@ -2104,10 +2108,10 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		// cannot be mistaken for "the child will act on this".
 		if toolName == ToolSubagentSend && result != nil && !result.Triggered {
 			summary["turn_started"] = false
-			nextAction := "message_queued_no_turn: subagent_send never starts a turn; the child reads it on its next natural turn. Use subagent_followup if the child must act now."
+			nextAction := "message_queued_no_turn: subagent_send never starts a turn. Use subagent_input with interrupt=false for follow-up work, or subagent_followup if only that tool is available."
 			if result.Status != nil && strings.EqualFold(strings.TrimSpace(result.Status.Status), "idle") {
 				summary["no_turn_expected"] = true
-				nextAction = "idle_child_message_queued: subagent_send never starts a turn and this child is idle, so the message is read only when something else wakes the child. Use subagent_followup to start a turn now, or subagent_input to interrupt/steer."
+				nextAction = "idle_child_message_queued: subagent_send never starts a turn and this child is idle. Use subagent_input with interrupt=false to request a turn, or subagent_followup if only that tool is available."
 			}
 			summary["next_action"] = nextAction
 		}
