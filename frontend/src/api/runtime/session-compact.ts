@@ -8,20 +8,23 @@ import { buildRuntimeUrl, fetchRuntimeJson } from "./shared";
 /**
  * 会话上下文压缩（手动 compact）客户端。
  *
- * 为什么需要它：自动压缩只在 token 触发阈值命中时发生（后端 compactruntime），
+ * 为什么需要它：自动压缩在 token 或计数阈值命中时发生，
  * 但用户常常想「将满未满」时就主动收缩历史（省 token、避免后续回合被窗口截断）。
  * 后端 `POST /sessions/{id}/runtime/commands` 的 `compact` 命令复用同一条压缩管线
- * （Force=true，按 mode 选 summary/native），这里只负责投递命令并把响应归一化成
+ * （handoff 仅读取对话，其余模式强制压缩），这里只负责投递命令并把响应归一化成
  * 面板可消费的稳定形状。
  *
  * 归一化动机与其它 runtime 客户端一致：代理或旧后端可能返回 `200 {}`，
  * 面板不该因为缺字段而崩；缺什么就如实给空值/0，不伪造 token 数。
  */
 
-/** 压缩模式：auto 交运行时按能力解析，summary/native 显式指定压缩执行方。 */
-export type SessionCompactMode = ProviderAutoCompactMode;
-export const SESSION_COMPACT_MODES = COMPACT_MODES;
-export const resolveSessionCompactMode = resolveCompactMode;
+/** handoff 是只读命令，不能写入模型自动压缩策略。 */
+export type SessionCompactMode = ProviderAutoCompactMode | "handoff";
+export const SESSION_COMPACT_MODES = [...COMPACT_MODES, "handoff"] as const;
+export function resolveSessionCompactMode(value: unknown): SessionCompactMode | "" {
+  return typeof value === "string" && value.trim().toLowerCase() === "handoff"
+    ? "handoff" : resolveCompactMode(value);
+}
 
 export type SessionCompactStatus = {
   mode: SessionCompactMode | "";
@@ -39,10 +42,12 @@ export type SessionCompactResult = SessionCompactStatus & {
   compactedMessages: number;
   checkpointIds: string[];
   usageSource: string;
+  nativeFallbackReason?: string;
 };
 
 export type SessionCompactOutcome = {
   status: SessionCompactStatus;
+  handoffText?: string;
   /**
    * null = 本次没有替换历史（未达阈值 / 无可用压缩器 / 会话空闲）。
    * 这不是失败：真实原因在 `status.reason`，面板应如实展示而不是报错。
@@ -101,6 +106,7 @@ export function normalizeSessionCompactResult(raw: unknown): SessionCompactResul
     compactedMessages: pickNumber(raw.compacted_messages),
     checkpointIds: pickStringArray(raw.checkpoint_ids),
     usageSource: pickText(raw.usage_source),
+    nativeFallbackReason: pickText(raw.native_fallback_reason),
   };
 }
 
@@ -108,6 +114,7 @@ export function normalizeSessionCompactOutcome(raw: unknown): SessionCompactOutc
   const source = isRecord(raw) ? raw : {};
   return {
     status: normalizeSessionCompactStatus(source.status),
+    handoffText: pickText(source.handoff_text),
     result: normalizeSessionCompactResult(source.result),
   };
 }

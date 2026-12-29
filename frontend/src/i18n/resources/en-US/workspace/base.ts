@@ -422,17 +422,31 @@ export const enWorkspaceBase = {
       compact: {
         title: "Compact context",
         description:
-          "Fold older history into checkpoints to free the context window now.",
+          "Compact this context or prepare a text handoff for a new session.",
         mode: "Compact mode",
         modeAuto: "Auto",
         modeAutoDescription:
-          "Follow the model settings and capabilities. Try a summary if native compaction fails.",
+          "Follow the model settings. Try a model summary if the native endpoint is unavailable.",
         modeSummary: "Model summary",
         modeSummaryDescription:
           "Generate a summary through the standard model API, not offline.",
         modeNative: "Native protocol",
         modeNativeDescription:
           "Only use the provider's dedicated endpoint. Do not fall back to a model summary.",
+        modeDeterministic: "Local summary",
+        modeDeterministicDescription: "Extract key points locally and replace context without calling a model.",
+        modeHandoff: "New session handoff",
+        modeHandoffDescription: "Summarize visible dialogue locally without calling a model or changing history.",
+        handoffAction: "Create handoff",
+        handoffCopy: "Copy handoff",
+        handoffCopied: "Handoff copied",
+        handoffCopyFailed: "Clipboard unavailable. Copy the text above manually.",
+        handoffReady: "History is unchanged. Review the text before copying it into a new session.",
+        handoffAfterRejection: "The provider rejected compaction or a history reference. History is unchanged. Review this local summary before copying it into a new session.",
+        nativeDisabled: "Native compaction is disabled for this model. Choose a model or local summary.",
+        noReadableHistory: "There is no readable dialogue to hand off.",
+        localFallback: "A model summary was unavailable. Used local rules instead.",
+        modelFallback: "The native endpoint was unavailable. Used a model summary instead.",
         nativeUnsupported:
           "This provider does not support native compaction. Select Model summary and try again.",
         action: "Compact session",

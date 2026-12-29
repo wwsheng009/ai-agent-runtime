@@ -357,6 +357,7 @@ export function ComposerContextUsageControl({
               )}
 
               <ComposerContextCompactSection
+                key={normalizedSessionId}
                 disabledReason={compactDisabledReason}
                 onCompacted={handleCompacted}
                 sessionId={normalizedSessionId}

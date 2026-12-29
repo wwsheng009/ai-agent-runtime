@@ -108,6 +108,16 @@ describe("compactSessionContext（手动 compact 契约）", () => {
 });
 
 describe("normalizeSessionCompactOutcome", () => {
+  it("保留交接文本，不把它当作一次历史替换", () => {
+    const outcome = normalizeSessionCompactOutcome({
+      status: { mode: "handoff" }, handoff_text: "latest goal", result: null,
+    });
+    expect(outcome.status.mode).toBe("handoff");
+    expect(outcome.handoffText).toBe("latest goal");
+    expect(outcome.result).toBeNull();
+    expect(resolveSessionCompactMode("deterministic")).toBe("deterministic");
+  });
+
   it("解析完整响应", () => {
     const outcome = normalizeSessionCompactOutcome(buildFullResponse());
 

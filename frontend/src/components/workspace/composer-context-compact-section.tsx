@@ -18,12 +18,59 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
-const modeKeys = { auto: "Auto", summary: "Summary", native: "Native" } as const;
+const modeKeys = {
+  auto: "Auto", summary: "Summary", native: "Native",
+  deterministic: "Deterministic", handoff: "Handoff",
+} as const;
 
 type CompactNotice = {
   tone: "error" | "success" | "muted";
   text: string;
 };
+
+function HandoffPreview({ text }: { text: string }) {
+  const { t } = useTranslation("workspace");
+  const [copy, setCopy] = useState<"idle" | "pending" | "done" | "failed">("idle");
+
+  async function copyHandoff() {
+    setCopy("pending");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopy("done");
+    } catch {
+      setCopy("failed");
+    }
+  }
+
+  return (
+    <>
+      <textarea
+        aria-label={t("composer.contextUsage.compact.modeHandoff")}
+        readOnly
+        rows={5}
+        className="mt-2 w-full rounded-md border border-border bg-background p-2 text-xs text-foreground"
+        value={text}
+        onFocus={(event) => event.currentTarget.select()}
+      />
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <Button
+          data-testid="composer-context-handoff-copy"
+          disabled={copy === "pending"}
+          onClick={() => void copyHandoff()}
+          size="sm"
+          type="button"
+          variant="secondary"
+        >
+          {t("composer.contextUsage.compact.handoffCopy")}
+        </Button>
+        <span className="text-xs text-muted-foreground" role="status">
+          {copy === "done" && t("composer.contextUsage.compact.handoffCopied")}
+          {copy === "failed" && t("composer.contextUsage.compact.handoffCopyFailed")}
+        </span>
+      </div>
+    </>
+  );
+}
 
 export type ComposerContextCompactSectionProps = {
   /** 非 null = 当前不可压缩（会话未落地 / 响应中），文案直接展示给用户。 */
@@ -54,6 +101,7 @@ export function ComposerContextCompactSection({
 
     setPending(true);
     setError(null);
+    setOutcome(null);
     try {
       const next = await compactSessionContext(sessionId, { mode });
       setOutcome(next);
@@ -69,17 +117,26 @@ export function ComposerContextCompactSection({
   }
 
   const result = outcome?.result ?? null;
+  const handoff = !result && outcome?.handoffText;
+  function skippedMessage(reason: string) {
+    if (handoff) {
+      return reason
+        ? t("composer.contextUsage.compact.handoffAfterRejection")
+        : t("composer.contextUsage.compact.handoffReady");
+    }
+    switch (reason) {
+      case "remote_compact_unsupported": return t("composer.contextUsage.compact.nativeUnsupported");
+      case "remote_compact_disabled": return t("composer.contextUsage.compact.nativeDisabled");
+      case "no_readable_history": return t("composer.contextUsage.compact.noReadableHistory");
+      default: return reason
+        ? t("composer.contextUsage.compact.skipped", { reason })
+        : t("composer.contextUsage.compact.skippedUnknown");
+    }
+  }
   const notice: CompactNotice | null = error
     ? { tone: "error", text: error }
     : outcome && !result
-      ? {
-          tone: "muted",
-          text: outcome.status.reason === "remote_compact_unsupported"
-            ? t("composer.contextUsage.compact.nativeUnsupported")
-            : outcome.status.reason
-              ? t("composer.contextUsage.compact.skipped", { reason: outcome.status.reason })
-              : t("composer.contextUsage.compact.skippedUnknown"),
-        }
+      ? { tone: "muted", text: skippedMessage(outcome.status.reason) }
       : result
         ? {
             tone: "success",
@@ -126,7 +183,9 @@ export function ComposerContextCompactSection({
         >
           {pending
             ? t("composer.contextUsage.compact.pending")
-            : t("composer.contextUsage.compact.action")}
+            : mode === "handoff"
+              ? t("composer.contextUsage.compact.handoffAction")
+              : t("composer.contextUsage.compact.action")}
         </Button>
       </div>
       {disabledReason ? (
@@ -147,6 +206,14 @@ export function ComposerContextCompactSection({
           role={notice.tone === "error" ? "alert" : "status"}
         >
           {notice.text}
+        </p>
+      ) : null}
+      {handoff ? <HandoffPreview text={handoff} /> : null}
+      {result && (result.nativeFallbackReason || result.usageSource === "deterministic_fallback") ? (
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          {result.usageSource === "deterministic_fallback"
+            ? t("composer.contextUsage.compact.localFallback")
+            : t("composer.contextUsage.compact.modelFallback")}
         </p>
       ) : null}
       {result && result.checkpointIds.length > 0 ? (

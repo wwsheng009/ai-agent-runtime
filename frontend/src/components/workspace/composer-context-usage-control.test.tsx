@@ -236,7 +236,7 @@ describe("ComposerContextUsageControl", () => {
     const choose = (label: string) => {
       click(select);
       const options = Array.from(document.querySelectorAll('[role="option"]'));
-      expect(options).toHaveLength(3);
+      expect(options).toHaveLength(5);
       const item = options.find((option) => option.textContent?.startsWith(label))!;
       for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
         act(() => {
@@ -266,8 +266,55 @@ describe("ComposerContextUsageControl", () => {
       choose("模型摘要压缩");
       await run();
       expect(mockCompact).toHaveBeenLastCalledWith("session-1", { mode: "summary" });
+      mockCompact.mockResolvedValue({
+        result: null,
+        handoffText: "current goal",
+        status: { ...compactStatus, mode: "handoff", reason: "" },
+      });
+      choose("新会话交接文本");
+      await run();
+      expect(mockCompact).toHaveBeenLastCalledWith("session-1", { mode: "handoff" });
+      expect(panel.querySelector("textarea")?.value).toBe("current goal");
+      expect(panel.textContent).toContain("原会话未修改");
+      expect(query("composer-context-usage-trigger")?.textContent).toBe("30%");
     } finally {
       HTMLElement.prototype.scrollIntoView = scroll;
+    }
+  });
+
+  it("上游明确拒绝时只复制交接文本；剪贴板失败时保留文本供手动复制", async () => {
+    useSteps([buildStep({ context_prompt_tokens: 30_000, context_window_tokens: 100_000 })]);
+    const text = "latest goal\nvisible progress";
+    mockCompact.mockResolvedValue({
+      result: null,
+      handoffText: text,
+      status: { ...compactStatus, reason: "upstream_history_reference_invalid" },
+    });
+    renderControl();
+    click(query("composer-context-usage-trigger"));
+    await act(async () => {
+      query("composer-context-compact-action")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const panel = query("composer-context-usage-panel")!;
+    expect(panel.textContent).toContain("上游拒绝");
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const copy = () => act(async () => {
+      query("composer-context-handoff-copy")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    try {
+      await copy();
+      expect(panel.textContent).toContain("请手动复制");
+      expect(panel.querySelector("textarea")?.value).toBe(text);
+      await copy();
+      expect(writeText).toHaveBeenCalledWith(text);
+      expect(panel.textContent).toContain("已复制交接文本");
+      expect(mockCompact).toHaveBeenCalledTimes(1);
+      expect(query("composer-context-usage-trigger")?.textContent).toBe("30%");
+      rerenderControl("session-2");
+      expect(query("composer-context-handoff-copy")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
