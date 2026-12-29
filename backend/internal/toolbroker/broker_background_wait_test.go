@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
+	"github.com/wwsheng009/ai-agent-runtime/internal/executor"
 )
 
 func newBackgroundTestBroker(t *testing.T) *Broker {
@@ -41,6 +42,15 @@ func backgroundSleeperCommand() string {
 	return "sleep 30"
 }
 
+// A wait timeout is a valid tool result, not proof that the job finished.
+func requireFinishedTestJob(t *testing.T, broker *Broker, id string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		job, err := broker.Background.GetJob(t.Context(), id)
+		return err == nil && job != nil && background.IsTerminalStatus(job.Status)
+	}, 30*time.Second, 100*time.Millisecond, "job %s must finish before lifecycle control", id)
+}
+
 // TestTaskControlLifecycle covers the P3 lifecycle tool: requeue a terminal
 // job, abandon the queued replacement, and report running-job conflicts as
 // content results instead of tool crashes.
@@ -54,10 +64,7 @@ func TestTaskControlLifecycle(t *testing.T) {
 	broker := &Broker{Background: manager}
 
 	first := submitTestJob(t, broker, backgroundBriefCommand())
-	require.Eventually(t, func() bool {
-		job, err := manager.GetJob(ctx, first)
-		return err == nil && job != nil && background.IsTerminalStatus(job.Status)
-	}, 30*time.Second, 100*time.Millisecond)
+	requireFinishedTestJob(t, broker, first)
 
 	blocker := submitTestJob(t, broker, backgroundSleeperCommand())
 	require.Eventually(t, func() bool {
@@ -120,7 +127,12 @@ func TestTaskControlLifecycle(t *testing.T) {
 // backgroundBriefCommand 跑一小段但一定活到 wait 登记之后：用于验证「等待期间
 // 进入终态」的观察标记，命令本身不能快到抢在登记前结束。
 func backgroundBriefCommand() string {
-	if runtime.GOOS == "windows" {
+	// Run the delay in the job shell. Starting another PowerShell can take
+	// longer than the wait under test on a cold Windows profile.
+	switch executor.CurrentShell().Type {
+	case executor.ShellTypePwsh, executor.ShellTypePowerShell:
+		return "Start-Sleep -Milliseconds 800; Write-Output done"
+	case executor.ShellTypeCmd:
 		return "powershell -NoProfile -Command \"Start-Sleep -Milliseconds 800; Write-Output done\""
 	}
 	return "sleep 0.8; echo done"
@@ -143,6 +155,7 @@ func TestTaskOutputWaitExitMarksTerminalObserved(t *testing.T) {
 	result, ok := raw.(TaskOutputResult)
 	require.True(t, ok)
 	require.True(t, background.IsTerminalStatus(background.JobStatus(result.Status)))
+	require.Contains(t, result.Output, "done", "the job itself must have run, not just failed at launch")
 
 	job, err := broker.Background.GetJob(context.Background(), jobID)
 	require.NoError(t, err)
@@ -238,13 +251,7 @@ func TestTaskKillUnknownJobReturnsActionableError(t *testing.T) {
 func TestTaskKillFinishedJobReportsNotCancelled(t *testing.T) {
 	broker := newBackgroundTestBroker(t)
 	jobID := submitTestJob(t, broker, "echo ok")
-
-	_, _, err := broker.Execute(context.Background(), "session-kill", ToolJobOutput, map[string]interface{}{
-		"job_id":     jobID,
-		"wait":       "exit",
-		"timeout_ms": 10000,
-	})
-	require.NoError(t, err)
+	requireFinishedTestJob(t, broker, jobID)
 
 	raw, metadata, err := broker.Execute(context.Background(), "session-kill", ToolJobCancel, map[string]interface{}{
 		"task_id": jobID,

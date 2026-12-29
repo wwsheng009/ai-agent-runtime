@@ -76,6 +76,20 @@ func TestWriteExpectedRevisionReplayAndConflict(t *testing.T) {
 	}
 }
 
+func TestWriteCreateOnlyCleansUpTemporaryLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	if _, err := Write(path, "created", WriteOptions{ExpectedRevision: RevisionAbsent}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "created" {
+		t.Fatalf("target %q, %v", got, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("temporary files left behind: %v, %v", files, err)
+	}
+}
+
 func TestWriteCreateOnlyDoesNotReplaceConcurrentFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "target")

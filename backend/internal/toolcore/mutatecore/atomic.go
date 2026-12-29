@@ -62,20 +62,24 @@ func writeAtomic(path string, data []byte, fallbackMode os.FileMode, createOnly 
 	if createOnly {
 		// Inspect and publication are separate operations. Link the completed
 		// sibling without replacing a file created between the two.
-		defer os.Remove(tempPath)
-		if err := os.Link(tempPath, path); err != nil {
-			if os.IsExist(err) {
-				return errorf(CodePrecondition, "re-read the target before writing", "write precondition failed: %s already exists", path)
-			}
-			return newError(CodeInternal, "check directory permissions and hard link support", fmt.Errorf("create %s: %w", path, err))
-		}
+		err = os.Link(tempPath, path)
+	} else {
+		err = os.Rename(tempPath, path)
+	}
+	// Only a successful rename consumes the temporary directory entry.
+	if createOnly || err != nil {
+		_ = os.Remove(tempPath)
+	}
+	if err == nil {
 		return nil
 	}
-	if err := os.Rename(tempPath, path); err != nil {
-		_ = os.Remove(tempPath)
+	if !createOnly {
 		return newError(CodeInternal, "retry the write", fmt.Errorf("replace %s: %w", path, err))
 	}
-	return nil
+	if os.IsExist(err) {
+		return errorf(CodePrecondition, "re-read the target before writing", "write precondition failed: %s already exists", path)
+	}
+	return newError(CodeInternal, "check directory permissions and hard link support", fmt.Errorf("create %s: %w", path, err))
 }
 
 // WriteInPlace truncates and rewrites the file through its path, preserving
