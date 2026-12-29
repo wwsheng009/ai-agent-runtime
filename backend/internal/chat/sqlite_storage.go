@@ -2231,6 +2231,11 @@ func (s *SQLiteSessionStorage) Load(ctx context.Context, sessionID string) (*Ses
 	} else if healed != nil {
 		history = healed
 	}
+	if healed, healErr := s.healCompactedToolProjection(ctx, s.readPoolHandle(), sessionID, history); healErr != nil {
+		logpkg.Debugf("[session-history] tool projection repair skipped: session=%s err=%v", sessionID, healErr)
+	} else {
+		history = healed
+	}
 	session.History = history
 	session.HistoryLoaded = true
 	if session.HeadOffset > len(history) {
@@ -2579,6 +2584,11 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	if !hasCompactionBoundary {
 		return nil, false
 	}
+	// Load heals in memory. Reapply the same proof to the persisted base
+	// before appending, or the next ordinary update would undo the repair.
+	if healed, healErr := s.healCompactedToolProjection(ctx, tx, session.ID, base); healErr == nil {
+		base = healed
+	}
 	// One extra row makes a truncated tail detectable (same convention as
 	// canonicalAppendStartTx): a tail exhausted without an anchor is not
 	// trustworthy enough to decide what is missing.
@@ -2595,14 +2605,7 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	// 注意：identityAlignedAppendStart(history, tail) 返回的是 history 里的下标
 	// （"从 history 的哪里开始追加到 canonical"），直接拿它当 tail 的下标会把
 	// 已存在于投影的消息再追加一遍 —— 实测会把 21 行膨胀成 200 行。
-	lastIndex := -1
-	lastBase := base[len(base)-1]
-	for index := len(tail) - 1; index >= 0; index-- {
-		if messageIdentityEqual(lastBase, tail[index]) {
-			lastIndex = index
-			break
-		}
-	}
+	lastIndex := projectionTailIndex(base[len(base)-1], tail)
 	if lastIndex < 0 {
 		// 投影的尾部在转录中找不到：无法安全判断缺了什么，保留原投影不动。
 		s.canonicalBoundedFallbacks.Add(1)
@@ -2617,6 +2620,28 @@ func (s *SQLiteSessionStorage) rebuildProjectionFromStoredBaseTx(
 	appended = append(appended, base...)
 	appended = append(appended, tail[lastIndex+1:]...)
 	return appended, true
+}
+
+// Tool-only assistant rows often have empty content, and different tools can
+// return identical text. Matching either by role and text can skip entire
+// batches between checkpoints, leaving a call paired with another call's output.
+func projectionTailIndex(last types.Message, tail []types.Message) int {
+	fallback := -1
+	for i := len(tail) - 1; i >= 0; i-- {
+		row := tail[i]
+		if !messageIdentityEqual(last, row) || last.ToolCallID != row.ToolCallID {
+			continue
+		}
+		if transcriptCommitMessageEqual(last, row) {
+			return i
+		}
+		// Admission can reissue the user message ID for the same turn.
+		// Prefer the original ID when both copies exist.
+		if fallback < 0 && last.Role == "user" && types.TurnID(last) != "" && types.TurnID(last) == types.TurnID(row) {
+			fallback = i
+		}
+	}
+	return fallback
 }
 
 // incomingHistoryReachesNewest reports whether the caller-supplied history ends
