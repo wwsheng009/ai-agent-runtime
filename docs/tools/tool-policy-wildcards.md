@@ -1,4 +1,4 @@
-# 工具策略完全控制与通配名单（2026-10-16）
+# 工具策略与通配名单
 
 > 诉求（用户原话，2026-10-16）：工具策略要"完全控制"——profile 配了
 > `allowlist` 之后，`job_*`/`plan_*`/`subagent_*` 这些"运行时必需工具"**不再自动
@@ -12,25 +12,23 @@
 | 去 essential 豁免：allowlist 完全生效 | ✅ `policy.AllowTool` 删除豁免分支 |
 | allowlist 支持 `*`（全量放行，再 deny 减） | ✅ 通配名单语义 |
 | `allowlist` / `denylist` / `disabled_capabilities` 三处通配 | ✅ 统一走 `toolregistry.MatchPattern` |
-| 接口读取工具清单与族元数据 | ✅ `GET /api/runtime/tools`（§4） |
+| 查询工具与分组 | [内置目录和会话工具](#4-查询工具和分组) |
 
-语义基线：**deny 恒优先于 allow**（通配 deny 同样拦得住通配 allow 放进来的
-工具）；空 allowlist 仍等于"全部禁用"（DisableTools 面）；capability scope 与
-read-only 在 allowlist 之后继续生效，不受通配影响。
+显式拒绝优先。工具名先归一化再匹配。`Essential` 标记本身不授予权限，运行时契约工具与计划文件写入的例外见 §2.2。
 
 ## 1. 通配语义（单一实现点：`toolregistry.MatchPattern`）
 
 | 模式 | 语义 | 例 |
 | --- | --- | --- |
 | `*` | 匹配一切 | `allowlist: ["*"]` = 全量放行 |
-| `prefix_*` | 归一化后前缀匹配 | `"subagent_*"` 放行 `subagent_spawn`/`subagent_status`… |
+| `prefix_*` | 归一化后前缀匹配 | `"subagent_*"` 放行 `subagent_spawn`/`subagent_wait`… |
 | 其余 | 归一化精确匹配（别名/大小写/连字符变体） | `"background_task"` 命中 `job_start` |
 
 - 归一化走 `toolregistry.Normalize`（`background_task→job_start`、
   `spawn_agent→subagent_spawn` 等别名同样命中）。
 - **只支持尾缀 `*`**；中缀 `*`（`sub*agent`）按字面精确比较，不展开。
-- `spawn_subagents` 是**独立注册条目**（非 `subagent_spawn` 别名），
-  不落 `subagent_*` 前缀——需要控制面的名单要么显式列它，要么用 `*`。
+- `spawn_agent` 和 `spawn_subagents` 分别归一化为 `subagent_spawn` 和 `subagent_spawn_batch`。[Normalize](../../backend/internal/toolregistry/predicates.go) 在前缀匹配前处理别名，因此 `subagent_*` 同时匹配单次和批量派发。
+- 若只允许派发一个子会话，在名单中明确写 `subagent_spawn`。若已有 `allowlist: ["subagent_*"]`，可用 `denylist: ["subagent_spawn_batch"]` 同时拦截批量工具和它的兼容别名。
 - skill 层 `profile/merge.go` 的选择名单（skills/MCP）保持原有裸 `*` +
   大小写折叠语义，不并入本 helper（两套并存，互不影响）。
 
@@ -44,21 +42,18 @@ team 协作面 + `search_tool` 等）在窄 allowlist 下自动存活——设�
 
 ### 2.2 新语义
 
-`policy.AllowTool` 的判定顺序不变，但 allowlist 闸门变成硬闸门：
+[ToolExecutionPolicy.AllowTool](../../backend/internal/policy/tool_policy.go) 按以下顺序检查。
 
-```
-deny（恒优先，支持通配）
-  → BlockDelegation
-  → allowlist（硬闸门，支持通配，无豁免；plan-mode 写豁免保留）
-  → capability scope
-  → read-only
-```
+1. 匹配 `denylist` 时立即拒绝。
+2. 检查嵌套派发限制和子会话 `shell=false` 限制。
+3. 启用了 `allowlist` 时检查名单。普通工具必须匹配，`Essential` 本身不会绕过此检查。
+4. 检查能力域和只读策略。
 
-- 窄 allowlist 下未列出的 essential 工具同样被裁（执行与定义过滤同向）。
+运行时可以在非空名单下补入契约工具，例如启动作业后用于读取结果的工具。显式空名单不会因此重新启用工具。计划模式还对已授权计划路径的写入单独判断。这两类例外都不能覆盖显式拒绝，且仍受能力域和只读策略约束。
+
 - 需要控制面的 profile 显式放行：`allowlist: ["*"]`、`["subagent_*"]`、
   或逐个列名。
-- `Entry.Essential` 字段保留，仅作观测面标记（`/api/runtime/tools` 的
-  `metadata.essential`、目录 API），不再影响任何判定。
+- `Entry.Essential` 字段保留，仅作观测面标记（内置目录的 `tools[].essential` 和会话工具的 `metadata.essential`），不再影响任何判定。
 - `policy.IsRuntimeOwnedEssentialTool` 转发函数删除；测试与观测面改用
   `toolregistry.IsEssential`。
 
@@ -85,37 +80,14 @@ deny（恒优先，支持通配）
 - `"agent_*"` → 前缀匹配域名（命中 `agent_management`）；
 - 模式命中不了任何域 → 报错（解析期）/报 issue（validate）。
 
-## 4. 接口读取：工具清单与族级元数据
+## 4. 查询工具和分组
 
-端点：`GET /api/runtime/tools`（实现：`internal/api/runtimeapi/tool_catalog_handlers.go`，
-§2.2-A 渐进披露设计）。
+| 目的 | GET 路径 | 响应要点 |
+| --- | --- | --- |
+| 配置 Profile，查规范名和兼容别名 | `/api/runtime/tools/catalog` | `source` 为 `toolregistry`。`tools[]` 直接包含 `name`、可选的 `aliases`、`group`、`exposure`、`essential` 等。`groups[]` 提供组 ID、标签、保护标记和数量 |
+| 排查某个会话能看到哪些工具 | `/api/runtime/sessions/{id}/runtime/tools` | `source` 为 `runtime_server`。查看 `session_id`、`tools[].metadata`、`groups[]` 和 `filtered[]` |
 
-响应结构（关键部分）：
-
-```jsonc
-{
-  "tools": [
-    {
-      "name": "job_start",
-      "description": "...",
-      "metadata": {
-        "surface_source": "builtin",     // builtin / host / mcp:<server> / code
-        "group": "orchestration",        // 族分组
-        "essential": true,               // runtime-owned 标记（观测用，非豁免）
-        "mcp_name": "..."                // 仅 MCP 工具携带
-      }
-    }
-  ],
-  "groups": { "orchestration": { "label": "...", "tool_count": 12 } },
-  "filtered": [
-    { "name": "deferred_helper", "reason": "..." }
-  ]
-}
-```
-
-- `tools[]`：当前会话**可见**工具全集，每项带 `metadata`（来源、族、essential）。
-- `groups{}`：族级分组 + 计数——前端配置界面可直接用。
-- `filtered[]`：被裁剪的工具与原因（allowlist/denylist/能力域裁剪的事实账本）。
+[内置目录](../../backend/internal/api/runtimeapi/tool_catalog_handlers.go)与会话无关。要确认某个工具对模型可见，应使用实际会话 ID 查[会话工具](../../backend/internal/api/runtimeapi/session_runtime_handlers.go)。`filtered[]` 只列已有记录的过滤原因，例如会话停用的 MCP。即使该数组为空，也要核对工具名单、权限和会话配置。
 
 ## 5. 测试与回归
 

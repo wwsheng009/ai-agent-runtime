@@ -1,5 +1,7 @@
 # 统一工具面注册与接入机制（含 Profile 裁剪）— 架构设计方案
 
+> **接口更新**。下文保留设计与当时的测试路径。现在查询内置目录用 `GET /api/runtime/tools/catalog`，查询会话工具用 `GET /api/runtime/sessions/{id}/runtime/tools`，见[接口与响应字段](../tools/tool-policy-wildcards.md#4-查询工具和分组)。
+
 > 状态：设计稿（2026-10-14）。本文是**工具面注册/接入/profile 裁剪统一化**的设计方案；
 > profile 体系的既有事实见 [docs/profile/architecture.md](../profile/architecture.md)（已实施），
 > 本文不重复其内容，只定义工具面域与其对接方式。
