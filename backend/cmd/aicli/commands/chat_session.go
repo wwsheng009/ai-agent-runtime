@@ -2835,9 +2835,9 @@ func applyRuntimeSessionExecutionContext(session *ChatSession, runtimeSession *r
 	if storedFastMode, ok := runtimeSessionContextBool(runtimeSession, chatRuntimeContextFastMode); ok {
 		session.FastMode = storedFastMode
 	}
-	if err := applyChatExecutionContext(session, providerCtx, resolvedReasoning); err != nil {
-		return err
-	}
+	// A restore binds the saved route to its own window. Do not preflight
+	// the outgoing CLI conversation against the restored provider.
+	installChatExecutionContext(session, providerCtx, resolvedReasoning)
 	restoreChatRouteTransparency(session, runtimeSession)
 	if err := refreshLocalRuntimeAfterSelection(session, true, chatActorRebuildReasonSessionRestore); err != nil {
 		warnIfChatSessionSyncFails(session, "refresh local runtime after resume", err)

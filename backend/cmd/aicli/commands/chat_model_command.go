@@ -407,16 +407,29 @@ func applyChatExecutionContext(session *ChatSession, providerCtx *providerExecut
 	if session == nil || providerCtx == nil {
 		return fmt.Errorf("当前没有活动会话")
 	}
+	if chatRouteChanged(session, providerCtx) {
+		if err := preflightChatRouteSwitch(session, providerCtx.ProviderName, providerCtx.Provider, providerCtx.Model); err != nil {
+			return err
+		}
+	}
+	installChatExecutionContext(session, providerCtx, reasoning)
+	return nil
+}
 
+func chatRouteChanged(s *ChatSession, target *providerExecutionContext) bool {
+	p, q := &s.Provider, &target.Provider
+	return s.ProviderName != target.ProviderName || s.Model != target.Model ||
+		p.GetProtocol() != q.GetProtocol() || p.BaseURL != q.BaseURL || p.APIPath != q.APIPath ||
+		p.Compatibility.Profile != q.Compatibility.Profile
+}
+
+func installChatExecutionContext(session *ChatSession, providerCtx *providerExecutionContext, reasoning string) {
 	// provider/model 实际变化时，旧目标的上下文窗口快照必须作废：窗口解析优先
 	// 取 session.ContextWindowTokenCount，残留的旧值会让状态栏继续显示上一个
 	// 模型的窗口（例如配置从 128K 上调到 1M 后仍然显示 128K）。同一目标的重复
 	// 选择不清空，保证 provider 上报的窗口快照不被误删。
-	if !strings.EqualFold(strings.TrimSpace(session.ProviderName), strings.TrimSpace(providerCtx.ProviderName)) ||
-		!strings.EqualFold(strings.TrimSpace(session.Model), strings.TrimSpace(providerCtx.Model)) {
-		session.ContextWindowTokenCount = 0
-		session.providerContextTokenCount = 0
-		session.providerContextWindowTokenCount = 0
+	if chatRouteChanged(session, providerCtx) {
+		resetChatContextTokenUsage(session)
 	}
 
 	session.ProviderName = providerCtx.ProviderName
@@ -446,16 +459,15 @@ func applyChatExecutionContext(session *ChatSession, providerCtx *providerExecut
 	if session.Config != nil {
 		session.HTTPClient = httpclient.GetHTTPClientWithProvider(session.Config, &session.Provider)
 	}
-	if session.FunctionCatalog != nil {
-		session.FunctionCatalog.builder = functions.GetFunctionCallBuilder(session.Provider.GetProtocol())
-		session.FunctionBuilder = session.FunctionCatalog.builder
-	} else {
-		session.FunctionBuilder = functions.GetFunctionCallBuilder(session.Provider.GetProtocol())
+	session.FunctionBuilder = functions.GetFunctionCallBuilder(session.Provider.GetProtocol())
+	if catalog := session.FunctionCatalog; catalog != nil {
+		catalog.mu.Lock()
+		catalog.builder = session.FunctionBuilder
+		catalog.mu.Unlock()
 	}
 	syncChatLoggerModelState(session)
 	refreshChatTitleMetadata(session)
 	publishChatModelSelectionChanged(session)
-	return nil
 }
 
 // publishChatModelSelectionChanged 在 provider/model/reasoning 切换落地后向

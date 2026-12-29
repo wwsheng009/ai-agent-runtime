@@ -10,6 +10,8 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -202,6 +204,38 @@ func (s chatRuntimeSelectionSnapshot) changed(session *ChatSession) bool {
 		!strings.EqualFold(s.reasoning, next.reasoning)
 }
 
+// Validate before changing the active provider, builder, usage anchors or
+// persisted preferences. This is a local projection, not a warmup request.
+func preflightChatRouteSwitch(session *ChatSession, providerName string, provider config.Provider, model string) error {
+	history := session.Messages
+	if len(history) == 0 {
+		history, _ = chatRuntimeSessionRead(session, (*runtimechat.Session).GetMessages)
+	}
+	if len(history) == 0 {
+		return nil
+	}
+	view := llm.RequestView{
+		ProviderName: providerName, Model: model, Protocol: provider.GetProtocol(),
+		BaseURL: provider.BaseURL, APIPath: provider.APIPath, CompatibilityProfile: provider.Compatibility.Profile,
+		ModelCapabilities: provider.ModelCapabilities, History: history,
+	}
+	if llm.UsesNativeReplay(view.Protocol) {
+		// Match the send path, but don't sample an unresolved account pool.
+		var global map[string]string
+		if session.Config != nil {
+			global = session.Config.Providers.Headers
+		}
+		headerCtx := headerTemplateContext(session)
+		headerCtx.Provider, headerCtx.Model = providerName, model
+		provider.Headers = config.ResolveHeaderTemplates(config.EffectiveProviderHeaders(global, provider.Headers), headerCtx)
+		view.ReplayScope = chatNativeReplayScope(providerName, provider, model)
+	}
+	if err := view.Project().ProjectionError; err != nil {
+		return fmt.Errorf("无法切换到 %s/%s，已保留原路由: %w", providerName, model, err)
+	}
+	return nil
+}
+
 func applyRuntimeModelSwitch(session *ChatSession, requestedModel string, interactive bool) (bool, error) {
 	if session == nil {
 		return false, fmt.Errorf("当前没有活动会话")
@@ -244,11 +278,15 @@ func applyRuntimeModelSwitch(session *ChatSession, requestedModel string, intera
 		apiPath = session.Adapter.GetAPIPath()
 	}
 
+	if session.Model != resolvedModel {
+		if err := preflightChatRouteSwitch(session, session.ProviderName, session.Provider, resolvedModel); err != nil {
+			return popupUsed, err
+		}
+		resetChatContextTokenUsage(session)
+	}
 	session.Model = resolvedModel
 	session.ReasoningEffort = reasoningEffort
 	session.BaseURL = buildProviderURL(session.Provider, apiPath, resolvedModel)
-	session.ContextWindowTokenCount = 0
-	resetStableSharedToolSurface(session)
 	syncChatLoggerModelState(session)
 	refreshChatTitleMetadata(session)
 	warnIfChatSessionSyncFails(session, "toggle model", syncRuntimeSessionFromChat(session))
@@ -299,9 +337,6 @@ func applyRuntimeProviderSwitch(session *ChatSession, requestedProvider string) 
 	session.RouteWarnings = nil
 	session.FallbackUsed = false
 	session.FallbackReason = ""
-	// provider 变化会改变协议与工具表面，清掉跨轮缓存的工具声明。
-	session.ContextWindowTokenCount = 0
-	resetStableSharedToolSurface(session)
 	warnIfChatSessionSyncFails(session, "switch provider", syncRuntimeSessionFromChat(session))
 	if err := refreshLocalRuntimeAfterSelection(session, before.changed(session), chatActorRebuildReasonProviderSelection); err != nil {
 		warnIfChatSessionSyncFails(session, "refresh local runtime after provider switch", err)

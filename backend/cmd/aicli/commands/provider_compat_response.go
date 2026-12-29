@@ -4,6 +4,7 @@ import (
 	"io"
 
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
 )
 
@@ -19,8 +20,31 @@ func providerCompatContext(providerName string, provider config.Provider, model 
 	}
 }
 
+func chatNativeReplayScope(providerName string, provider config.Provider, model string) string {
+	if !llm.UsesNativeReplay(provider.GetProtocol()) {
+		return ""
+	}
+	keys := provider.GetAllAPIKeys()
+	if len(keys) > 1 {
+		return ""
+	}
+	var selected string
+	if len(keys) == 1 {
+		selected = keys[0]
+	}
+	return llm.NativeReplayScope(providerName, model, provider.BaseURL, provider.APIPath, provider.Compatibility.Profile, selected, provider.Headers)
+}
+
+func chatReplayProvider(session *ChatSession) config.Provider {
+	provider := session.Provider
+	provider.Headers = effectiveChatProviderHeaders(session)
+	return provider
+}
+
 func normalizeProviderAssistantMessage(providerName string, provider config.Provider, model string, assistantMsg map[string]interface{}) map[string]interface{} {
-	return providercompat.NormalizeAssistantMessage(providerCompatContext(providerName, provider, model), assistantMsg)
+	ctx := providerCompatContext(providerName, provider, model)
+	ctx.ReplayScope = chatNativeReplayScope(providerName, provider, model)
+	return providercompat.NormalizeAssistantMessage(ctx, assistantMsg)
 }
 
 func prepareProviderRequestBody(providerName string, provider config.Provider, model string, body map[string]interface{}) map[string]interface{} {
@@ -39,7 +63,7 @@ func normalizeChatSessionAssistantMessage(session *ChatSession, assistantMsg map
 	if session == nil {
 		return assistantMsg
 	}
-	return normalizeProviderAssistantMessage(session.ProviderName, session.Provider, session.Model, assistantMsg)
+	return normalizeProviderAssistantMessage(session.ProviderName, chatReplayProvider(session), session.Model, assistantMsg)
 }
 
 func normalizePipeSessionAssistantMessage(session *PipeSession, assistantMsg map[string]interface{}) map[string]interface{} {

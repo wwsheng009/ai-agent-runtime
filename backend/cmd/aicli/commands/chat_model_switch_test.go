@@ -13,6 +13,7 @@ import (
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func TestHandleCommand_ModelDoesNotFallThroughToPermissionMode(t *testing.T) {
@@ -65,6 +66,40 @@ func TestHandleCommand_ModelPromptCancelIsSilent(t *testing.T) {
 
 	if strings.Contains(output, "错误:") || strings.Contains(output, "interactive input") {
 		t.Fatalf("expected cancelled model prompt to avoid error output, got:\n%s", output)
+	}
+}
+
+func TestRuntimeModelSwitch_PreflightFailureLeavesRouteStateUntouched(t *testing.T) {
+	session := &ChatSession{
+		ProviderName:            "alpha",
+		Provider:                config.Provider{Protocol: "openai", DefaultModel: "old-model"},
+		Model:                   "old-model",
+		ReasoningEffort:         "medium",
+		BaseURL:                 "https://old.example/v1",
+		ContextWindowTokenCount: 1234,
+		Messages: []types.Message{
+			{Role: "assistant", ToolCalls: []types.ToolCall{{
+				ID:   "call_unpaired",
+				Name: "shell",
+			}}},
+		},
+	}
+
+	_, err := applyRuntimeModelSwitch(session, "new-model", false)
+	if err == nil {
+		t.Fatal("expected invalid history to reject the model switch")
+	}
+	if !strings.Contains(err.Error(), "tool_output_missing") {
+		t.Fatalf("expected tool history classification, got %v", err)
+	}
+	if session.ProviderName != "alpha" || session.Model != "old-model" {
+		t.Fatalf("route changed after failed preflight: provider=%q model=%q", session.ProviderName, session.Model)
+	}
+	if session.ReasoningEffort != "medium" || session.BaseURL != "https://old.example/v1" {
+		t.Fatalf("route settings changed after failed preflight: reasoning=%q base=%q", session.ReasoningEffort, session.BaseURL)
+	}
+	if session.ContextWindowTokenCount != 1234 {
+		t.Fatalf("context window state changed after failed preflight: %d", session.ContextWindowTokenCount)
 	}
 }
 
