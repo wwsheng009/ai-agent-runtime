@@ -811,3 +811,28 @@ go test ./... -count=1 -p=4
 重复通过，`-p=4` 全仓通过。测试只使用临时 SQLite/fixture，未主动修改真实 SQLite
 实例或 suspension 状态。真实 provider/ConPTY、跨会话召回、多进程 SQLite 压测、
 legacy backlog 与 M5 shadow 运营验收仍未完成，因此仍不宣称生产验收通过。
+
+
+### 本轮增量记录：M5 shadow 隔离复验（2026-12-27）
+
+> 详细命令、候选二进制 SHA-256 和失败边界见
+> [`evidence/20261227-m5-shadow-isolation.md`](./evidence/20261227-m5-shadow-isolation.md)。
+> 本节只追加验收证据，不把 shadow 结果写成生产闭环或默认注入已开启。
+
+- `internal/memoryruntime`、`internal/memorystore`、`internal/memoryassembly` 在
+  `GOMAXPROCS=2 GOMEMLIMIT=1500MiB go test -p 1 ... -count=1` 下通过；
+  `TestAppendEventsLockHoldBudget -count=50` 也通过。
+- 隔离 headless 双会话使用 `memory.mode=shadow`：首轮真实 provider 返回 0 并写入
+  `MEMORY-FIRST-OK`；第二轮返回 0，`memory_recall_traces.injected=0`、
+  `selected_ids=[]`，`memory_usage` 为空，说明 shadow 未将候选投影到模型请求。
+- 首轮退出后的即时快照仍是 `memory_turn_digests=1`、一个 pending
+  `phase1_extract/v2` job、`memory_entries=0`；这说明早期 headless runner 采样早于异步
+  extraction drain，不能作为 capture chain 完成证据。直接 ConPTY 的第一次尝试也在有界
+  观察窗口内未产出结果并被取消，不计为 PASS；随后为 `memory-conpty-e2e.py` 增加
+  `--memory-mode shadow`，并用独立可写目录重跑。
+- 后续真实 ConPTY `on` 和 `shadow` 两轮都在第二会话前等到 capture chain 完整并返回
+  `RESULT: PASS failed=[]`；`on` 轮验证跨会话值、trace/usage durable turn 关联，
+  `shadow` 轮验证 provider 请求无 memory projection、`injected=0` 且 usage 为空。
+- 因此本轮关闭的是“隔离 on 跨会话回忆”“隔离 shadow 不注入 + 局部包级回归”证据项；
+  历史 legacy backlog 盘点、全量测试稳定绿色、多进程锁压测和 10–20 个会话标注集仍未
+  完成。默认注入继续保持关闭。

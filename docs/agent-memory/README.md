@@ -1,8 +1,14 @@
 # Agent Memory v2 文档索引
 
+**当前状态**请查 [25 代码与验收状态](25-current-memory-status-20261126.md)，实施顺序与发布门槛见 [29 实施计划](29-memory-implementation-plan.md)。[M01–M06 离线验证](evidence/20261227-memory-routing-and-consolidation.md)使用临时数据库与模拟模型，未部署或重放真实积压。其他验收记录见 [evidence/](evidence/)。
+
+### 历次更新（按记录当日理解）
+
+> 2026-12-28 [项目记忆权限、引用和回退任务验证](./evidence/20261228-memory-profile-citation-recovery.md)覆盖五个 Profile 的 CLI 实测、引用事件诊断及两条失效任务的修复范围。
+>
 > 2026-12-15 [抽取故障修复与真实双会话复验](./evidence/20261215-memory-recovery.md)记录了本地 CLI 的配置覆盖、服务端配置边界、到期判断和历史任务恢复。新 CLI 的 25 项检查通过。真实库只读核查，未重放历史对话。
 >
-> 状态：**方案基线存在，代码已明显领先于早期状态快照。当前唯一实施计划以 [`29-memory-implementation-plan.md`](./29-memory-implementation-plan.md) 为准；当前代码/验收状态以 [`25-current-memory-status-20261126.md`](./25-current-memory-status-20261126.md) 为准；`05/16/24` 只保留为历史输入。**
+> `05/16/24` 保留为历史输入。
 > 2026-11-29 文档治理：新增 `29-memory-implementation-plan.md` 作为唯一当前实施计划，统一发布顺序、缺口登记、Release Gate 与 evidence 标准；`05/16/24` 标记为历史计划，不再定义当前执行顺序。
 > 2026-11-29 优先级：**主记忆功能闭环（写入→抽取→晋升→检索→注入→引用→纠正/遗忘/回滚→跨会话召回）优先**；历史 backlog、完整治理平台和 G4/G5 高级能力后置，不得阻塞主闭环验收。
 > `29` §5.4 P2.5 已于 2026-11-30 在隔离工作区通过，详见[验收记录](./evidence/v1-20261130-p25.md)。真实库恢复与运行实例部署仍单独跟踪。
@@ -55,9 +61,9 @@ canonical chat turn commit
 receipt/materialization/capture worker 与真实 ConPTY E2E 已落地；以
 2026-11-19 收敛规则和当前代码为准，不能再把它描述为未评审提案。
 
-## 1. 这套文档要解决什么
+## 1. 项目初始问题与设计动机
 
-当前项目已经有“项目级手动记忆笔记”（`internal/memorystore`）和上下文注入能力，但还缺少：
+项目早期已有项目级手动记忆笔记和上下文注入能力。以下是当时提出的设计目标，后续实现包括[自动抽取](../../backend/internal/memoryruntime/extractor.go)和[合并](../../backend/internal/memoryruntime/consolidate.go)。
 
 - 从历史会话中自动抽取可复用记忆；
 - 对记忆做去重、冲突消解和全局 Consolidation；
@@ -226,7 +232,7 @@ contextmgr 动态尾部注入 + memory_search / memory_read 工具
 ## 5. 推荐阅读顺序
 
 1. 本 README；
-2. `02-current-runtime-gap-analysis.md`：确认当前到底有什么；
+2. [02 初期差距分析](02-current-runtime-gap-analysis.md) 仅用于理解设计动机，现状见 [25](25-current-memory-status-20261126.md)。
 3. `03-target-architecture.md`：确认目标边界和读写链路；
 4. `04-data-model-and-api.md`：确认 schema、配置和契约；
 5. `29-memory-implementation-plan.md`：确认当前唯一实施顺序、缺口登记和 Release Gate；
@@ -238,7 +244,7 @@ contextmgr 动态尾部注入 + memory_search / memory_read 工具
 
 ## 6. 实施顺序摘要
 
-**当前唯一执行顺序（2026-11-29）：**
+**2026-11-29 的阶段摘要**。最新执行顺序与发布条件以 [29](29-memory-implementation-plan.md) 为准。
 
 | 阶段 | 内容 | 退出条件 |
 |---|---|---|
