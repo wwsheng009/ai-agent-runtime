@@ -3,7 +3,6 @@ package agentconfig
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -490,12 +489,29 @@ func TestBuildUpstreamURLWithRelativeForwardURLDedupesBasePath(t *testing.T) {
 }
 
 func TestInitGlobalConfigMimoAnthropicCapabilities(t *testing.T) {
-	_, testFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
-	configPath := filepath.Join(repoRoot, "configs", "config.yaml")
+	// Load through the real config reader without depending on the developer's
+	// installed providers or account inventory.
+	configPath := writeProviderManagementConfig(t, `
+providers:
+  items:
+    mimo_anthropic:
+      enabled: true
+      protocol: anthropic
+      default_model: mimo-v2.5-pro
+      supported_models: [mimo-v2.5-pro, mimo-v2-pro]
+      max_tokens_limit: 131072
+      requests_per_minute: 100
+      model_capabilities:
+        mimo-v2.5-pro: &mimo
+          max_context_tokens: 1000000
+          max_tokens: 131072
+          reasoning_model: true
+          auto_compact_round_mode: request
+          auto_compact_round_limit: 80
+        mimo-v2-pro:
+          <<: *mimo
+          auto_compact_round_mode: turn
+`)
 
 	previous := globalConfig
 	t.Cleanup(func() {
@@ -549,6 +565,13 @@ func TestInitGlobalConfigMimoAnthropicCapabilities(t *testing.T) {
 		if !capability.ReasoningModel {
 			t.Fatalf("%s reasoning_model = false, want true", model)
 		}
+		mode := "request"
+		if model == "mimo-v2-pro" {
+			mode = "turn"
+		}
+		if capability.AutoCompactRoundMode != mode || capability.AutoCompactRoundLimit != 80 {
+			t.Fatalf("%s compact threshold = %d %s, want 80 %s", model, capability.AutoCompactRoundLimit, capability.AutoCompactRoundMode, mode)
+		}
 	}
 
 	if got := provider.RequestsPerMinute; got != 100 {
@@ -560,12 +583,21 @@ func TestInitGlobalConfigIncludesOpenAIImageProviderForImageGenerations(t *testi
 	t.Setenv("CODEX_04_API_KEYS", "shared-codex-key")
 	t.Setenv("CODEX_04_BASE_URL", "https://shared-codex.example.com")
 
-	_, testFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
-	configPath := filepath.Join(repoRoot, "configs", "config.yaml")
+	configPath := writeProviderManagementConfig(t, `
+providers:
+  items:
+    OPENAI_IMAGE:
+      enabled: true
+      protocol: openai
+      base_url: ${CODEX_04_BASE_URL}
+      api_keys: ["${CODEX_04_API_KEYS}"]
+      default_model: gpt-image-2
+      supported_models: [gpt-image-2]
+      model_capabilities:
+        gpt-image-2:
+          native_tools:
+            images_generations_api: true
+`)
 
 	previous := globalConfig
 	t.Cleanup(func() {

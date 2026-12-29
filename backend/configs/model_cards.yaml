@@ -36,7 +36,7 @@ provider_templates:
 
   - id: gemini.generate
     protocol: gemini
-    api_path: /v1beta/models
+    api_path: /v1beta/models/{model}:streamGenerateContent?alt=sse
     forward_url: /v1beta/models/{model}:streamGenerateContent?alt=sse
     support_types:
       - gemini

@@ -61,6 +61,12 @@ func ProviderTemplateDefaultsDetail(provider config.Provider, template modelcard
 		}
 	}
 	defaults.APIPathCandidates = providerLoginProviderTemplatePathCandidates(template, defaults.APIPath, template.APIPath)
+	if strings.EqualFold(strings.TrimSpace(template.ID), "gemini.generate") {
+		// Older gemini.generate templates defaulted api_path to the model-list
+		// endpoint. Keep it as a known previous default so re-applying the
+		// template migrates existing providers to the generate endpoint.
+		defaults.APIPathCandidates = append(defaults.APIPathCandidates, "/v1beta/models")
+	}
 	defaults.ForwardURLCandidates = providerLoginProviderTemplatePathCandidates(template, defaults.ForwardURL, template.ForwardURL)
 	defaults.MaxTokensLimitCandidates = providerLoginProviderTemplateMaxTokensLimitCandidates(template, defaults.MaxTokensLimit)
 	return defaults

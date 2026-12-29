@@ -704,6 +704,11 @@ func TestRunProviderLogin_AutoGroupsModelsByMetadata(t *testing.T) {
 	if providers["auto_mix_gemini"].Protocol != "gemini" || strings.Join(providers["auto_mix_gemini"].SupportedModels, ",") != "gemini-2.5-pro" {
 		t.Fatalf("unexpected gemini provider: %+v", providers["auto_mix_gemini"])
 	}
+	const geminiGeneratePath = "/v1beta/models/{model}:streamGenerateContent?alt=sse"
+	if providers["auto_mix_gemini"].APIPath != geminiGeneratePath ||
+		providers["auto_mix_gemini"].ForwardURL != geminiGeneratePath {
+		t.Fatalf("unexpected gemini provider paths: %+v", providers["auto_mix_gemini"])
+	}
 }
 
 func TestRunProviderLogin_AutoGroupsImageKeywordModelsToOpenAIImage(t *testing.T) {
@@ -1063,6 +1068,30 @@ func TestApplyProviderLoginProviderTemplateDefaults_ReplacesOnlyKnownPreviousDef
 	}
 	if provider.ForwardURL != "/v1/messages" || strings.Join(provider.SupportTypes, ",") != "anthropic" || provider.MaxTokensLimit != 131072 {
 		t.Fatalf("known previous defaults should be replaced, got %+v", provider)
+	}
+}
+
+func TestApplyProviderLoginProviderTemplateDefaults_MigratesLegacyGeminiAPIPath(t *testing.T) {
+	const geminiGeneratePath = "/v1beta/models/{model}:streamGenerateContent?alt=sse"
+	template := modelcard.ProviderTemplate{
+		ID:             "gemini.generate",
+		Protocol:       "gemini",
+		APIPath:        geminiGeneratePath,
+		ForwardURL:     geminiGeneratePath,
+		SupportTypes:   []string{"gemini"},
+		MaxTokensLimit: 10000,
+	}
+	provider := config.Provider{
+		Protocol:   "gemini",
+		BaseURL:    "https://api.pirten.com",
+		APIPath:    "/v1beta/models/",
+		ForwardURL: geminiGeneratePath,
+	}
+	previous := providerLoginProviderTemplateDefaults(provider, template)
+	applyProviderLoginProviderTemplateDefaults(&provider, template, previous, true)
+
+	if provider.APIPath != geminiGeneratePath {
+		t.Fatalf("expected legacy gemini api_path migrated to %q, got %+v", geminiGeneratePath, provider)
 	}
 }
 
