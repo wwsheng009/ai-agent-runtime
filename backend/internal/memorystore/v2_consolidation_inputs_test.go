@@ -71,7 +71,7 @@ SELECT printf('item-%06d',i),'project','bench','bench','active',
 				switch name {
 				case "resume":
 					selection, err := s.SelectForInjectV2(InjectOptions{
-						Query: "继续", SessionID: "new", TaskID: "unrelated", TokenBudget: 800, SkipTrace: true,
+						Query: "继续上次任务", SessionID: "new", TaskID: "unrelated", TokenBudget: 800, SkipTrace: true,
 					})
 					require.NoError(b, err)
 					require.NotNil(b, selection.Summary)

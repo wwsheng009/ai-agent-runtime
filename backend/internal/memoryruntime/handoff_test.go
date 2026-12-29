@@ -90,7 +90,13 @@ func TestProjectBriefAndRecentHandoffAcrossSessions(t *testing.T) {
 	require.Contains(t, stable, "copper")
 	require.NotContains(t, stable, "Borealis")
 	require.Empty(t, recall)
-	for _, goal := range []string{"继续", "按建议继续实现", "resume", "Borealis", "继续修复 Borealis"} {
+	for _, goal := range []string{"继续", "按建议继续实现", "resume", "继续处理"} {
+		_, dynamic := build(goal)
+		require.Empty(t, dynamic, "ambiguous continuation in a new session: %s", goal)
+		_, dynamic = build(goal, "Borealis")
+		require.Contains(t, dynamic, "pending step 6", goal)
+	}
+	for _, goal := range []string{"继续上次任务", "resume the previous task", "Borealis", "继续修复 Borealis"} {
 		prefix, dynamic := build(goal)
 		require.Equal(t, stable, prefix)
 		require.Contains(t, dynamic, "recent handoff", goal)
@@ -109,6 +115,49 @@ func TestProjectBriefAndRecentHandoffAcrossSessions(t *testing.T) {
 	require.Contains(t, stable, "ceramic")
 	require.NotContains(t, stable+recall, "copper")
 	require.NotContains(t, stable+recall, constraint.ID)
+}
+
+func TestHandoffMemoryAuditFollowup(t *testing.T) {
+	ctx := context.Background()
+	c, store, _ := newSummaryReuseConsolidator(t, "hybrid")
+	const audit = "需要观察最近的 ai memory 的运行情况，当前已经是最新的程序"
+	const wrong = "当前任务：审查并修订 Codex 会话身份与 Runtime 对齐方案文档。最新要求：运行测试。ai-agent-runtime main"
+	seedProgressWindow(t, store, "docs", "doc", wrong, 1, time.Now())
+	_, err := c.RunForcedForSession(ctx, "session_end", "docs")
+	require.NoError(t, err)
+	manager := contextmgr.NewManager(contextmgr.DefaultBudget(), nil)
+	manager.ProjectMemory = store
+	build := func(session, goal string, previous ...string) string {
+		t.Helper()
+		in := contextmgr.BuildInput{SessionID: session, Goal: goal}
+		for _, text := range append(previous, goal) {
+			in.History = append(in.History, *types.NewUserMessage(text))
+		}
+		for _, msg := range manager.Build(ctx, in).Messages {
+			if msg.Metadata.GetString("context_stage", "") == "project_memory_recall" {
+				return msg.Content
+			}
+		}
+		return ""
+	}
+	for _, query := range []string{audit, "当前最新运行情况", "继续处理", "code", "AI", "身份验证缓存"} {
+		t.Run(query, func(t *testing.T) {
+			require.Empty(t, build("new", query))
+		})
+	}
+	t.Run("followup", func(t *testing.T) {
+		require.Empty(t, build("new", "继续处理", "Codex", audit))
+	})
+	require.Contains(t, build("docs", "继续处理"), "Codex")
+	require.Contains(t, build("new", "会话身份对齐"), "Codex")
+
+	seedProgressWindow(t, store, "audit", "mem", "Memory 召回质量待复核", 1, time.Now().Add(-time.Hour))
+	_, err = c.RunForcedForSession(ctx, "session_end", "audit")
+	require.NoError(t, err)
+	for _, dynamic := range []string{build("new", audit), build("new", "继续处理", audit)} {
+		require.Contains(t, dynamic, "召回质量")
+		require.NotContains(t, dynamic, "Codex")
+	}
 }
 
 func TestHandoffNeverRestatesCorrectedOrForgottenEvidence(t *testing.T) {
@@ -130,7 +179,7 @@ func TestHandoffNeverRestatesCorrectedOrForgottenEvidence(t *testing.T) {
 			require.NoError(t, err)
 			_, err = store.ActivateCore(ctx, core.ID, "reviewer")
 			require.NoError(t, err)
-			for _, query := range []string{"Orchid", "continue"} {
+			for _, query := range []string{"Orchid", "continue previous task"} {
 				selection, err := store.SelectForInjectV2(memorystore.InjectOptions{Query: query, SessionID: "C"})
 				require.NoError(t, err)
 				require.NotNil(t, selection.Core)
@@ -143,7 +192,7 @@ func TestHandoffNeverRestatesCorrectedOrForgottenEvidence(t *testing.T) {
 				err = store.DeleteRecord(ctx, fact.ID)
 			}
 			require.NoError(t, err)
-			for _, query := range []string{"Orchid", "continue"} {
+			for _, query := range []string{"Orchid", "continue previous task"} {
 				selection, err := store.SelectForInjectV2(memorystore.InjectOptions{Query: query, SessionID: "C"})
 				require.NoError(t, err)
 				require.Nil(t, selection.Core)
@@ -176,7 +225,7 @@ func TestHandoffWindowExpiresAndInvalidates(t *testing.T) {
 		require.Empty(t, selection.Stable)
 		return selection.Recall
 	}
-	recent := selectAt("继续", time.Now())
+	recent := selectAt("继续上次任务", time.Now())
 	require.Len(t, recent, 1)
 	require.Equal(t, "current", recent[0].SourceSessionID, "rank by evidence time, not rollup time")
 	require.Empty(t, selectAt("Ancient", time.Now()), "late rollup must not refresh the TTL")
@@ -185,7 +234,7 @@ func TestHandoffWindowExpiresAndInvalidates(t *testing.T) {
 	_, err = store.CompleteTurnWindowForGeneration(ctx, window.ID, 1, window.SourceHash, memorystore.TurnWindowSummary{Text: "Changed"})
 	require.NoError(t, err)
 	require.Empty(t, selectAt("Lighthouse", time.Now()), "old L2 mirror no longer matches L1")
-	recent = selectAt("继续", time.Now())
+	recent = selectAt("继续上次任务", time.Now())
 	require.Len(t, recent, 1)
 	require.Equal(t, "delayed", recent[0].SourceSessionID, "fall back to the next valid source")
 }

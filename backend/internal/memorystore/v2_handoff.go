@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Handoffs are a projection of existing, eligible records, never a second
@@ -52,20 +53,77 @@ func recallTopic(opts InjectOptions) (string, bool) {
 	return "", true
 }
 
-func handoffTopicMatch(record Record, tokens []string) bool {
-	text := strings.ToLower(record.Text + " " + strings.Join(record.Tags, " "))
-	for _, token := range tokens {
+// Only apply this to a standalone continuation already recognized above.
+// "继续处理" alone does not identify a task from a different session.
+var previousTask = regexp.MustCompile(`(?i)(?:继续|接着|恢复)(?:上次|之前)|\b(?:previous|last)\b|pick up where we left off`)
+
+// Split boilerplate BEFORE making bigrams, otherwise phrases like 当前最新
+// produce spurious matches on 前最 as well as on 当前 and 最新.
+var handoffFiller = regexp.MustCompile(`继续|接着|上次|之前|任务|进度|项目|工作|恢复|实现|处理|修复|检查|如何|什么|建议|当前|最新|最近|运行|情况|已经|现在|程序|需要|观察|状态|版本|问题|优化|查看|进行|今天|的`)
+
+type handoffTopic struct {
+	words, pairs []string
+}
+
+func newHandoffTopic(query string) handoffTopic {
+	var topic handoffTopic
+	for _, token := range tokenize(handoffFiller.ReplaceAllString(query, " ")) {
 		switch token {
-		case "continue", "resume", "please", "with", "what", "about", "the", "and", "for", "how", "to",
+		case "continue", "resume", "please", "with", "what", "about", "the", "and", "for", "how",
 			"task", "work", "fix", "update", "implement", "check", "status", "project", "window", "summary",
-			"继续", "接着", "上次", "之前", "任务", "进度", "项目", "工作", "恢复", "实现", "处理", "修复", "检查", "如何", "什么", "建议":
+			"latest", "current", "recent", "running", "run", "version", "program", "this", "that", "from":
 			continue
 		}
-		if strings.Contains(text, token) {
-			return true
+		// tokenize emits whole mixed fields, their components and unique
+		// bigrams. Count each signal only once, not all three forms.
+		rs := []rune(token)
+		if strings.ContainsFunc(token, isHandoffHan) {
+			if len(rs) == 2 && isHandoffHan(rs[0]) && isHandoffHan(rs[1]) {
+				topic.pairs = append(topic.pairs, token)
+			}
+		} else if len(rs) >= 3 && strings.ContainsFunc(token, unicode.IsLetter) {
+			topic.words = append(topic.words, token)
 		}
 	}
-	return false
+	return topic
+}
+
+func isHandoffHan(r rune) bool { return unicode.Is(unicode.Han, r) }
+
+func (t handoffTopic) score(record Record) int {
+	total := 2*len(t.words) + len(t.pairs)
+	if total == 0 {
+		return 0
+	}
+	text := strings.ToLower(record.Text + " " + strings.Join(record.Tags, " "))
+	score := 0
+	if len(t.words) > 0 {
+		words := strings.FieldsFunc(text, func(r rune) bool {
+			return isHandoffHan(r) || (!unicode.IsLetter(r) && !unicode.IsDigit(r))
+		})
+		for _, word := range t.words {
+			for _, candidate := range words {
+				if candidate == word {
+					score += 2
+					break
+				}
+			}
+		}
+		if score == 0 {
+			return 0 // a named topic cannot be satisfied by incidental bigrams
+		}
+	}
+	for _, pair := range t.pairs {
+		if strings.Contains(text, pair) {
+			score++
+		}
+	}
+	// Require half of the topic and never accept a single incidental pair.
+	// A standalone two-character topic (e.g. 火山) can still match directly.
+	if score*2 < total || score < min(2, total) {
+		return 0
+	}
+	return score
 }
 
 // Add bounded lanes for non-lexical continuation and exact task resumption.
@@ -94,11 +152,16 @@ ORDER BY `+order+` LIMIT 16)`)
 		if opts.SessionID != "" {
 			lane("tenant_session", "source_session_id=?", "m.rowid DESC", opts.SessionID)
 		}
-		lane("scope_source_kind", "LOWER(source_kind)='turn_window'", "updated_at DESC,id DESC")
-		lane("scope_recent", "1", "updated_at DESC,id DESC")
+		if opts.Query != "" || previousTask.MatchString(opts.CurrentGoal) {
+			lane("scope_source_kind", "LOWER(source_kind)='turn_window'", "updated_at DESC,id DESC")
+			lane("scope_recent", "1", "updated_at DESC,id DESC")
+		}
 	}
 	if opts.TaskID != "" {
 		lane("tenant_task", "task_id=?", "m.rowid DESC", opts.TaskID)
+	}
+	if len(lanes) == 0 {
+		return nil, nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT `+recordVersionSelectColumns+` FROM memory_entries
 WHERE id IN (`+strings.Join(lanes, " UNION ")+`)`, args...)
@@ -122,7 +185,9 @@ WHERE id IN (`+strings.Join(lanes, " UNION ")+`)`, args...)
 // At most one progress item competes with ordinary recall. This is not an
 // extra slot: it goes through the same limit, category and total token caps.
 func (s *Store) selectHandoff(ctx context.Context, db *sql.DB, opts InjectOptions, resume bool, records []Record, evidence []string, now time.Time) (int, error) {
-	tokens := tokenize(opts.Query)
+	topic := newHandoffTopic(opts.Query)
+	explicit := resume && opts.Query == "" && previousTask.MatchString(opts.CurrentGoal)
+	scores := make([]int, len(records))
 	var choices []int
 	priority := func(r Record) int {
 		if opts.TaskID != "" && opts.TaskID == r.TaskID {
@@ -138,7 +203,8 @@ func (s *Store) selectHandoff(ctx context.Context, db *sql.DB, opts InjectOption
 			r.CreatedAt.After(now) || !r.CreatedAt.Add(handoffTTL).After(now) {
 			continue
 		}
-		if priority(r) == 2 || (resume && opts.Query == "") || handoffTopicMatch(r, tokens) {
+		scores[i] = topic.score(r)
+		if priority(r) == 2 || explicit || (resume && opts.Query == "" && priority(r) == 1) || scores[i] > 0 {
 			choices = append(choices, i)
 		}
 	}
@@ -149,6 +215,9 @@ func (s *Store) selectHandoff(ctx context.Context, db *sql.DB, opts InjectOption
 		a, b := records[choices[i]], records[choices[j]]
 		if priority(a) != priority(b) {
 			return priority(a) > priority(b)
+		}
+		if scores[choices[i]] != scores[choices[j]] {
+			return scores[choices[i]] > scores[choices[j]]
 		}
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.After(b.CreatedAt)
@@ -165,7 +234,7 @@ func (s *Store) selectHandoff(ctx context.Context, db *sql.DB, opts InjectOption
 	best := -1
 	var latest time.Time
 	for _, i := range choices {
-		if best >= 0 && priority(records[i]) < priority(records[best]) {
+		if best >= 0 && (priority(records[i]) < priority(records[best]) || scores[i] < scores[best]) {
 			break
 		}
 		at := times[records[i].ID]
