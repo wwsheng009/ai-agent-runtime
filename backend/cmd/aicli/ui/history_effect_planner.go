@@ -725,7 +725,9 @@ func cellIsFinalizedForHistory(cell scene.TranscriptCell) bool {
 // when every planEligibleHistoryCommits input is unchanged; see the
 // lastPlannedTranscript* field comment on HistoryEffectQueueState.
 func syncHistoryEffectsForTranscript(state *UIControllerState) {
-	if state == nil {
+	// Do not reconcile the previous session's write against the new
+	// transcript. Its ack, zero-write deferral or recovery resumes planning.
+	if state == nil || !state.HistoryEffects.finishDeliverySwitch() {
 		return
 	}
 	if state.HistoryEffects.DeferHistoryDelivery {
@@ -1144,7 +1146,7 @@ func historyCommitPresentationEqual(current, candidate HistoryCommit) bool {
 }
 
 func rebasePendingHistoryEffects(state *UIControllerState) {
-	if state == nil {
+	if state == nil || state.HistoryEffects.hasPreviousDeliveryPending() {
 		return
 	}
 	candidates := planEligibleHistoryCommits(state.AppState)

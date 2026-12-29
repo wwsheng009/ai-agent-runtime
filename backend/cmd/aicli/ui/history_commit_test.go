@@ -79,6 +79,60 @@ func TestHistoryCommitLedger_RichFragmentsShareSourceWithoutColliding(t *testing
 	}
 }
 
+func TestHistoryCommitLedger_QueuedGenerationIsLocalToRevision(t *testing.T) {
+	ledger := NewHistoryCommitLedger()
+	first := testHistoryCommit(1, 41, 8)
+	second := testHistoryCommit(2, 41, 8)
+	second.FragmentID = 2
+	other := testHistoryCommit(3, 41, 10)
+	other.Revision++
+	for _, commit := range []HistoryCommit{first, second, other} {
+		if err := ledger.Enqueue(commit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := historyCommitCellKey{cellID: first.CellID, revision: first.Revision}
+	otherKey := historyCommitCellKey{cellID: other.CellID, revision: other.Revision}
+	clone := ledger.Clone()
+	if got := clone.openCellRevisions[key]; got.count != 2 || got.generation != 8 {
+		t.Fatalf("cloned revision = %+v", got)
+	}
+	first.LayoutGeneration = 9
+	if err := clone.RebasePending(first.Token, first); err != nil {
+		t.Fatal(err)
+	}
+	if clone.openCellRevisions[key].generation != 0 || ledger.openCellRevisions[key].generation != 8 ||
+		clone.openCellRevisions[otherKey].generation != 10 {
+		t.Fatal("a partial rebase must invalidate only the affected revision in the clone")
+	}
+	next := first
+	next.Token, next.FragmentID = 4, 3
+	for _, generation := range []uint64{8, 9} {
+		next.LayoutGeneration = generation
+		if err := clone.Enqueue(next); !errors.Is(err, ErrDuplicateCommitRange) {
+			t.Fatalf("generation %d during partial rebase: %v", generation, err)
+		}
+	}
+	second.LayoutGeneration = 9
+	if err := clone.RebasePending(second.Token, second); err != nil {
+		t.Fatal(err)
+	}
+	next.LayoutGeneration = 9
+	if err := clone.Enqueue(next); err != nil {
+		t.Fatalf("same layout after full rebase: %v", err)
+	}
+	if got := clone.openCellRevisions[key]; got.count != 3 || got.generation != 9 {
+		t.Fatalf("expected the successful enqueue to restore the fast path, got %+v", got)
+	}
+	next.Token, next.FragmentID, next.LayoutGeneration = 5, 4, 8
+	if err := clone.Enqueue(next); !errors.Is(err, ErrDuplicateCommitRange) {
+		t.Fatalf("stale fragment after full rebase: %v", err)
+	}
+	if err := ledger.Enqueue(next); err != nil {
+		t.Fatalf("original layout fragment: %v", err)
+	}
+}
+
 func TestHistoryCommitLedger_RejectsIncompleteIdentity(t *testing.T) {
 	ledger := NewHistoryCommitLedger()
 	missingGeneration := testHistoryCommit(1, 41, 0)
@@ -120,6 +174,69 @@ func TestHistoryCommitLedger_FailurePreservesPartialWriteSignal(t *testing.T) {
 	entry, ok := ledger.Entry(commit.Token)
 	if !ok || !entry.Unresolved() || !entry.MayHavePartiallyWritten || !errors.Is(entry.Failure, cause) {
 		t.Fatalf("entry = %+v, found=%t", entry, ok)
+	}
+}
+
+func TestHistoryCommitLedger_QuarantineReleasesQueuedFragmentOnce(t *testing.T) {
+	for _, path := range []string{"failed write", "covered batch"} {
+		t.Run(path, func(t *testing.T) {
+			var queue HistoryEffectQueueState
+			first := testHistoryCommit(1, 41, 8)
+			last := testHistoryCommit(2, 41, 8)
+			last.FragmentID = 2
+			for _, commit := range []HistoryCommit{first, last} {
+				if err := queue.enqueue(commit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := queue.markInFlight(first.Token, 8); err != nil {
+				t.Fatal(err)
+			}
+			cause := errors.New("short write")
+			if path == "failed write" {
+				if err := queue.fail(first.Token, 8, cause, true); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				queue.quarantineCoveredToken(first.Token, cause)
+			}
+			// Another proof of the same failure must not retire the sibling.
+			queue.quarantineCoveredToken(first.Token, cause)
+			ledger := queue.ledger
+			key := historyCommitCellKey{cellID: first.CellID, revision: first.Revision}
+			if got := ledger.openCellRevisions[key].count; got != 1 {
+				t.Fatalf("open fragments after quarantine = %d, want 1", got)
+			}
+			if !ledger.SettleUnresolvedWithoutReplay() || !ledger.hasTerminalRecordForSource(historyCommitSourceIdentity(first)) {
+				t.Fatal("settling must retain the failed source's replay guard")
+			}
+			if err := ledger.Ack(last.Token, 2, 8); err != nil {
+				t.Fatal(err)
+			}
+			if _, exists := ledger.openCellRevisions[key]; exists {
+				t.Fatal("drained revision still has open fragments")
+			}
+			resized := testHistoryCommit(3, 41, 9)
+			resized.FragmentID = 3
+			if err := ledger.Enqueue(resized); !errors.Is(err, ErrDuplicateCommitRange) {
+				t.Fatalf("resize after recovery requeued history: %v", err)
+			}
+		})
+	}
+}
+
+func TestHistoryCommitLedger_LateAckCannotCompleteNewSession(t *testing.T) {
+	ledger := NewHistoryCommitLedger()
+	old := testHistoryCommit(1, 41, 8)
+	if err := ledger.Enqueue(old); err != nil {
+		t.Fatal(err)
+	}
+	ledger.openDeliveryEpoch()
+	if err := ledger.Ack(old.Token, 1, old.LayoutGeneration); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Enqueue(testHistoryCommit(2, 41, 9)); err != nil {
+		t.Fatalf("old session's late ack suppressed the new history: %v", err)
 	}
 }
 

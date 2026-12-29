@@ -337,7 +337,10 @@ func reduceUIControllerState(state UIControllerState, action UIAction, revision 
 		traceHistoryReduction(state, "ackBatch n=%d first=%d last=%d batchGen=%d frame=%d unresolved=%t err=%v",
 			len(a.Commits), firstToken, lastToken, a.LayoutGeneration, a.Frame, unresolved, ackErr)
 	case HistoryCommitFailed:
-		if a.LayoutGeneration != state.Geometry.Generation {
+		// A resize cannot revoke a partial write. The claim still carries
+		// the generation accepted by the writer, which fail checks below.
+		if a.LayoutGeneration != state.Geometry.Generation &&
+			(a.Token == 0 || state.HistoryEffects.WriteCursor != a.Token) {
 			state.HistoryEffects.ProjectionUnknown = true
 			break
 		}
@@ -353,9 +356,15 @@ func reduceUIControllerState(state UIControllerState, action UIAction, revision 
 		// a resize/theme change advanced the layout generation while the claim
 		// was queued, then rebase its payload onto the current generation so it
 		// stays claimable instead of freezing the queue behind a stale token.
-		if err := state.HistoryEffects.deferInFlight(a.Token, a.LayoutGeneration); err == nil &&
-			a.LayoutGeneration != state.Geometry.Generation {
-			rebasePendingHistoryEffects(&state)
+		previousSession := state.HistoryEffects.hasPreviousDeliveryPending()
+		if err := state.HistoryEffects.deferInFlight(a.Token, a.LayoutGeneration); err == nil {
+			if previousSession {
+				// The old write never started. Release its source and plan the
+				// replacement now, even if the terminal width stayed the same.
+				syncHistoryEffectsForTranscript(&state)
+			} else if a.LayoutGeneration != state.Geometry.Generation {
+				rebasePendingHistoryEffects(&state)
+			}
 		}
 	case HistoryReconciliationSettled:
 		// The terminal owner proved a source-backed viewport without replacing
@@ -442,7 +451,7 @@ func reduceUIControllerState(state UIControllerState, action UIAction, revision 
 			// Re-prove the plan from source under the memo barrier; a ledger
 			// that already holds it is reconciled in place (identity-keyed, no
 			// duplicate tokens).
-			if a.ArmScrollbackReplay {
+			if a.ArmScrollbackReplay || a.NewDeliveryEpoch {
 				state.HistoryEffects.invalidateTranscriptPlanMemo()
 				syncHistoryEffectsForTranscript(&state)
 			}

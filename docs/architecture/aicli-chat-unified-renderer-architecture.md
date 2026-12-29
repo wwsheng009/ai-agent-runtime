@@ -1,18 +1,17 @@
 # aicli chat 统一渲染器架构与渲染流程
 
-> 文档状态：当前实现架构说明（不是重构计划）
+> 本文记录指定版本的实现链路。规范性目标及旧文档适用边界见[渲染器架构设计 §7.3](aicli-tui-renderer-architecture-design.md#73-与旧文档的关系规范性声明)。文中的单写端假设已被后续审计修正。
 > 代码基线：2026-08-29，`feat/win7-go120-compat` 工作区
 > 主要范围：`backend/cmd/aicli/commands`、`backend/cmd/aicli/ui`
 > 适用场景：`aicli chat` 交互式终端 UI；非交互、JSON、ACP/stdio 等模式只在相关处说明
 
 ## 1. 结论摘要
-
-当前 `aicli chat` 在**支持 ANSI 的交互式 TTY、且未进入兼容降级模式**时，已经以统一渲染器作为**强制生产路径**，而不是可选实验开关：
+在本文对应版本中，支持 ANSI 且未进入兼容降级模式的交互式 TTY 使用统一渲染器。
 
 - `chat_setup.go` 对满足 `interactiveUI` 判定的会话调用 `EnableUnifiedRendererGateway()`（PhysicalSink→RenderOutputGateway）；factory 失败会 fail-closed 终止会话，不能退回到直写 unified renderer 或一个已被物理写入隔离的 legacy surface。
 - 上游 runtime 事件先被编码为有稳定身份和生命周期的 `RenderModel/ChangeSet`，再原子映射到 `TuiScene`。
-- `UIController` 是单线程 reducer/actor，按 action 顺序维护唯一的 `AppState` 快照。
-- `TerminalSessionPresenter -> TerminalSessionExecutor -> TerminalSession` 是唯一生产级物理终端写入链路；fullscreen lease 也必须通过同一个 presenter transport，不得另开 writer。
+- `UIController` 是单线程 reducer/actor，按 action 顺序维护 `AppState` 快照。
+- `TerminalSessionPresenter -> TerminalSessionExecutor -> TerminalSession` 是帧提交主路径。核对其它字节出口时请参阅目标设计的 G2。
 - 已完成 transcript 通过 token 化 `HistoryCommit` 进入终端原生 scrollback；仍在变化的 active cell、状态栏、输入框、popup 等组成底部可变 viewport。
 - `FixedBottomSurface` 和 `chatInteractionCoordinator` 中仍保留大量兼容逻辑，但在统一模式下前者只作为状态/几何 facade，物理写入被关闭；后者主要承担事件适配、输入交互和迁移桥接，不能再成为第二终端 writer。
 - 终端失败采用保守策略：无法证明写入结果时将 projection 标为 unknown，停止盲目重试，随后从 Scene/AppState 的语义源执行恢复或 scrollback reconciliation。

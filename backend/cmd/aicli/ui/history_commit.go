@@ -195,8 +195,16 @@ type historyCommitCellKey struct {
 	revision uint64
 }
 
-// completedCellDelivery marks that every fragment of one finalized cell
-// revision has been delivered for one layout generation.
+type openCellRevision struct {
+	count int
+	// Nonzero only when all queued fragments of this revision share a layout.
+	// Rebasing one fragment can temporarily leave the revision mixed.
+	generation uint64
+}
+
+// completedCellDelivery guards a drained revision against replay at another
+// width. A quarantined final write also consumes its range under the no-replay
+// policy. Only Delivered entries count as proof of a successful physical write.
 //
 // Why this exists: fragment identity (SourceRange + FragmentID) is produced by
 // the layout at one width. A resize re-wraps the same cell, so the fragments get
@@ -204,11 +212,9 @@ type historyCommitCellKey struct {
 // the terminal then appends content that already sits in native scrollback. That
 // is the "everything duplicates after a resize" report.
 //
-// The width-independent fact is "this cell revision is fully delivered". Once
-// that is known, any later plan under a *different* layout generation is a
-// re-render and must not be emitted again. Same-generation partial progress is
-// deliberately not recorded, so remaining fragments of an in-flight cell still
-// flow.
+// Once the last queued fragment is delivered or quarantined against replay,
+// a different layout must not re-emit the revision. While fragments remain
+// queued, ordinary same-generation progress must still flow.
 type completedCellDelivery struct {
 	generation uint64
 	// epoch is the delivery epoch that produced this record. A session switch
@@ -336,7 +342,7 @@ type HistoryCommitLedger struct {
 	// 铸造任何来源。
 	mintedFrontier      historyCommitSourceKey
 	mintedFrontierValid bool
-	// completedCells 记录「某个 cell revision 在某个布局代次下已完整交付」。
+	// completedCells 记录已结束交付且不允许因重新折行而重放的版本。
 	// 片段身份随宽度变化，仅凭片段键无法识别“这段源已经交付过”；宽度变化时
 	// 用这条宽度无关事实拦截重铸，避免同一内容被再次写入原生 scrollback
 	// （用户可见的“resize 后大量重复”）。按 epoch 判定，会话切换后可重新追加。
@@ -344,7 +350,7 @@ type HistoryCommitLedger struct {
 	// openCellRevisions 是该 revision 尚未终结（未 Delivered/Quarantined）的
 	// 条目计数。只有归零时才能判定“整份已交付”，否则流式单元的剩余分片会被
 	// 误判成重播而永久丢失。
-	openCellRevisions map[historyCommitCellKey]int
+	openCellRevisions map[historyCommitCellKey]openCellRevision
 	// deliveredCellCounts tracks unique Delivered CellIDs incrementally. The old
 	// eviction guard rebuilt a set by scanning byToken on every trim check;
 	// production pprof recorded 5–9 GB of transient allocations from this path.
@@ -362,7 +368,7 @@ func NewHistoryCommitLedger() *HistoryCommitLedger {
 		bySource:                 make(map[historyCommitSourceKey]map[uint64]struct{}),
 		compactedTerminalSources: make(map[historyCommitSourceKey]historyCommitTombstone),
 		completedCells:           make(map[historyCommitCellKey]completedCellDelivery),
-		openCellRevisions:        make(map[historyCommitCellKey]int),
+		openCellRevisions:        make(map[historyCommitCellKey]openCellRevision),
 		deliveredCellCounts:      make(map[scene.CellID]int),
 		tokens:                   make([]uint64, 0, 64),
 	}
@@ -414,11 +420,12 @@ func (l *HistoryCommitLedger) Enqueue(commit HistoryCommit) error {
 	if l.tombstoneBlocksRemint(sourceKey) {
 		return ErrDuplicateCommitRange
 	}
-	l.byToken[commit.Token] = HistoryCommitEntry{
+	entry := HistoryCommitEntry{
 		Commit:        commit.Clone(),
 		State:         HistoryCommitQueued,
 		DeliveryEpoch: l.currentDeliveryEpoch(),
 	}
+	l.byToken[commit.Token] = entry
 	l.byRange[key] = commit.Token
 	l.tokens = insertSortedToken(l.tokens, commit.Token)
 	if l.bySource[sourceKey] == nil {
@@ -426,22 +433,22 @@ func (l *HistoryCommitLedger) Enqueue(commit HistoryCommit) error {
 	}
 	l.bySource[sourceKey][commit.Token] = struct{}{}
 	l.advanceMintedFrontier(sourceKey)
-	l.noteCellRevisionProgress(commit, true, false, false)
+	l.noteCellRevisionProgress(entry)
 	if l.queueHeadToken == 0 || commit.Token < l.queueHeadToken {
 		l.queueHeadToken = commit.Token
 	}
 	return nil
 }
 
-// cellRevisionFullyDelivered reports whether this exact cell revision was
-// already delivered in full under an earlier layout generation.
+// cellRevisionFullyDelivered reports whether delivery of this exact cell
+// revision already closed under an earlier layout generation.
 //
 // This is the width-independent dedup proof. Fragment identity (SourceRange +
 // FragmentID) is produced by the layout at one width; a resize re-wraps the same
 // cell, so the fragments get new identities and range-based dedup accepts them
 // as brand-new commits, appending content that already sits in native
-// scrollback. "The whole revision has been delivered" survives the re-wrap, so
-// a later plan under a different generation is provably a re-render.
+// scrollback. The no-replay decision survives the re-wrap, including for
+// a final fragment whose write could only be quarantined.
 func (l *HistoryCommitLedger) cellRevisionFullyDelivered(commit HistoryCommit) bool {
 	if l == nil || len(l.completedCells) == 0 || commit.CellID == 0 {
 		return false
@@ -507,7 +514,7 @@ func (l *HistoryCommitLedger) cellRevisionSettledCandidate(cellID scene.CellID, 
 		return false
 	}
 	key := historyCommitCellKey{cellID: cellID, revision: revision}
-	if l.openCellRevisions[key] > 0 {
+	if l.openCellRevisions[key].count > 0 {
 		return false
 	}
 	record, ok := l.completedCells[key]
@@ -533,7 +540,8 @@ func (l *HistoryCommitLedger) cellRevisionHasQueuedFragmentsFrom(commit HistoryC
 	if l == nil || commit.CellID == 0 {
 		return false
 	}
-	if l.openCellRevisions[historyCommitCellKey{cellID: commit.CellID, revision: commit.Revision}] == 0 {
+	open := l.openCellRevisions[historyCommitCellKey{cellID: commit.CellID, revision: commit.Revision}]
+	if open.count == 0 || (open.generation != 0 && open.generation == commit.LayoutGeneration) {
 		return false
 	}
 	for token := range l.byToken {
@@ -549,40 +557,47 @@ func (l *HistoryCommitLedger) cellRevisionHasQueuedFragmentsFrom(commit HistoryC
 	return false
 }
 
-// noteCellRevisionProgress maintains the "is this revision fully delivered"
-// bookkeeping in O(1) per state transition.
-//
-// A revision is complete only when it has no Queued entries left *and* at least
-// one entry was actually delivered. Partial progress is deliberately not
-// recorded: a streaming cell must keep flowing its remaining fragments.
-func (l *HistoryCommitLedger) noteCellRevisionProgress(commit HistoryCommit, enqueued, terminal, delivered bool) {
-	if l == nil || commit.CellID == 0 || commit.LayoutGeneration == 0 {
+// Called exactly once on enqueue and once on leaving Queued. Strengthening
+// a quarantine or settling it does not retire another fragment.
+func (l *HistoryCommitLedger) noteCellRevisionProgress(entry HistoryCommitEntry) {
+	commit := entry.Commit
+	if commit.CellID == 0 || commit.LayoutGeneration == 0 {
 		return
 	}
 	key := historyCommitCellKey{cellID: commit.CellID, revision: commit.Revision}
-	switch {
-	case enqueued:
-		l.openCellRevisions[key]++
-		return
-	case terminal:
-		if l.openCellRevisions[key] > 0 {
-			l.openCellRevisions[key]--
-			if l.openCellRevisions[key] == 0 {
-				delete(l.openCellRevisions, key)
-			}
+	open := l.openCellRevisions[key]
+	if entry.State == HistoryCommitQueued {
+		// Enqueue has proved that no queued fragment uses a different layout.
+		if l.openCellRevisions == nil {
+			l.openCellRevisions = make(map[historyCommitCellKey]openCellRevision)
 		}
+		open.count++
+		open.generation = commit.LayoutGeneration
+		l.openCellRevisions[key] = open
+		return
 	}
-	if !delivered || l.openCellRevisions[key] > 0 {
+	if open.count > 1 {
+		open.count--
+		l.openCellRevisions[key] = open
+		return
+	}
+	delete(l.openCellRevisions, key)
+	// A late write belongs to the session that minted it. It can drain the
+	// queue but must never certify the current session's reused cell ID.
+	epoch := l.currentDeliveryEpoch()
+	// A failed final fragment may already be on screen. Its exact range
+	// cannot guard against a new wrap. Clean invalidations remain retryable.
+	if !entry.BlocksRemint() || (entry.DeliveryEpoch != 0 && entry.DeliveryEpoch != epoch) {
 		return
 	}
 	if l.completedCells == nil {
 		l.completedCells = make(map[historyCommitCellKey]completedCellDelivery)
 	}
 	record := l.completedCells[key]
-	if record.generation != commit.LayoutGeneration {
-		record.generation = commit.LayoutGeneration
-		record.epoch = l.currentDeliveryEpoch()
-		l.completedCells[key] = record
+	if record.epoch != epoch || record.generation != commit.LayoutGeneration {
+		// Even at the same width a different session needs its own proof and
+		// first observation of the plan-input fingerprint.
+		l.completedCells[key] = completedCellDelivery{generation: commit.LayoutGeneration, epoch: epoch}
 	}
 }
 
@@ -674,6 +689,16 @@ func (l *HistoryCommitLedger) RebasePending(token uint64, replacement HistoryCom
 		return ErrDuplicateCommitRange
 	}
 	delete(l.byRange, oldKey)
+	if current.LayoutGeneration != replacement.LayoutGeneration {
+		key := historyCommitCellKey{cellID: current.CellID, revision: current.Revision}
+		if open, ok := l.openCellRevisions[key]; ok {
+			open.generation = 0
+			if open.count == 1 {
+				open.generation = replacement.LayoutGeneration
+			}
+			l.openCellRevisions[key] = open
+		}
+	}
 	entry.Commit = replacement.Clone()
 	l.byToken[token] = entry
 	l.byRange[newKey] = token
@@ -734,7 +759,7 @@ func (l *HistoryCommitLedger) invalidateQueued(token uint64, mayHavePartiallyWri
 		l.unresolvedCount++
 	}
 	l.byToken[token] = entry
-	l.noteCellRevisionProgress(entry.Commit, false, true, false)
+	l.noteCellRevisionProgress(entry)
 	l.advanceQueueHeadAfterTerminal(token)
 	return nil
 }
@@ -764,7 +789,7 @@ func (l *HistoryCommitLedger) Ack(token, frame, currentGeneration uint64) error 
 	// lines past ack (A2 第二刀后不再有 Active-origin 交付).
 	entry.Commit.Lines = nil
 	l.byToken[token] = entry
-	l.noteCellRevisionProgress(entry.Commit, false, true, true)
+	l.noteCellRevisionProgress(entry)
 	l.noteDeliveredCell(entry.Commit.CellID, 1)
 	l.acksSinceCompact++
 	l.advanceQueueHeadAfterTerminal(token)
@@ -821,6 +846,7 @@ func (l *HistoryCommitLedger) Fail(token uint64, err error, mayHavePartiallyWrit
 	// MayHavePartiallyWritten.
 	l.unresolvedCount++
 	l.byToken[token] = entry
+	l.noteCellRevisionProgress(entry)
 	l.advanceQueueHeadAfterTerminal(token)
 	return nil
 }
@@ -1296,9 +1322,9 @@ func (l *HistoryCommitLedger) Clone() *HistoryCommitLedger {
 		}
 	}
 	if len(l.openCellRevisions) > 0 {
-		clone.openCellRevisions = make(map[historyCommitCellKey]int, len(l.openCellRevisions))
-		for key, count := range l.openCellRevisions {
-			clone.openCellRevisions[key] = count
+		clone.openCellRevisions = make(map[historyCommitCellKey]openCellRevision, len(l.openCellRevisions))
+		for key, open := range l.openCellRevisions {
+			clone.openCellRevisions[key] = open
 		}
 	}
 	if len(l.deliveredCellCounts) > 0 {

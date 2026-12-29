@@ -268,6 +268,7 @@ func (s HistoryEffectQueueState) hasSettledRecordForSource(key historyCommitSour
 		// 只有本代次/永久墓碑才让分片跳过物化。
 		return s.ledger.tombstoneBlocksRemint(key)
 	}
+	blocked := false
 	for token := range tokens {
 		entry, ok := s.ledger.byToken[token]
 		if !ok {
@@ -276,13 +277,11 @@ func (s HistoryEffectQueueState) hasSettledRecordForSource(key historyCommitSour
 		if entry.State == HistoryCommitQueued {
 			return false
 		}
-		if entry.State == HistoryCommitDelivered && !s.ledger.entryBlocksRemintInEpoch(entry) {
-			// 上一交付代次的已交付记录：当前代次可再铸，分片必须重新物化，
-			// 否则会话切回时这段历史不会被重新追加。
-			return false
-		}
+		// A clean cancellation never reached the writer. Like a previous
+		// session's delivery it cannot suppress a new payload before pruning.
+		blocked = blocked || s.ledger.entryBlocksRemintInEpoch(entry)
 	}
-	return true
+	return blocked || s.ledger.tombstoneBlocksRemint(key)
 }
 
 // retainedQueuedCommitForSource 判定某来源能否在复用段分拣中被整行保留，
@@ -352,14 +351,46 @@ func (s *HistoryEffectQueueState) pruneCompactedSourcesNotInTranscript(transcrip
 // session 时调用（见 HistoryCommitLedger.openDeliveryEpoch）。上一代次的
 // Delivered 记录从此不再阻断重铸，切回同一会话时历史重新追加在旧内容下方。
 func (s *HistoryEffectQueueState) openDeliveryEpoch() {
-	if s == nil || s.ledger == nil {
+	if s == nil {
+		return
+	}
+	s.invalidateTranscriptPlanMemo()
+	if s.ledger == nil {
 		return
 	}
 	s.ledger.openDeliveryEpoch()
 }
 
-// sourceAlreadyDeliveredInAnyEpoch reports whether candidate re-covers source
-// that already crossed the writer in the current delivery epoch.
+// Tokens are minted in order. Before the replacement can enqueue anything,
+// all remaining work at the queue head belongs to the previous session.
+func (s *HistoryEffectQueueState) hasPreviousDeliveryPending() bool {
+	if s.ledger == nil || s.ledger.queueHeadToken == 0 {
+		return false
+	}
+	entry, ok := s.ledger.entry(s.ledger.queueHeadToken)
+	return ok && entry.DeliveryEpoch != 0 && entry.DeliveryEpoch != s.ledger.currentDeliveryEpoch()
+}
+
+// The writer can cover several tokens under a single claim. Wait for its
+// result before cancelling the unwritten remainder, then let the new session
+// enqueue its own payloads in transcript order, even for reused source keys.
+func (s *HistoryEffectQueueState) finishDeliverySwitch() bool {
+	if !s.hasPreviousDeliveryPending() {
+		return true
+	}
+	if s.WriteCursor != 0 {
+		return false
+	}
+	for token, entry := range s.ledger.byToken {
+		if entry.State == HistoryCommitQueued && entry.DeliveryEpoch != s.ledger.currentDeliveryEpoch() {
+			_ = s.ledger.Invalidate(token, false)
+		}
+	}
+	return true
+}
+
+// cellRevisionFullyDelivered reports whether a new wrap would replay a
+// revision whose delivery is already closed in the current epoch.
 //
 // It is the planner-side gate for the width-independent dedup proof: resize
 // re-wraps a finalized cell, so the fragment identity (source range / ordinal)
@@ -657,22 +688,20 @@ func (s *HistoryEffectQueueState) rebasePending(commit HistoryCommit) error {
 	if s == nil || s.ledger == nil {
 		return ErrCommitNotPending
 	}
-	for _, entry := range s.ledger.byToken {
-		current := entry.Commit
+	// A resize visits every candidate. Only tokens for this source can be
+	// rebased, including a new delivery alongside a previous session's record.
+	for token := range s.ledger.bySource[historyCommitSourceIdentity(commit)] {
+		entry, ok := s.ledger.byToken[token]
 		// The write cursor token may already be physically written: rebasing it
 		// would let an old payload be acknowledged against new semantics. The
 		// planner keeps it (identity-valid presentation drift is counted as
 		// ClaimedPresentationDrift; G4/C1) and the executor's generation gate
 		// releases it via Deferred before the next rebase; every other Pending
 		// entry rebases in place.
-		if entry.State != HistoryCommitQueued || current.Token == s.WriteCursor ||
-			current.CellID != commit.CellID ||
-			current.Revision != commit.Revision ||
-			current.SourceRange != commit.SourceRange ||
-			current.FragmentID != commit.FragmentID {
+		if !ok || entry.State != HistoryCommitQueued || token == s.WriteCursor {
 			continue
 		}
-		return s.ledger.RebasePending(current.Token, commit)
+		return s.ledger.RebasePending(token, commit)
 	}
 	return ErrCommitNotPending
 }
@@ -847,6 +876,7 @@ func (s *HistoryEffectQueueState) quarantineCoveredToken(token uint64, cause err
 		entry.State = HistoryCommitQuarantined
 		entry.UnresolvedDelivery = true
 		entry.MayRemint = false
+		s.ledger.noteCellRevisionProgress(entry)
 	case HistoryCommitQuarantined:
 		// Failed / settled keep their axes (settled 保持"已解决"语义，强化
 		// 只写物理事实不改恢复义务）；invalidated-clean 的物理事实强化为

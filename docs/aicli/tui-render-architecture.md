@@ -1,19 +1,18 @@
-# aicli TUI 渲染架构与 legacy 兼容层评估
+# aicli TUI 渲染架构阅读指南
 
-> 文档状态：当前实现架构说明 + legacy 兼容层移除评估（不是重构计划）
-> 代码基线：2026-09-23 本仓库工作区；关键行号已逐条核对，后续改动可能造成漂移
-> 范围：`aicli chat` 交互式终端 UI（`backend/cmd/aicli/commands`、`backend/cmd/aicli/ui`）；非交互 / JSON / ACP 等模式只在相关处说明
-> 配套文档：见第 6 节索引（规范性规划、当前实现详述、迁移账本）
+- **目标与约束**以[渲染器架构设计 §7.3](../architecture/aicli-tui-renderer-architecture-design.md#73-与旧文档的关系规范性声明)为准。目标是让终端输出经统一的写入路径提交，并明确标题、铃声、外部编辑器等特殊输出的边界。
+- **实现链路**可对照[统一渲染器实现说明](../architecture/aicli-chat-unified-renderer-architecture.md)、[会话装配](../../backend/cmd/aicli/commands/chat_setup.go)和 [UI 源码](../../backend/cmd/aicli/ui/)阅读。
+- **下文评估**以 2026-09-23 的代码为基线，含 10 月的局部补记。方法数量、行号、删除建议和测试基线只反映当时情况。后续审计发现多类旁路，不能由主渲染链路推断全部输出都已统一。
 
 ## 1. 结论速览
 
-1. **渲染是事件驱动的**：SSE/runtime 事件、用户输入、控制面/本地命令三类输入，全部先转成同一 IR（typed `UIAction`），经单一 action mailbox 进入单线程 reducer，产出唯一 `AppState` 快照，再由 FramePump 调度、由唯一物理 writer（`TerminalSession`）每帧一次原子写入终端。**没有任何业务路径可以绕过这条链路直接写终端字节。**
+1. **主渲染链路**把运行时事件、用户输入和控制操作转成 `UIAction`。reducer 更新 `AppState`，FramePump 调度帧，终端会话提交输出。
 2. **统一渲染器是交互式 TTY 的强制生产路径，不是特性开关**：`chat_setup.go:206-245` 先对 legacy surface 建立物理写入栅栏，再挂载 `EnableUnifiedRendererGateway()`；factory 失败即 fail-closed 终止会话，**明确不回退直写**（`chat_setup.go:226-239`；`chat_ui_actor.go:225` 注释确认直写渲染器仅保留给测试）。
-3. **legacy 兼容层不能被整体删除，但大部分代码已"死而未删"**：
+3. **兼容层的不同职责需分别核对**。
    - `FixedBottomSurface` 在统一模式下已退化为**语义 facade + 几何/lease 桥**（约 40 个生产方法、约 700–900 行承重），物理写入被**单向栅栏**永久关闭；
    - 其物理写路径与 legacy `Apply`/`*Impl` 渲染孪生体（约 150 个方法、4000+ 行）在交互式统一模式下不可达，属于 fenced-dead（**物理绘制实现族已随 L3-2 删除、`surface.Apply` 已随 L3-3 删除，2026-10-08**；余 state-only `*Impl` 同步实现保留）；
    - 仍有 6 个测试专用方法属于内部清理项。
-4. **复活风险为零（当前代码面）**：栅栏一旦锁定，`SetPhysicalWritesEnabled(true)` 被拒绝（`fixed_bottom_surface.go:265-268`），fenced `writeOutput` 返回 `handled=true`（`:978-991`），调用方不会回退 raw stdout。唯一残余口是"绕过 `buildChatSession` 新建 surface"，当前不存在这种非测试构造。
+4. 当时的栅栏测试覆盖 `FixedBottomSurface` 自身的物理写入，不能证明其它终端出口均已受控。
 5. **移除建议**：按三类处理——A 必须保留（承重 facade / plain、win7、pipe 模式路径 / Ctrl+T pager / lease 与几何 / debug 观测）、B 先迁移后删除（fenced-dead 大块与模式相关路径，含前置条件）、C 可立即清理的小件；整体删除会直接破坏交互式会话。详见第 5 节。
 
 ---
@@ -30,7 +29,7 @@
 
 **IR-1 单一输入单元**：`ui/action.go:44-45` 约定所有 producer 必须 `Post(UIAction)`，不允许旁路直接改状态或写终端。
 
-### 2.2 收敛模型：单 reducer + FramePump + 单物理 writer
+### 2.2 主渲染路径中的 reducer、FramePump 与终端写入
 
 ```mermaid
 flowchart TB
@@ -46,7 +45,7 @@ flowchart TB
     FP --> PP[TerminalSessionPresenter]
     PP --> EX[TerminalSessionExecutor\n单飞执行]
     EX --> TS[TerminalSession\n每帧一次原子 Write]
-    TS --> TTY[唯一物理终端 writer]
+    TS --> TTY[终端输出]
     TS --> ACK[Ack / Failed / Deferred / Recovery] --> MB
 ```
 
@@ -71,7 +70,7 @@ flowchart TB
 1. 单一输入单元：所有 producer 必须 `Post(UIAction)`（`ui/action.go:44-45`）。
 2. 单 reducer、单 `AppState` 快照；`AppState` 是整帧语义/布局输入。
 3. 单 FramePump，每 key 替换式合并，定时器不落笔。
-4. 单物理 writer：`TerminalSession` 是唯一生产级终端字节出口；lease 也经同一 transport。
+4. 检查终端写入时，除了 `TerminalSession` 主路径，还要核对 lease 和特殊输出的旁路。
 5. 事件先编码为有稳定身份的 `RenderModel/ChangeSet`（顺序由数组位置决定，而非到达时间），再映射 Scene，再进 `AppState`。
 6. 终端失败保守处理：无法证明写入结果时 projection 标 unknown、停止盲重试，随后从 Scene/AppState 语义源恢复。
 7. fail-closed：gateway factory 失败 = 会话初始化失败，**无直写回退**（`chat_setup.go:226-239`）。
@@ -129,7 +128,7 @@ flowchart TB
 
 ## 4. 项目自身的迁移账本（文档与代码对照）
 
-统一渲染器的"终局规划"由 `docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md` 定义（自声明为唯一规范性终局；状态真源在其 §15.7/§15.8，而非早期历史章节）。与 legacy 移除直接相关的账本项：
+[早期统一渲染重构计划](../plan/aicli-tui-unified-render-architecture-refactor-plan.md)已降为历史注记。下面的阶段编号、基线和删除条件用于追溯当时的迁移过程。
 
 - **P0 债务账本**（§14.2）：AST 门禁 `TestChatInteractiveDirectWriterInventory` 基线为 **145 组 / 447 个调用点**，并明确它是**债务账本 + 回归护栏，不是 allowlist**；要求逐条分类、迁移后删除，基线只降不升。
 - **P8 终局**（§14.8）：删除生产 immediate renderer 与全部无主 terminal write；删除旧 scroll compensation / gap flags；killswitch 需在 ≥1 个稳定版本后才可删除。
@@ -137,7 +136,7 @@ flowchart TB
 - **逃生门状态**：`AICLI_TUI=legacy/plain/off` 回滚开关已删除（仅测试残留断言），与 `chat_setup.go:213-245` 的强制路径一致。
 - **`AICLI_SCENE_PRESENTER`** 仍随生产代码发布，最终目标是"Scene 权威覆盖全部可见内容后，标志本身失去意义并删除"（`aicli-tui-scene-presenter-convergence-design.md` §0，该文档已 superseded，仅作历史记录）。
 
-**文档过时点提示**：`docs/architecture/aicli-chat-unified-renderer-architecture.md` 是当前实现的最详细说明，但其代码基线为 2026-08-29，**早于上述 08-31 / 09-01 删除批次**；阅读其 §16 债务清单时，删除状态应以 unified plan §15.7/§15.8 与 owned-plan 切片 17/17 续为准。
+核实某段逻辑是否仍在使用时，请对照对应版本的源码和测试。下列历史清单不能直接作为删除依据。
 
 ---
 
@@ -187,13 +186,10 @@ legacy 层包含两个正交维度：**"在统一交互模式下是否可达"** 
 
 ## 6. 相关文档索引
 
-| 文档 | 角色 | 状态（2026-09-23） |
-| --- | --- | --- |
-| `../plan/aicli-tui-unified-render-architecture-refactor-plan.md` | 规范性终局与总规划 | 进行中；状态看 §15.7/§15.8 |
-| `../plan/aicli-tui-owned-render-simplification-plan.md`（+ implementation-guide） | 切片式收口与删除记录 | 切片 17/17 续已完成部分删除 |
-| `../analysis/aicli-tui-owned-render-simplification-plan-review.md` | 方案评审 | completed / post-cutover verified |
-| `../plan/aicli-tui-transcript-overlay-renderer-mode-plan.md` | Ctrl+T/overlay 子计划 | in progress（受统一架构约束） |
-| `../plan/aicli-tui-render-data-plane-codex-migration-plan.md` | 历史迁移记录 | P5.7 收尾待推进 |
-| `../plan/aicli-tui-scene-presenter-convergence-design.md` | Scene 收敛设计 | **superseded**（仅历史记录） |
-| `../architecture/aicli-chat-unified-renderer-architecture.md` | 当前实现最详细说明 | 基线 2026-08-29，早于 08-31/09-01 删除批次 |
+| 文档 | 作用 |
+| --- | --- |
+| [渲染器架构设计](../architecture/aicli-tui-renderer-architecture-design.md) | 规范性目标及约束 |
+| [统一渲染器架构与流程](../architecture/aicli-chat-unified-renderer-architecture.md) | 实现讲解，注意代码基线 |
+| [分批清理记录](../plan/aicli-tui-owned-render-simplification-plan.md) | 追溯删除批次与验证 |
+| [历史方案索引](../archive/README.md) | 已取代的渲染设计及原计划 |
 | 本文 | aicli 侧架构速览 + legacy 评估 | 2026-09-23 |
