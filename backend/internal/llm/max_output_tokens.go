@@ -51,6 +51,9 @@ type ModelMaxOutputTokens struct {
 	Source      string
 	Capped      bool
 	EnvOverride bool
+	// Implicit marks a local reservation, not a requested output length.
+	// A model or provider ceiling can clamp it without changing its origin.
+	Implicit bool
 }
 
 // ResolveModelMaxOutputTokens returns the model's native default/upperLimit
@@ -158,35 +161,27 @@ func ResolveRequestMaxTokens(
 		return resolved
 	}
 
-	defaultTokens := resolved.Default
+	if envValue, ok := readMaxOutputTokensEnv(); ok {
+		resolved.Default = minPositive(envValue, resolved.UpperLimit)
+		resolved.Source = "env_override"
+		resolved.EnvOverride = true
+		return resolved
+	}
+
+	resolved.Implicit = true
 	// reasoning 模型不套用付费 8k 槽位预留：思维链 token 与正文共用 completion
 	// 预算，8k 会让模型把预算全部花在推理上、以 finish_reason=length 返回
 	// reasoning-only（正文为空），这既不是模型退化也不是用户要的答案。显式请求
 	// 预算与 env 覆盖仍然优先，cap 只影响"未指定预算"的默认值；能力表未声明
 	// ReasoningModel 时保持原行为。
 	if isMaxTokensCapEnabled() && !(hasCapability && capability.ReasoningModel) {
-		capped := minPositive(defaultTokens, CappedDefaultMaxTokens)
-		if capped < defaultTokens {
+		if resolved.Default > CappedDefaultMaxTokens {
+			resolved.Default = CappedDefaultMaxTokens
 			resolved.Capped = true
 			resolved.Source = resolved.Source + "+capped_default"
 		}
-		defaultTokens = capped
 	}
 
-	if envValue, ok := readMaxOutputTokensEnv(); ok {
-		resolved.EnvOverride = true
-		if envValue > resolved.UpperLimit {
-			envValue = resolved.UpperLimit
-		}
-		if envValue > 0 {
-			resolved.Default = envValue
-			resolved.Source = "env_override"
-			resolved.Capped = false
-			return resolved
-		}
-	}
-
-	resolved.Default = defaultTokens
 	return resolved
 }
 

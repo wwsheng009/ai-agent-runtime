@@ -494,7 +494,7 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
 		cards := chatSessionModelCapabilities(session)
 		spec, _ := runtimellm.ResolveModelCapabilitySpec(session.Model, cards)
-		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, !budget.EnvOverride && providerLimit <= 0)
+		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, budget.Implicit)
 		config.Functions = runtimellm.BuildToolDefinitionsForRequest(req.Tools, protocol, session.Model, cards, false)
 	} else if len(req.Tools) > 0 {
 		builder := ensureFunctionCatalog(session).Builder(protocol)

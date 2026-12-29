@@ -1726,6 +1726,8 @@ func buildSkillsProviderConfigs(cfg *config.Config) map[string]*runtimellm.Provi
 			RequestsPerMinute:     provider.RequestsPerMinute,
 			StreamReadTimeout:     runtimellm.ProviderStreamReadTimeoutFromAgentConfig(cfg),
 			ResponseHeaderTimeout: runtimellm.ProviderResponseHeaderTimeoutFromAgentConfig(cfg),
+			// Preserve the same explicit Codex field policy as direct chat turns.
+			SupportsMaxOutputTokens: provider.SupportsMaxOutputTokens,
 		}
 	}
 

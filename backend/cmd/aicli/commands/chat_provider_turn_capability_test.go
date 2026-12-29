@@ -29,10 +29,15 @@ func TestAdapterRequestConfig_CodexLite(t *testing.T) {
 	require.NotContains(t, body, "max_output_tokens")
 	require.Equal(t, "additional_tools", body["input"].([]map[string]any)[0]["type"])
 	require.Equal(t, map[string]any{"effort": "xhigh", "context": "all_turns"}, body["reasoning"])
+	// max_token is an alias for the provider ceiling, not a per-turn budget.
 	s.Provider.MaxToken = 1000
+	require.NotContains(t, build(), "max_output_tokens")
+	t.Setenv("AICLI_MAX_OUTPUT_TOKENS", "2000")
 	require.Equal(t, 1000, build()["max_output_tokens"])
+	t.Setenv("AICLI_MAX_OUTPUT_TOKENS", "")
 	s.Provider.ModelCapabilities["local"] = config.ModelCapabilitySpec{UseResponsesLite: new(false)}
 	legacy := build()
+	require.Equal(t, 1000, legacy["max_output_tokens"])
 	require.Equal(t, "prompt", legacy["instructions"])
 	require.NotEmpty(t, legacy["tools"])
 	require.NotContains(t, legacy["reasoning"], "context")

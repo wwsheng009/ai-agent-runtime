@@ -11,12 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/llmtest"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
+	"gopkg.in/yaml.v3"
 )
 
 func responsesChat(server *llmtest.Responses, reuse bool) *ChatSession {
@@ -40,6 +42,96 @@ func TestSharedChatCodexFullReuse(test *testing.T) {
 
 func TestSharedChatCodexIncrementalReuse(test *testing.T) {
 	checkSharedChatCodexReuse(test, true)
+}
+
+func TestCodexLiteProviderLimitIsNotRequestBudget(t *testing.T) {
+	t.Setenv(llm.EnvMaxOutputTokens, "")
+	const providerName = "magpie_codex"
+	const configYAML = `
+providers:
+  items:
+    magpie_codex:
+      enabled: true
+      protocol: codex
+      default_model: pirten/gpt-6.3-astra
+      max_tokens_limit: 128000
+      codex:
+        supports_websockets: true
+      model_capabilities:
+        pirten/gpt-6.3-astra:
+          reasoning_model: true
+          prefer_websockets: true
+          max_context_tokens: 256000
+`
+	for _, tc := range []struct {
+		name        string
+		direct      bool
+		env         string
+		supportsMax *bool
+		wantSent    bool
+	}{
+		{name: "agent"},
+		{name: "direct", direct: true},
+		{name: "agent-explicit", env: "32000", wantSent: true},
+		{name: "direct-explicit", direct: true, env: "32000", wantSent: true},
+		{name: "agent-opt-in", supportsMax: new(true), wantSent: true},
+		{name: "direct-opt-in", direct: true, supportsMax: new(true), wantSent: true},
+		{name: "agent-disabled", env: "32000", supportsMax: new(false)},
+		{name: "direct-disabled", direct: true, env: "32000", supportsMax: new(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(llm.EnvAICLIMaxOutputTokens, tc.env)
+			server := llmtest.NewResponses(t, func(conn *websocket.Conn, index int) bool {
+				if index == 1 {
+					return conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"warm","status":"completed","output":[]}}`)) == nil
+				}
+				return conn.WriteMessage(websocket.TextMessage, llmtest.Completed(index)) == nil
+			})
+			var cfg agentconfig.Config
+			require.NoError(t, yaml.Unmarshal([]byte(configYAML), &cfg))
+			provider := cfg.Providers.Items[providerName]
+			require.Equal(t, 128000, provider.GetMaxTokensLimit())
+			provider.BaseURL = server.URL
+			provider.SupportsMaxOutputTokens = tc.supportsMax
+			cfg.Providers.Items[providerName] = provider
+			s := responsesChat(server, true)
+			defer s.codexResponses.Close()
+			s.ProviderName, s.Provider, s.Model = providerName, provider, provider.DefaultModel
+			s.Stream, s.ReasoningEffort = true, "xhigh"
+			ctx := agent.WithTurnID(t.Context(), "turn")
+			if !tc.direct {
+				p, err := llm.NewProvider(buildSkillsProviderConfigs(&cfg)[providerName])
+				require.NoError(t, err)
+				r := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: providerName})
+				defer r.Responses.Close()
+				require.NoError(t, r.RegisterProvider(providerName, p))
+				a := buildLocalChatAgent(s, &localChatRuntimeHost{Bootstrap: &bootstrap.Manager{}}, nil, "", "", "")
+				require.Equal(t, 32000, a.GetConfig().DefaultMaxTokens)
+				require.Equal(t, tc.env == "", a.GetConfig().InferredMaxTokens == 32000)
+				loop := agent.NewReActLoop(a, r, buildLocalChatLoopConfig(nil, s))
+				_, err = loop.RunWithSession(ctx, "check", s.RuntimeSession)
+				require.NoError(t, err)
+			} else {
+				executor := &aicliProviderTurnExecutor{session: s}
+				_, err := executor.Complete(ctx, chatcore.ProviderTurnRequest{
+					Session: sharedRequestSession(ctx, s), Stream: true, Messages: llmtest.History(0),
+				})
+				require.NoError(t, err)
+			}
+			require.Equal(t, [3]int{1, 2, 0}, server.Counts())
+			frames := server.Frames()
+			require.Equal(t, false, frames[0].Body["generate"])
+			require.Equal(t, "warm", frames[1].Body["previous_response_id"])
+			require.Equal(t, map[string]any{"context": "all_turns", "effort": "xhigh"}, frames[1].Body["reasoning"])
+			for i, frame := range frames {
+				value, present := frame.Body["max_output_tokens"]
+				require.Equal(t, tc.wantSent, present, "frame %d: max_output_tokens=%v", i, value)
+				if present {
+					require.Equal(t, float64(32000), value, "frame %d", i)
+				}
+			}
+		})
+	}
 }
 
 func TestSharedChatCodexWebSocketDefaults(t *testing.T) {

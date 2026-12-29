@@ -175,13 +175,12 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		_, envOverride := readMaxOutputTokensEnv()
 		implicitBudget = !envOverride
 	}
-	if input.MaxTokens > 0 || !metadataOmitsMaxTokens(metadata) {
+	if input.MaxTokens > 0 {
 		maxTokens = CapRequestMaxTokens(input.Protocol, input.Model, input.MaxTokens, capability, hasCapability, 0)
-		if maxTokens <= 0 {
-			resolved := ResolveRequestMaxTokens(input.Protocol, input.Model, 0, capability, hasCapability, 0)
-			maxTokens = resolved.Default
-			implicitBudget = !resolved.EnvOverride
-		}
+	} else if !metadataOmitsMaxTokens(metadata) {
+		resolved := ResolveRequestMaxTokens(input.Protocol, input.Model, 0, capability, hasCapability, 0)
+		maxTokens = resolved.Default
+		implicitBudget = resolved.Implicit
 	}
 
 	var identity adapter.CodexIdentityMetadata

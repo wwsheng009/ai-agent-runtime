@@ -616,9 +616,8 @@ func (p *Provider) GetAPIPath() string {
 	return p.APIPath
 }
 
-// GetMaxTokensLimit returns the preferred max-token budget for provider requests.
-// max_token is treated as the new preferred alias, while max_tokens_limit remains
-// as a backward-compatible fallback.
+// GetMaxTokensLimit returns the provider's output ceiling, not a per-request
+// budget. The max_token alias takes precedence over max_tokens_limit.
 func (p *Provider) GetMaxTokensLimit() int {
 	if p == nil {
 		return 0

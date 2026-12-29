@@ -125,6 +125,34 @@ func TestResolveRequestMaxTokens_ClampsOversizeExplicitBudget(t *testing.T) {
 	}
 }
 
+func TestResolveRequestMaxTokens_ReservationOrigin(t *testing.T) {
+	t.Setenv(EnvMaxOutputTokens, "")
+	capability := agentconfig.ModelCapabilitySpec{ReasoningModel: true}
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		requested int
+		env       string
+		want      int
+		implicit  bool
+	}{
+		{"provider ceiling", 128000, 0, "", 32000, true},
+		{"clamped reservation", 16000, 0, "", 16000, true},
+		{"explicit matching default", 128000, 32000, "", 32000, false},
+		{"explicit above ceiling", 16000, 32000, "", 16000, false},
+		{"env above ceiling", 16000, 0, "32000", 16000, false},
+		{"env without ceiling", 0, 0, "12000", 12000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvAICLIMaxOutputTokens, tc.env)
+			got := ResolveRequestMaxTokens("codex", "pirten/gpt-6.3-astra", tc.requested, capability, true, tc.limit)
+			if got.Default != tc.want || got.Implicit != tc.implicit || got.UpperLimit != tc.limit {
+				t.Fatalf("got %+v; want default=%d implicit=%t upperLimit=%d", got, tc.want, tc.implicit, tc.limit)
+			}
+		})
+	}
+}
+
 func TestResolveRequestMaxTokens_EnvOverrideWins(t *testing.T) {
 	t.Setenv(EnvMaxOutputTokens, "12000")
 	t.Setenv(EnvAICLIMaxOutputTokens, "")

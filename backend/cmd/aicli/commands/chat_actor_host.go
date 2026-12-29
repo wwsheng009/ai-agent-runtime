@@ -1815,9 +1815,8 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		RuntimeConfig: runtimeConfig,
 	})
 	if session != nil {
-		// Use the Claude Code-style capped request default, not the provider
-		// hard ceiling (max_tokens_limit). The ceiling still clamps via the
-		// LLM adapter request builder.
+		// Keep the resolved budget for local accounting even when Responses
+		// Lite omits the reservation from the wire request.
 		protocol := session.Provider.GetProtocol()
 		model := resolveLocalChatAgentModel(session, host)
 		providerLimit := session.Provider.GetMaxTokensLimit()
@@ -1832,7 +1831,7 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		resolved := runtimellm.ResolveRequestMaxTokens(protocol, model, 0, capability, hasCapability, providerLimit)
 		if resolved.Default > 0 {
 			agentConfig.DefaultMaxTokens = resolved.Default
-			if !resolved.EnvOverride && providerLimit <= 0 {
+			if resolved.Implicit {
 				agentConfig.InferredMaxTokens = resolved.Default
 			}
 		}
