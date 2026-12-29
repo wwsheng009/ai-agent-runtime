@@ -7,7 +7,7 @@
 关联文档:
 
 - 背景能力链路: `docs/codex/image-generation-capability-flow.md`
-- 上游迁移基线: `MIGRATION.md`、`docs/roadmap.md`
+- 上游迁移基线: `MIGRATION.md`、[2026-05-09 前端迁移评估](../archive/frontend-migration/roadmap-20260509.md)
 
 ## 1. 背景
 

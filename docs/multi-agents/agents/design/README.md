@@ -1,5 +1,7 @@
 # 多代理架构设计文档索引
 
+> **历史记录**。下文描述早期架构与当时的任务清单。当前实现请查 [Team 架构](../../../architecture/team-architecture.md)和 [Mailbox 运行机制](../../../architecture/agent-mailbox-runtime.md)。
+
 本文档总结了多代理系统设计过程中形成的重要架构思想与实施路线，帮助快速理解整体设计方向。
 
 ## 当前实现状态

@@ -12,7 +12,7 @@
 > - [aicli-event-stream-rendering-order-render-model-spec.md](./aicli-event-stream-rendering-order-render-model-spec.md)：RenderModel / Item 数据结构规格（TUI 侧统一编码器输出模型）
 > - [aicli-event-stream-rendering-order-todo.md](./aicli-event-stream-rendering-order-todo.md)：统一编码器实施状态（P1/P2 落地、P3 未完成）
 > - [aicli-event-stream-rendering-order-event-encoder-api-design.md](./aicli-event-stream-rendering-order-event-encoder-api-design.md) / [unified-encoder-plan.md](./aicli-event-stream-rendering-order-unified-encoder-plan.md) / [migration-roadmap.md](./aicli-event-stream-rendering-order-migration-roadmap.md)
-> - [docs/roadmap.md](../roadmap.md)：「提升消息区的 workflow 表达，补 inline tool steps、消息分组和更明确的运行轨迹展示」
+> - [2026-05-09 前端迁移评估](../archive/frontend-migration/roadmap-20260509.md)：「提升消息区的 workflow 表达，补 inline tool steps、消息分组和更明确的运行轨迹展示」
 
 ---
 
@@ -51,7 +51,7 @@ Workspace Chat 已具备完整 SSE 链路（后端逐 chunk flush、前端逐块
 | `aicli-event-stream-rendering-order-todo.md` | partial（P3 未完成） | 已固化的语义清单（乱序缓冲拼接、reasoning 独立索引、Tail 锚定）直接作为 web 版测试用例来源 |
 | `aicli-event-stream-rendering-order-unified-encoder-plan.md` | 方案 | 编码器 → ChangeSet → Scene 的分层思想，web 侧简化为 reducer → 快照 → 双投影 |
 | `aicli-event-stream-rendering-order-event-encoder-api-design.md` | 方案（§4.2 乱序语义文档待更新） | 接口设计参照 |
-| `docs/roadmap.md` | — | :351 明确「更明确的运行轨迹展示」为待办 |
+| [前端迁移评估](../archive/frontend-migration/roadmap-20260509.md) | — | 原文 明确「更明确的运行轨迹展示」为待办 |
 
 结论：**方案地基已存在**（TUI 规格 + chat 缺口分析），本方案是把「轨迹」作为 web 侧独立功能补齐，并复用 TUI 侧已固化的编码器语义，避免重新发明。
 

@@ -1,5 +1,7 @@
 # Profile 设计实施状态审计
 
+> **历史记录**。下文的加载顺序和缺口对应当时版本。现行规则见 [Profile 专题](../../profile/README.md)和[配置加载与保存](../../config/aicli-config-load-save.md)。
+
 > 日期：2026-03-16  
 > 范围：`docs/multi-agents/profile/` 下 3 份设计文档与当前仓库实现的对应情况  
 > 迁移说明（2026-03-30）：

@@ -1,5 +1,7 @@
 # Refactor Roadmap + Migration Strategy
 
+> **历史记录**。下文描述早期架构与当时的任务清单。当前实现请查 [Team 架构](../../../architecture/team-architecture.md)和 [Mailbox 运行机制](../../../architecture/agent-mailbox-runtime.md)。
+
 > Date: 2026-03-13  
 > Scope: `/api/agent/chat` (canonical) + `/api/skills/agent/chat` (compat) unification with multi‑agent target architecture  
 > Reference: `docs/multi-agents/plan/architecture.md` (Target Architecture)

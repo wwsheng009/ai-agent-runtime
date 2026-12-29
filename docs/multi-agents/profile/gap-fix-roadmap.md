@@ -1,12 +1,14 @@
 # Profile 后续实施路线图
 
+> **历史记录**。下文的加载顺序和缺口对应当时版本。现行规则见 [Profile 专题](../../profile/README.md)和[配置加载与保存](../../config/aicli-config-load-save.md)。
+
 > 日期：2026-03-15  
 > 前置文档：[`implementation-status.md`](implementation-status.md)  
 > 目标：将当前“已落地但未收尾”的 `profile` 体系推进到可稳定维护、可继续扩展的完成态
 >
 > 迁移说明（2026-03-30）：
 >
-> - 本文中的 runtime-owned 引用，如 `internal/api/skills/*`、旧 `internal/runtime/*`，当前应以 `E:\projects\ai\ai-agent-runtime\backend` 为准
+> - 本文中的 runtime-owned 引用，如 `internal/api/runtimeapi/*`、旧 `internal/runtime/*`，当前应以 `E:\projects\ai\ai-agent-runtime\backend` 为准
 > - 其中旧前缀 `internal/runtime/<subpkg>` 在独立 runtime 仓里通常已扁平化为 `internal/<subpkg>`
 > - 本文中的 Markdown 链接已改为优先指向 `backend/` 下的当前实现；个别文字标签仍保留历史命名以说明最初设计分层
 
@@ -80,7 +82,7 @@
 相关文件：
 
 - [`cmd/aicli/commands/chat_profile.go`](../../../backend/cmd/aicli/commands/chat_profile.go)
-- [`internal/api/skills/profile_support.go`](../../../backend/internal/api/skills/profile_support.go)
+- [`internal/api/runtimeapi/profile_support.go`](../../../backend/internal/api/runtimeapi/profile_support.go)
 
 本轮已完成：
 
@@ -106,7 +108,7 @@
 现状：
 
 - CLI 在 [`cmd/aicli/commands/chat.go`](../../../backend/cmd/aicli/commands/chat.go) 中叠加 sandbox
-- API 在 [`internal/api/skills/handler.go`](../../../backend/internal/api/skills/handler.go) 中叠加 sandbox
+- API 在 [`internal/api/runtimeapi/handler.go`](../../../backend/internal/api/runtimeapi/handler.go) 中叠加 sandbox
 
 本轮已完成：
 
@@ -146,7 +148,7 @@
 - [`internal/profile/resolver.go`](../../../backend/internal/profile/resolver.go)
 - [`internal/profile/resolved.go`](../../../backend/internal/profile/resolved.go)
 - [`cmd/aicli/commands/chat_setup.go`](../../../backend/cmd/aicli/commands/chat_setup.go)
-- [`internal/api/skills/handler.go`](../../../backend/internal/api/skills/handler.go)
+- [`internal/api/runtimeapi/handler.go`](../../../backend/internal/api/runtimeapi/handler.go)
 
 建议改动：
 
@@ -180,8 +182,8 @@
 
 候选接入点：
 
-- [`internal/api/skills/agent_context.go`](../../../backend/internal/api/skills/agent_context.go)
-- [`internal/api/skills/handler.go`](../../../backend/internal/api/skills/handler.go)
+- [`internal/api/runtimeapi/agent_context.go`](../../../backend/internal/api/runtimeapi/agent_context.go)
+- [`internal/api/runtimeapi/handler.go`](../../../backend/internal/api/runtimeapi/handler.go)
 - AICLI chat 的 system/context 初始化链
 
 验收标准：
@@ -220,7 +222,7 @@
 
 现有测试：
 
-- [`internal/api/skills/handler_test.go`](../../../backend/internal/api/skills/handler_test.go)
+- [`internal/api/runtimeapi/handler_test.go`](../../../backend/internal/api/runtimeapi/handler_test.go)
 
 仍建议新增：
 

@@ -1,5 +1,7 @@
 # 多代理设计对齐（基于 Skills Runtime）
 
+> **历史记录**。下文描述早期架构与当时的任务清单。当前实现请查 [Team 架构](../../../architecture/team-architecture.md)和 [Mailbox 运行机制](../../../architecture/agent-mailbox-runtime.md)。
+
 > 状态：2026-05-09
 > 目标架构：Multi-agent 位于 Skills Runtime 之上；当前实现已经具备 session-scoped child agent、Team orchestration、AgentControl task/mailbox/read-model 与 `aicli chat` 本地 actor-first orchestration。
 

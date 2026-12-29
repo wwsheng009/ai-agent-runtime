@@ -1,38 +1,26 @@
-# 自动化任务（Schedule）设计与实施方案
+# 自动化任务（Schedule）
 
-> 目录：`docs/automation-tasks/`
-> 参考系统：`E:\projects\ai\deepseek-harness`（下文简称 **dsh**）的 Schedule 子系统
-> 目标系统：本项目 `ai-agent-runtime`（Go，模块根 `backend/`）
-> 状态：分析方案（待评审），尚未实施
+从 Web 的 [`/runtime/schedule`](../../frontend/src/pages/schedule-page.tsx) 或 aicli TUI 的 `/schedule` 查看任务。自动化任务负责按时间触发工作，后台作业负责管理运行中的进程。涉及持续协作、任务依赖和 Worker 身份时，请参考 [Team 使用手册](../user-guide/team.md)。
 
----
+## 功能与接口
 
-## 1. 术语澄清（本项目内的三个"自动化"概念）
+| 需求 | 入口 |
+| --- | --- |
+| 创建、列出、更新、删除排期 | `schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete` |
+| 查询规则、任务和投递历史 | `GET /api/runtime/schedule/catalog`、`GET /api/runtime/schedule/list`、`GET /api/runtime/schedule/history` |
+| 暂停、恢复、立即执行 | `POST /api/runtime/schedule/pause`、`POST /api/runtime/schedule/resume`、`POST /api/runtime/schedule/run-now` |
+| 查看执行记录 | `GET /api/runtime/schedule/runs` |
+| 管理独立的后台作业 | `job_start`、`job_output`、`job_cancel`，见[后台作业 API](../skill_runtime/runtime_operations_api.md#background-jobs) |
 
-本项目同时存在三种容易混淆的"自动化"，本方案只针对第一种：
+工具可见性取决于宿主接入和会话策略。检查[工具目录与会话工具](../tools/tool-policy-wildcards.md#4-查询工具和分组)可区分“已注册”和“本会话可用”。立即执行请求被受理后，请在运行记录里确认结果。
 
-| 概念 | dsh 对应 | 本项目现状 | 工具命名 | 语义 |
-|---|---|---|---|---|
-| **自动化任务 / Schedule** | `packages/schedule`（`schedule` 服务 + `tool-schedule` + `ui-schedule`） | **缺失**（本方案新增） | `schedule_*`（`id` 参数） | 到点后在**原会话**投递一条提醒/后续消息；支持一次性、固定速率、每日、每周、cron |
-| **后台作业 / Jobs** | `packages/jobs`（`jobs` / `jobs-local` / `tool-jobs`） | 已有：`backend/internal/background` | 现状 `background_task`/`task_*`；**建议 canonical 改 `job_*`**（`job_id` 参数），`task_*` 保留兼容别名 | 长时进程的托管：启动、排队、监控、取消、恢复；不绑定"到点触发"语义 |
-| **工作流 / Workflow** | `packages/workflow`（`workflow` / `tool-workflow` / `workflow-ptc`） | 已有：`internal/team` / `internal/runsupervisor` / `internal/subagentbatch` | `team_run_create` / `team_run_start` / `team_task_*` 等 | 多 Agent 编排、任务依赖、持久 Team Run 协作 |
+## 实施与验证
 
-结论：**"自动化任务"在本项目（以及 dsh 源码/文档中）唯一指向 Schedule**，不应与后台作业或工作流混用同一命名空间。本方案采用独立的 `schedule_*` 工具族与独立存储/运行时。**注意 `task_*` 词根当前被三个域重载**（作业 / 团队 / 子代理），故建议后台作业改用 `job_*`、`task_*` 词根归还团队——详见 [`background-jobs-tool-surface-and-profile-governance.md`](./background-jobs-tool-surface-and-profile-governance.md) §2。
+[实施状态](implementation-status.md)汇总 P0–P4 的交付与验证，包括调度、存储、API、守护进程、Web 和 TUI。P5、P6 按具体机制和验证记录判断。排查时先看[调度逻辑](../../backend/internal/schedule/)、[宿主接线](../../backend/internal/schedulehost/)、[守护进程](../../backend/cmd/scheduled/)和 [HTTP 路由](../../backend/internal/api/runtimeapi/handler.go)。
 
----
+## 设计与评审记录
 
-## 2. 结论摘要（TL;DR）
-
-1. **可复用本项目的既有骨架**：新增 `internal/schedule` 领域层，复用现有 SQLite 存储、`internal/mesh` 租约、工具注册与会话投递通道（`internal/background` 的 CAS/状态机原则）。
-2. **三平面架构（2026-10-14 v1.1 修订：调度面角色化）**：**调度面 = mesh 可抢占角色**——daemon / runtime-server（可选 aicli）竞争 `schedule-scheduler` 租约，持租约者持定时器；daemon 仍是默认常驻成员与第一优先级；**控制面 = aicli/runtime-server**（create/list/update/delete，不持定时器）；**执行面 = 就近承接**（会话宿主进程内 → 目标节点 → HTTP delegate → embedded → mailbox）。任务不再要求"记得部署守护进程"这一前提；详见 [`mesh-scheduler-federation-design.md`](./mesh-scheduler-federation-design.md)。
-3. **六种规则**：`after`、`at`、`every`、`daily`、`weekly`、`cron`（五字段 Vixie 方言），时间语义按 dsh 口径：DST 缺口跳过、重叠取较早时点、停机只补发最近一次、cron 创建时规范化。
-4. **投递（就近优先，五级）**：L1 本进程 hub（`SubmitPromptAsync`）→ L2 目标节点（`mesh.Call`）→ L3 HTTP `delegate`（`submit_prompt` → 宿主执行）→ L4 `embedded`（内嵌执行栈自跑 turn，取 session 租约）→ L5 `mailbox`（持久 `trigger_turn` 兜底）。见 [`mesh-scheduler-federation-design.md`](./mesh-scheduler-federation-design.md) §3.3。
-5. **一致性**：单写者/CAS（对齐 `docs/background-job-lifecycle.md` 的 `state_version` 约定），`update` 采用完整记录 compare-and-set。
-6. **边界**：任务绑定创建会话；被委派子 Agent 的会话拒绝 `create/update`；会话归档需先停止活动任务。默认 `delegate` 需宿主在线；`embedded` 模式可**完全无人值守**（代价：daemon 体积/依赖增大、审批需预置拒绝）。
-
----
-
-## 3. 文档清单
+下表按原方案的主题保留索引。早期缺口、评审意见和命名建议反映成文时的情况。
 
 | 文档 | 内容 |
 |---|---|
@@ -50,13 +38,3 @@
 | [`automation-job-generality-design.md`](./automation-job-generality-design.md) | **自动化作业通用化设计**：`target` 执行上下文（session/workspace/headless）脱离会话绑定、Job=trigger+goal+plan+context+policy+state、作业级执行租约、headless 执行与结果回投、自然语言→规划→执行、J0–J4 分期 |
 | [`aicli-executor-reuse-design.md`](./aicli-executor-reuse-design.md) | **aicli 复用执行核（E3.4）详细设计**：两处 actor 工厂逐项差异核验（D1–D8）、`Deps` 差异映射、E3.4-0/a–c 分阶段、契约测试、开放问题 O1–O3；**完整性审查 G1–G7（含阻断级租约模式修正）与架构变更影响面** |
 | [`consistency-review.md`](./consistency-review.md) | **文档一致性复核**：链接/编号/术语/分期四类检查、17 处不一致修复清单、各轨分期编号（P/D/E/J/B/G）对齐 |
-| [`implementation-status.md`](./implementation-status.md) | **实施状态（P0）**：已交付文件映射、与设计的差异、验证命令、后续阶段 |
-| 本文件 | 术语澄清、结论摘要、索引 |
-
----
-
-## 4. 与现有文档的关系
-
-- [`../background-job-lifecycle.md`](../background-job-lifecycle.md) —— 后台任务生命周期；本方案的**存储与所有权原则**（一任务一 owner、CAS、终态不可逆、显式恢复）直接沿用其结论。
-- [`../plan/background-jobs-p0-plan-20260928.md`](../plan/background-jobs-p0-plan-20260928.md)、[`../plan/background-jobs-interactive-terminal-codex-alignment-plan-20261011.md`](../plan/background-jobs-interactive-terminal-codex-alignment-plan-20261011.md) —— 后台任务实施计划，可作为本方案实施节奏的参照。
-- [`../plan/frontend-deepseek-harness-gap-list.md`](../plan/frontend-deepseek-harness-gap-list.md) —— 本项目与 dsh 的能力差距清单，本方案是其中"自动化任务"一项的落地。

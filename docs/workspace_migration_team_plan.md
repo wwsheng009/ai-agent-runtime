@@ -1,5 +1,7 @@
 # 页面与 Workspace 结构迁移执行方案
 
+> **历史记录**。本文是 2026 年 3 月的前端迁移计划。后续方向见[路线图](roadmap.md)。
+
 更新时间：2026-03-31
 
 本文专门聚焦两个问题：
@@ -24,7 +26,7 @@
 
 ### 2.1 页面入口组成
 
-来源项目 landing 页入口在 [src/app/page.tsx](E:/projects/ai/deer-flow/frontend/src/app/page.tsx)。
+来源项目 landing 页入口在 `src/app/page.tsx`。
 
 页面结构非常直接：
 
@@ -61,7 +63,7 @@ src/app/page.tsx
   Footer
 ```
 
-这些 section 绝大多数都通过统一的 [src/components/landing/section.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/section.tsx) 包装，形成一致的节奏：
+这些 section 绝大多数都通过统一的 `src/components/landing/section.tsx` 包装，形成一致的节奏：
 
 - 外层 `section`
 - 居中 header
@@ -74,8 +76,8 @@ src/app/page.tsx
 
 来源 landing 页的共享布局模式有几个明显特征：
 
-1. `Header` 固定在顶部，带轻微毛玻璃和底部分隔线，见 [src/components/landing/header.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/header.tsx)。
-2. `Hero` 是真正的首屏视觉中心，使用全屏高度、居中标题、动态背景、主 CTA，见 [src/components/landing/hero.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/hero.tsx)。
+1. `Header` 固定在顶部，带轻微毛玻璃和底部分隔线，见 `src/components/landing/header.tsx`。
+2. `Hero` 是真正的首屏视觉中心，使用全屏高度、居中标题、动态背景、主 CTA，见 `src/components/landing/hero.tsx`。
 3. 下面的各个 section 通过统一 `Section` 组件控制标题区样式和纵向节奏。
 4. 页面整体更像“产品官网”，不是“文档站”或“控制台壳”。
 
@@ -100,26 +102,26 @@ src/app/page.tsx
 
 适合直接迁移或高强度参考的部分：
 
-- [src/components/landing/section.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/section.tsx)
+- `src/components/landing/section.tsx`
   - 这是典型的浏览器侧展示壳，平台耦合低。
-- [src/components/landing/sections/case-study-section.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/sections/case-study-section.tsx)
+- `src/components/landing/sections/case-study-section.tsx`
   - 其“案例卡片网格 + hover 视觉”适合迁移概念和局部实现，但链接逻辑需改。
-- [src/components/landing/sections/whats-new-section.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/sections/whats-new-section.tsx)
+- `src/components/landing/sections/whats-new-section.tsx`
   - 适合复用“功能矩阵展示”的结构思想。
-- [src/components/landing/sections/community-section.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/sections/community-section.tsx)
+- `src/components/landing/sections/community-section.tsx`
   - 属于低耦合 CTA 区块。
-- [src/components/landing/footer.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/footer.tsx)
+- `src/components/landing/footer.tsx`
   - 平台依赖很低。
 
 ### 2.6 哪些 landing 组件不适合直接迁移
 
 不适合直接搬运，或只能重写式迁移的部分：
 
-- [src/components/landing/header.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/header.tsx)
+- `src/components/landing/header.tsx`
   - 有 `env`、GitHub star 统计、服务端 fetch 再验证等来源项目上下文。
-- [src/components/landing/hero.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/hero.tsx)
+- `src/components/landing/hero.tsx`
   - 视觉可以借鉴，但依赖 `next/link`、自定义动画组件、mask 资源、背景组件，直接迁成本高。
-- [src/components/landing/progressive-skills-animation.tsx](E:/projects/ai/deer-flow/frontend/src/components/landing/progressive-skills-animation.tsx)
+- `src/components/landing/progressive-skills-animation.tsx`
   - 动画复杂、上下文重、实现体量大，适合最后阶段再评估，不适合作为当前迁移优先级。
 - `pathOfThread`、demo thread 资源、来源项目图片命名约定
   - 这些都与 Deer Flow 的 thread 与 demo 数据结构绑定。
@@ -130,10 +132,10 @@ src/app/page.tsx
 
 来源项目 workspace 的关键入口包括：
 
-- [src/app/workspace/layout.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/layout.tsx)
-- [src/app/workspace/page.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/page.tsx)
-- [src/app/workspace/chats/page.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/chats/page.tsx)
-- [src/app/workspace/chats/[thread_id]/page.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/chats/[thread_id]/page.tsx)
+- `src/app/workspace/layout.tsx`
+- `src/app/workspace/page.tsx`
+- `src/app/workspace/chats/page.tsx`
+- `src/app/workspace/chats/[thread_id]/page.tsx`
 
 这个结构说明来源项目的 workspace 不是单页，而是一个完整路由域：
 
@@ -144,7 +146,7 @@ src/app/page.tsx
 
 ### 3.2 workspace 的全局布局骨架
 
-来源项目真正的 workspace 外层壳在 [src/app/workspace/layout.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/layout.tsx)：
+来源项目真正的 workspace 外层壳在 `src/app/workspace/layout.tsx`：
 
 - `QueryClientProvider`
 - `SidebarProvider`
@@ -163,8 +165,8 @@ src/app/page.tsx
 
 sidebar 相关核心文件：
 
-- [src/components/workspace/workspace-sidebar.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/workspace-sidebar.tsx)
-- [src/components/workspace/workspace-header.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/workspace-header.tsx)
+- `src/components/workspace/workspace-sidebar.tsx`
+- `src/components/workspace/workspace-header.tsx`
 
 来源 sidebar 结构是：
 
@@ -178,7 +180,7 @@ sidebar 相关核心文件：
 
 ### 3.4 thread 页面主布局
 
-具体聊天页在 [src/app/workspace/chats/[thread_id]/page.tsx](E:/projects/ai/deer-flow/frontend/src/app/workspace/chats/[thread_id]/page.tsx)。
+具体聊天页在 `src/app/workspace/chats/[thread_id]/page.tsx`。
 
 它的主布局可概括为：
 
@@ -196,10 +198,10 @@ sidebar 相关核心文件：
 
 来源项目的消息区和制品区是分离的：
 
-- 消息区在 [src/components/workspace/messages/message-list.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/messages/message-list.tsx)
+- 消息区在 `src/components/workspace/messages/message-list.tsx`
 - 制品列表与详情在
-  - [src/components/workspace/artifacts/artifact-file-list.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/artifacts/artifact-file-list.tsx)
-  - [src/components/workspace/artifacts/artifact-file-detail.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/artifacts/artifact-file-detail.tsx)
+  - `src/components/workspace/artifacts/artifact-file-list.tsx`
+  - `src/components/workspace/artifacts/artifact-file-detail.tsx`
 
 来源设计重点是：
 
@@ -211,7 +213,7 @@ sidebar 相关核心文件：
 
 ### 3.6 workspace 输入区的结构
 
-输入区核心在 [src/components/workspace/input-box.tsx](E:/projects/ai/deer-flow/frontend/src/components/workspace/input-box.tsx)。
+输入区核心在 `src/components/workspace/input-box.tsx`。
 
 来源输入区不是一个简单 textarea，而是完整的 prompt input 系统，带有：
 
@@ -223,15 +225,15 @@ sidebar 相关核心文件：
 - stop / submit 控制
 - 新线程欢迎态
 
-这部分功能明显比当前 Vite 前端的 [src/components/workspace/message-composer.tsx](E:/projects/ai/ai-agent-runtime/frontend/src/components/workspace/message-composer.tsx) 丰富得多。
+这部分功能明显比当前 Vite 前端的 [src/components/workspace/message-composer.tsx](../frontend/src/components/workspace/message-composer.tsx) 丰富得多。
 
 ## 4. 当前 Vite 前端的对应结构
 
 当前项目前端的页面骨架在：
 
-- [src/App.tsx](E:/projects/ai/ai-agent-runtime/frontend/src/App.tsx)
-- [src/pages/landing-page.tsx](E:/projects/ai/ai-agent-runtime/frontend/src/pages/landing-page.tsx)
-- [src/pages/workspace-page.tsx](E:/projects/ai/ai-agent-runtime/frontend/src/pages/workspace-page.tsx)
+- [src/App.tsx](../frontend/src/App.tsx)
+- [src/pages/landing-page.tsx](../frontend/src/pages/landing-page.tsx)
+- [src/pages/workspace-page.tsx](../frontend/src/pages/workspace-page.tsx)
 
 当前结构特点：
 
@@ -243,7 +245,7 @@ sidebar 相关核心文件：
   - 中栏消息面
   - 右栏 artifact rail
 
-workspace 三栏外壳在 [src/components/workspace/workspace-shell.tsx](E:/projects/ai/ai-agent-runtime/frontend/src/components/workspace/workspace-shell.tsx)。
+workspace 三栏外壳在 [src/components/workspace/workspace-shell.tsx](../frontend/src/components/workspace/workspace-shell.tsx)。
 
 ## 5. 来源 workspace 与当前 workspace 的关键差异
 

@@ -38,7 +38,7 @@
 
 ## 验收证据
 
-- Backend：`backend/internal/api/skills/harness_handlers.go`（+ tests）
+- Backend：`backend/internal/api/runtimeapi/harness_handlers.go`（+ tests）
 - Frontend：
   - `frontend/src/components/workspace/settings/harness-settings-page.tsx`
   - `frontend/src/hooks/workspace/use-harness-control-plane.ts`

@@ -1,5 +1,7 @@
 # AICLI Profile Loading Flow (Single vs Multi‑Agent)
 
+> **历史记录**。下文的加载顺序和缺口对应当时版本。现行规则见 [Profile 专题](../../profile/README.md)和[配置加载与保存](../../config/aicli-config-load-save.md)。
+
 > Status: design validation  
 > Date: 2026-03-13  
 > Scope: profile‑based aicli chat; current runtime behavior
