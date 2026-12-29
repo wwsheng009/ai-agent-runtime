@@ -31,7 +31,7 @@ Recommended entry points:
 - [deepseek-harness-session-transfer.md](./deepseek-harness-session-transfer.md)
   - DeepSeek Harness compatibility and implementation notes: versioned v4 JSONL/event-log model, zstd multi-frame storage, surface fold and compaction replacement semantics, official `/export` ZIP import path, v0–v3 migration boundary, native v4 bundle export, workspace/projection-cache notes, and remaining `--apply` gates.
 - [agents.md](./agents.md)
-  - Portable AgentDefinition, `aicli chat --agent` (with or without profile), `spawn_agent.agent_type` defaults, `aicli agent stdio` ACP host, agents three-layer meanings, and difference from skill `openai.yaml`.
+  - Portable AgentDefinition, `aicli chat --agent` (with or without profile), `subagent_spawn.agent_type` defaults, `aicli agent stdio` ACP host, agents three-layer meanings, and difference from skill `openai.yaml`.
 - [profiles.md](./profiles.md)
   - Runtime profile guide (`profile.yaml` + `agents/`): schema fields and narrow-only semantics, the `agent.yaml` tools-shape constraint (profile parser vs portable agentdef — keep tool policy in `profile.yaml` `agents.<id>.tools` or `agents/<id>/tools/policy.yaml`), new chat selection precedence (`--profile` > last workspace choice > `profiles.default_profile`), `aicli profile list/show/validate/create` usage and exit codes, validation error/warning split, and the single-point token estimation.
 - [../profile/README.md](../profile/README.md)
@@ -52,14 +52,14 @@ Recommended entry points:
 - [../review/aicli-micro-web-client-plan-review.md](../review/aicli-micro-web-client-plan-review.md)
   - Review of the micro web client plan: code-reference verification, risk assessment, and Phase 1 implementation checklist.
 - [windows7.md](./windows7.md)
-  - Windows 7 end-user installation, isolated configuration/session paths, console/IME modes, and troubleshooting.
+  - Windows 7 end-user installation, shared user config and session database, Win7 runtime settings, console/IME modes, and troubleshooting.
 - [windows7-build.md](./windows7-build.md)
   - Developer build and verification recipe for the Go 1.21.4 `win7compat` binaries and release bundle.
 
 Related runtime docs:
 
 - [tui-render-architecture.md](./tui-render-architecture.md)
-  - aicli TUI render architecture and legacy-layer assessment: event-driven convergence (SSE / user input / control plane → single action mailbox → single reducer → FramePump → single physical writer), the `FixedBottomSurface` semantic facade with its one-way physical-write fence, and the keep / migrate-then-delete / clean-up classification for the legacy compatibility layer.
+  - TUI 渲染链路与历史兼容层评估。目标架构和写入边界见[渲染器规范](../architecture/aicli-tui-renderer-architecture-design.md)。
 - [../skill_runtime/aicli_skills_usage.md](../skill_runtime/aicli_skills_usage.md)
   - How `aicli` / `aicli chat` exposes and routes skills (default-enabled, top-k, exec disable-tools false negatives).
 - [../plan/grok-harness-productization-implementation-plan.md](../plan/grok-harness-productization-implementation-plan.md)

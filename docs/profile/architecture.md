@@ -22,7 +22,7 @@ profile 是**会话装配期的输入**：它在一次会话（和每个 turn �
                     └───────┬───────────────┬───────────────┬──────┘
                             │               │               │
         ┌───────────────────▼──┐   ┌────────▼────────┐  ┌───▼─────────────────┐
-  消费  │ cmd/aicli（CLI/TUI） │   │ api/skills      │  │ frontend（设置页/   │
+  消费  │ cmd/aicli（CLI/TUI） │   │ api/runtimeapi  │  │ frontend（设置页/   │
         │ 启动装配 + /profile  │   │ REST + 会话切换 │  │ composer，只读展示）│
         └──────────────────────┘   └─────────────────┘  └─────────────────────┘
 ```
@@ -60,7 +60,8 @@ profile 是**会话装配期的输入**：它在一次会话（和每个 turn �
 | --- | --- |
 | `cmd/aicli/commands/profile.go` | `aicli profile` 命令组入口 |
 | `profile_list.go` / `profile_show.go` / `profile_validate.go` / `profile_create.go` / `profile_export.go` / `profile_import.go` | 各子命令 |
-| `chat_profile_command.go` | TUI `/profile` 命令面（分派子命令；不做第二套切换逻辑） |
+| `chat_profile.go` / `chat_preferences.go` | 新聊天选择 Profile、读取工作区偏好、启动成功后保存 |
+| `chat_profile_command.go` | TUI `/profile` 命令分派、切换后的工作区偏好更新 |
 | `chat_profile_switch.go` / `chat_profile_summary.go` / `chat_profile_overlay.go` | 切换执行核心与报告、启动摘要、覆盖层 |
 | `chat_profile_lifecycle*.go` | `create/duplicate/save-as/rename/move/delete/export/import` 的会话内入口 |
 | `chat_profile_resume.go` / `chat_profile_editor.go` / `chat_profile_completion.go` | resume 恢复绑定、`$EDITOR`、补全 |
@@ -69,11 +70,11 @@ profile 是**会话装配期的输入**：它在一次会话（和每个 turn �
 
 | 位置 | 内容 |
 | --- | --- |
-| `internal/api/skills/profiles_handlers.go` | 路由注册与端点族注释（**端点表的事实来源**） |
+| `internal/api/runtimeapi/profiles_handlers.go` | 路由注册与端点族注释（**端点表的事实来源**） |
 | `profiles_store.go` | 列表/解析视图数据 + `project_binding` 填充 + `is_bound` 标注 |
 | `profiles_write_handlers.go` | 写回（PUT，含 `expected_mtime` 冲突检测）、`apply`、`default` |
 | `profiles_lifecycle_handlers.go` / `profiles_transfer_handlers.go` / `profiles_saveas_handlers.go` | 重命名/移动/删除、导入导出、从会话固化 |
-| `session_profile_switch.go` | **唯一会话切换执行核心** `applySessionProfileSwitch` 与 Switch Report |
+| `session_profile_switch.go` | REST 会话切换 `applySessionProfileSwitch` 与 Switch Report |
 | `profile_support.go` / `profiles_view_groups.go` | workspace/binding 一致性适配、视图分组 |
 | `frontend/src/types/runtime/profiles.ts`、`api/runtime/profiles/*` | 类型与 API 归一化（旧响应缺字段按 `null` 兼容） |
 | `frontend/.../sections/modes/profiles*.tsx`、`profiles/*card*.tsx` | 设置页列表/编辑器/生命周期对话框/项目绑定卡片/信任提示 |
@@ -140,16 +141,17 @@ agents/<id>/workspace/workspace.yaml ──▶ WorkspaceSpec（可选）
 
 ### 5.1 装配
 
-- 启动期：`--profile <ref>` / `profiles.default_profile` / `--profile auto` 解析出具体 profile →
-  `Resolve` → 用生效面装配 agent（工具面、技能、MCP、提示词、路径）。
+- 终端新聊天：`resolveChatStartupProfileState` 优先使用 `--profile`，其次读取工作区偏好，最后采用 `profiles.default_profile`。恢复会话或单独指定 `--agent` 时跳过工作区 Profile。
+- 启动成功后，`persistChatStartupPreferences` 只记录用户显式指定的非 `auto` Profile，不把父目录继承值、配置默认值或自动路由结果写成本地选择。
 - 会话绑定：解析结果写入会话身份（`sessionmeta.ProfileRef` 及展示用字段），启动摘要与 `/profile status` 读同一来源。
 - 子会话：spawn 时按 FR-9/D8 在装配点**快照**父会话的 profile 绑定（`sessionmeta.CopyProfileBinding`），
   父会话未绑定时是 no-op（零变化）。
 
-### 5.2 会话内切换（唯一执行核心）
+### 5.2 会话内切换与工作区偏好
 
-所有会话内切换（TUI `/profile use`、Web composer `/profile <ref>`、REST `POST /profiles/{ref}/apply`）
-都走 `applySessionProfileSwitch`：
+终端的 `/profile use` 和 `/profile pick` 通过 `applyRuntimeProfileSwitch` 切换会话。成功后，`rememberChatProfileSelection` 把选择写入会话所属工作区的 `chat-prefs.yaml`。`/profile off` 解除绑定并清除本地选择。子代理会话和 `/profile reload` 不触发自动保存。偏好保存失败仅告警，不撤销已完成的切换。
+
+Web composer `/profile <ref>` 和 REST `POST /profiles/{ref}/apply` 只切换目标会话，不修改终端工作区偏好。服务端流程如下：
 
 ```
 用户显式切换
@@ -257,8 +259,7 @@ profile: coding
 | DELETE | `/api/runtime/profiles/{ref}` | 删除（引用检查 + `?force=true`） |
 | GET | `/api/runtime/profiles/{ref}/references` | 只读引用清单 |
 
-会话内切换另走 `POST /api/runtime/sessions/{id}/runtime/commands`（`type=set_profile`），与 CLI/TUI
-共用 `applySessionProfileSwitch`。
+会话内切换另走 `POST /api/runtime/sessions/{id}/runtime/commands`（`type=set_profile`），与 REST `apply` 端点共用 `applySessionProfileSwitch`。
 
 ---
 
@@ -268,7 +269,7 @@ profile: coding
 | --- | --- |
 | 启动摘要 | 当前 profile、来源、生效面摘要、被扣留的提示词提示 |
 | `/profile status` | ref、来源、路由归因（`auto → <profile>`）、生效摘要 |
-| Switch Report | §5.3；CLI/TUI/Web 回执同源 |
+| Switch Report | §5.2–5.3；TUI 和 Web 分别报告会话切换结果 |
 | 用量与元数据 | 会话元数据记录 profile 绑定（`ProfileRef` 及展示字段），spawn 快照继承 |
 | 前端 | 设置页列表/卡片自带 `source/layer/valid/error/prompt_suppressed`；`/web/api` 调试端点可回读会话状态 |
 
@@ -281,7 +282,7 @@ profile: coding
 | 解析/合并/校验/层发现/绑定 | `backend/internal/profile/*_test.go`（含 `binding_test.go`、层发现 workspace 变体） |
 | 信任门控 | `backend/internal/foldertrust/*_test.go`、`prompts_gate` 相关测试 |
 | CLI/TUI 命令面与切换 | `backend/cmd/aicli/commands/`（`TestProfile*`、`TestChatWebInvoke*`、profile 生命周期测试） |
-| REST + 多 workspace | `backend/internal/api/skills/profiles_*_test.go`、`session_profile_inheritance_test.go` |
+| REST + 多 workspace | `backend/internal/api/runtimeapi/profiles_*_test.go`、`session_profile_inheritance_test.go` |
 | 模板/样例一致性 | `backend/internal/profile/consistency_test.go`（模板渲染后可解析 + 样例符合当前 schema） |
 | 前端 | `frontend/src/**/profiles*.test.tsx`、`composer-profile-options.test.ts`、`use-composer-command-executor.profile*.test.tsx` |
 | 端到端（独立进程） | `artifacts/profile-io-e2e/`（harness + report）、`docs/e2e/debug-guide.md` |

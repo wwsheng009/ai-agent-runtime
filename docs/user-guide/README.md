@@ -82,7 +82,7 @@
 - **工具与工作区**：文件读写、搜索、shell、patch；权限审批与策略
 - **Provider 接入**：OpenAI 兼容协议、Codex OAuth；`aicli login` 交互/非交互登录
 - **Skills / MCP**：将 skills 暴露为可调用能力；接入 MCP server 扩展工具面
-- **多 Agent**：portable agent 定义、`spawn_agent` 子会话、team 任务编排
+- **多 Agent**：portable agent 定义、`subagent_spawn` 子会话、team 任务编排
 - **HTTP + Web**：runtime-server 提供 `/api/agent/chat`、`/api/runtime/*`；前端工作台管理会话与 team
 
 ---
@@ -110,7 +110,7 @@ aicli version        # 显示版本信息
 Get-Command aicli    # Windows 确认 PATH
 ```
 
-**源码安装**（需要 Go 1.24+）
+**源码安装**（需要 Go 1.26.0+）
 
 ```bash
 git clone https://github.com/wwsheng009/ai-agent-runtime.git
@@ -132,7 +132,7 @@ go build -o dist/runtime-server.exe ./cmd/runtime-server
 #### 使用构建脚本
 
 ```powershell
-# 主构建（Windows 主线）
+# 主构建（先按 §2.3 生成 frontend/dist，或加 -EmbedPlaceholder 仅嵌入占位页）
 pwsh -File ./scripts/build.ps1 -Target windows -Tools runtime-server -Version v1.0.0
 
 # Win7 兼容构建
@@ -145,10 +145,10 @@ pwsh -File ./scripts/build.ps1 -Target win7 -Tools runtime-server -Version win7-
 
 ```bash
 # 前台启动（开发调试）
-./backend/dist/runtime-server.exe serve --listen 127.0.0.1:8101 --config backend/configs/runtime.yaml
+./backend/dist/runtime-server.exe serve --listen 127.0.0.1:8101
 
 # 后台启动（生产）
-./backend/dist/runtime-server.exe start --listen 127.0.0.1:8101 --config backend/configs/runtime.yaml --wait 30s
+./backend/dist/runtime-server.exe start --listen 127.0.0.1:8101 --wait 30s
 ```
 
 ### 2.3 部署 Web 控制台
@@ -166,7 +166,11 @@ pwsh -File ./scripts/build.ps1 -Target win7 -Tools runtime-server -Version win7-
    pnpm build
    ```
 
-3. 启动 runtime-server 时自动嵌入前端产物（`frontend/dist` 中的 `index.html` 等资源会被 stage 到 `backend/internal/webui/dist`，编译进二进制）。
+3. 从仓库根目录运行 [构建脚本](../../scripts/build.ps1)，把 `frontend/dist` 暂存到 `backend/internal/webui/dist` 后编译进二进制。前端有变化时需要重新构建服务，单独重启不会嵌入新文件。
+
+   ```powershell
+   pwsh -File ./scripts/build.ps1 -Target windows -Tools runtime-server -Version dev
+   ```
 
 > 构建时可用 `-EmbedPlaceholder` 跳过前端嵌入，仅放入占位符；可用 `-KeepEmbeddedWebUI` 保留现有嵌入资源。
 
@@ -178,10 +182,10 @@ pwsh -File ./scripts/build.ps1 -Target win7 -Tools runtime-server -Version win7-
 
 | 配置文件 | 用途 | 默认路径 |
 |----------|------|----------|
-| `config.yaml` | aicli 全局配置 | `~/.aicli/config.yaml` |
-| `aicli.yaml` | aicli CLI 配置 | `~/.aicli/aicli.yaml` |
-| `runtime.yaml` | runtime-server 配置 | `backend/configs/runtime.yaml` |
-| `runtime.win7.yaml` | Win7 构建的 runtime-server 配置 | `backend/configs/runtime.win7.yaml` |
+| `config.yaml` | aicli 与 runtime-server 的引导配置 | 用户层 `~/.aicli/config.yaml`，项目层 `./.aicli/config.yaml` |
+| `aicli.yaml` | 兼容旧版引导配置名 | `./aicli.yaml` |
+| `runtime.yaml` | 标准版运行参数 | `~/.aicli/runtime.yaml` |
+| `runtime.win7.yaml` | Win7 版运行参数 | `~/.aicli/runtime.win7.yaml` |
 
 ### 3.2 runtime.yaml 配置详解
 
@@ -235,20 +239,21 @@ sessionRuntime:
 
 ### 3.3 配置搜索路径
 
-runtime-server 按以下顺序搜索配置文件：
+**引导配置**由 `runtime-server serve --config <路径>`（简写 `-c`）显式选定。省略时，默认按以下顺序从低到高合并，同名设置由高层覆盖。
 
-1. `--config` 或 `-c` 参数指定的路径
-2. 环境变量（如 `RUNTIME_CONFIG_PATH`）
-3. 默认搜索路径中的 `runtime.yaml` 或 `runtime-server.yaml`
+1. `./configs/config.yaml`
+2. `./config.yaml`
+3. `./aicli.yaml`
+4. `~/.aicli/config.yaml`
+5. `./.aicli/config.yaml`
+
+`AICLI_CONFIG_MERGE=off` 时只取优先级最高的现存文件。层级定义见 [ConfigLayerStack](../../backend/internal/agentconfig/config_layers.go)。
+
+**运行参数**单独加载。需要指定文件时，在引导配置的 `skills_runtime.config_file` 中填写绝对路径。否则 [runtime-server](../../backend/cmd/runtime-server/main.go) 的进程级配置只读用户层，文件缺失时使用内置默认值。工作区的 shell 设置按会话解析，服务启动目录下的项目设置不会成为所有工作区的运行参数。仓库的 `backend/configs/runtime*.yaml` 可用作示例。详见[配置加载与保存](../config/aicli-config-load-save.md)。
 
 ### 3.4 会话存储模式
 
-当前使用 **共享直连模式**：
-
-- runtime-server 与 aicli 进程直接共用同一个主数据库（`session_history.sqlite`）
-- SQLite WAL 与 `busyTimeout` 保证多进程并发访问安全，不再复制任何数据库副本
-
-> 历史版本曾使用 Read-Replica 模式（runtime-server 读取每 30s 全量同步的副本数据库），该机制已移除；旧配置中的 `replicaSource` / `replicaSyncInterval` 字段会被忽略。
+同一用户下，标准版、Win7 版、aicli 和 runtime-server 默认共同读写 `~/.aicli/sessions/session_history.sqlite`。SQLite 用 WAL 和 `busyTimeout` 协调并发访问。旧版定时复制机制已移除。
 
 ---
 
@@ -264,8 +269,8 @@ runtime-server serve --help
 # 前台启动（默认监听 :8101）
 runtime-server serve
 
-# 指定配置文件和监听地址
-runtime-server serve -c backend/configs/runtime.yaml --listen 127.0.0.1:8101
+# 显式选择已有的引导配置（Bash）
+runtime-server serve -c "$HOME/.aicli/config.yaml" --listen 127.0.0.1:8101
 
 # 启用 pprof 诊断
 runtime-server serve --pprof
@@ -288,24 +293,26 @@ runtime-server 内置嵌入式 Web 前端，启动后访问：
 http://localhost:8101/
 ```
 
-前端入口：
-- 会话列表：`/workspace/sessions/`
-- 运行时监控：`/workspace/runtime/`
-- Team 管理：`/workspace/teams/`
+常用页面见 [前端路由](../../frontend/src/App.tsx)。
+
+- 会话列表 `/workspace/sessions`
+- 运行配置 `/runtime/config`
+- 技能管理 `/runtime/skills`
+- 自动化任务 `/runtime/schedule`
+- 服务日志 `/logs`
 
 ### 4.3 健康检查
 
 ```bash
 # HTTP 健康检查端点
 curl http://localhost:8101/api/runtime/health
-
-# 预期响应示例（JSON）
-{"status":"ok","version":"v1.0.0","uptime":"1h30m"}
 ```
+
+成功响应包含 `runtime` 和 `health`。若收到 HTTP 403，请检查管理权限，详见[治理说明](../skill_runtime/governance_api_guide.md)。
 
 ### 4.4 日志
 
-runtime-server 日志输出到 stderr，默认采用结构化日志（zap）。可通过环境变量 `AICLI_LOG_LEVEL` 控制日志级别（`debug`、`info`、`warn`、`error`）。
+前台运行时先看终端输出，再检查 `~/.aicli/logs/runtime-server.log` 或部署所指定的日志路径。也可以通过[日志 API](../skill_runtime/runtime_operations_api.md#runtime-logs)查询。
 
 ---
 
@@ -342,9 +349,9 @@ aicli version
 
 - **Portable Agent**：通过 `aicli chat --agent <definition>` 使用自定义 agent 定义
 - **Team 编排**：runtime-server 支持 team 任务创建、分派与结果汇总
-- **子 Agent**：`spawn_agent` 工具可创建子会话，`spawn_subagents` 并行执行独立子任务
+- **子 Agent**：`subagent_spawn` 工具可创建子会话，`subagent_spawn_batch` 并行执行独立子任务
 
-> 详细说明见 [docs/multi-agents/README.md](../multi-agents/README.md)。
+> 参见[子会话与 Mailbox](../architecture/agent-mailbox-runtime.md)、[便携 Agent 定义](../aicli/agents.md)和 [Team 使用手册](team.md)。
 
 ### 5.4 Skills / MCP
 
@@ -367,20 +374,13 @@ for f in glob.glob(os.path.expanduser('~/.aicli/sessions/*.sqlite')):
 "
 ```
 
-#### 手动同步副本
+#### 查找缺失的历史与迁移数据库
 
-当 replica 落后时，可重启 runtime-server 触发全量同步。重启不会丢失数据，启动时自动从主库同步。
+历史列表不一致时，先核对各进程的运行账户、`sessions.dir` 和 `sessions.storePath`。重启服务不会同步两份不同的数据库。
 
-#### 迁移数据库
-
-如果需要迁移会话数据到新位置：
-
-```bash
-# 停止 aicli 和 runtime-server
-# 复制数据库文件
-cp ~/.aicli/sessions/session_history.sqlite /new/path/session_history.sqlite
-# 更新 runtime.yaml 中的 storePath 和 replicaSource
-```
+1. 确认所有使用原库的进程都已正常退出。保留原库，用 SQLite 的 `.backup` 命令生成一致性备份。若有未合并的 WAL 数据，单独复制 `.sqlite` 文件会遗漏记录。
+2. 在新位置验证备份，确认 `PRAGMA integrity_check` 返回 `ok`。在各端实际加载的运行配置中把 `sessions.storePath` 指向同一个新文件，建议使用绝对路径。Win7 与标准版的运行配置文件名不同。
+3. 启动后从 CLI 和 Web 分别核对历史，确认两端都能看到新会话，再处理旧库。详见[存储维护](../aicli/storage-maintenance.md)。
 
 ---
 
@@ -546,12 +546,7 @@ pwsh -File ./scripts/build.ps1 -Target windows -Tools all -Version v2.0.0
 
 ### 8.2 升级数据库
 
-数据库 schema 向前兼容，升级二进制后无需迁移。如需迁移历史数据：
-
-```bash
-# 停止所有进程 → 备份数据库 → 启动新版本
-cp ~/.aicli/sessions/session_history.sqlite ~/.aicli/sessions/session_history.sqlite.bak
-```
+升级前先按 [§5.5 数据库运维](#55-数据库运维) 备份会话库，保留原配置和旧版本。启动后核对历史与读写结果。
 
 ### 8.3 卸载
 
@@ -581,7 +576,7 @@ make uninstall-aicli
 | 运行时 / Skills / Multi-agent | [docs/README.md](../README.md) |
 | 开发指南 | [docs/development-guidelines.md](../development-guidelines.md) |
 | Skills 运行时 | [docs/skill_runtime/README.md](../skill_runtime/README.md) |
-| Multi-agent | [docs/multi-agents/README.md](../multi-agents/README.md) |
+| 多 Agent | [子 Agent 与 Mailbox](../DEMO_AGENTS.md) · [Team](team.md) |
 | SSH/SFTP 客户端 | [docs/tools/ssh-sftp-clients-usage.md](../tools/ssh-sftp-clients-usage.md) |
 
 ---

@@ -78,7 +78,7 @@ aicli exec -P nvidia -m gpt-4.1 "生成变更摘要"
 aicli exec --profile dev "检查当前实现"
 aicli exec --profile ./profiles/dev --agent reviewer "审查代码"
 # portable agentdef（无需 profile；与 aicli chat --agent 同源 discovery）
-aicli exec --agent explore --enable-tools "Locate the spawn_agent entrypoint"
+aicli exec --agent explore --enable-tools "Locate the subagent_spawn entrypoint"
 ```
 
 说明：

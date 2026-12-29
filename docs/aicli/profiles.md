@@ -12,7 +12,7 @@
 
 ---
 
-## 1. 目录结构
+## 1. 目录结构与启动方式
 
 ```
 <profile-root>/
@@ -27,18 +27,30 @@
         └── workspace/workspace.yaml  # 可选：workspace 级 provider/model/tools 覆盖
 ```
 
-新聊天的选择优先级：`--profile` > 工作区上次选择 > `profiles.default_profile`（可经
+### 启动、切换与自动记忆
+
+终端新聊天的选择优先级：`--profile` > 工作区上次选择（可继承父目录）> `profiles.default_profile`（可经
 `DEFAULT_PROFILE` 环境变量提供）> 无 profile。
 
 例如在项目 A 运行一次 `aicli --profile solo`，以后在 A 直接运行 `aicli` 就会使用
 `solo`。TUI 中 `/profile use <名称>` 或 `/profile pick` 成功后也会记住选择，不必再
-`/profile save --to workspace`。`/profile off` 解除当前绑定并清除本目录的选择；
+`/profile save --to workspace`。`/profile off` 解除当前绑定并清除本工作区的选择；
 下次新建聊天会重新继承父目录偏好或配置默认值。
 
 选择保存在 `~/.aicli/workspace/<hash>/chat-prefs.yaml` 的 `aicli.chat.default_profile`，
 不改项目文件或全局配置。工作区记录失效时会告警并回退；显式指定无效名称仍会报错。
 恢复旧会话、单独指定 `--agent`、`exec` 和 `agent stdio` 不套用聊天工作区的 profile。
 `--profile auto` 不会替换已记住的选择。
+
+用 `/profile status` 检查当前会话的实际绑定。`aicli profile list` 标注的是配置默认值；若列表缺少 `solo`，运行 `aicli profile seed` 补齐缺失的内置 Profile。更多示例见 [使用手册](../profile/usage.md#2-选择与生效)。
+
+### 项目记忆工具
+
+在 `memory.mode=on` 且 `memory.tools.enabled=true` 时，新建的 `default`、`solo`、`docs` 和 `review` 可调用 `memory_search`、`memory_read`。它们仅授权搜索和读取，读取会留下使用记录。`coding` 和 `full` 的默认工具策略已覆盖这两项。`minimal` 保留精简白名单。
+
+已有 Profile 不会随模板更新。需要启用时，把这两个工具名加入对应的 `tools.allowlist`，保留原有条目和拒绝规则。重新加载 Profile 后用 `/memory status` 核对策略和最近请求。自动注入由独立开关控制。
+
+### 按首轮提示词自动路由
 
 `--profile auto`（保留引用，不区分大小写）：按**首轮提示词**自动路由到具体 profile，
 路由结果即会话绑定（`/profile status` 显示 `路由: auto → <profile>`）。路由表来自
@@ -60,7 +72,7 @@ profiles:
 报错并给出替代（会话内用 `/profile use <name>`）。路由命中不存在的 profile 时按既有
 "未知 profile" 报错，不会回落到全量。
 
-profile 引用（`<profile>`）支持三种写法：注册名、`profiles.root` 下的目录名、profile 目录路径。
+`--profile` 可传名称或 Profile 目录路径。按名称查找时，依次检查配置注册项、`profiles.root`、项目层和用户层。
 
 ---
 
@@ -157,7 +169,7 @@ profile 内的会话不会加载 Schedule 服务，也不会暴露 `schedule_*` 
 ## 4. 命令
 
 ```powershell
-# 列出可用 profile（config 注册项 / profiles.root 下的目录 / 显式路径三来源）
+# 列出可用 profile（配置注册项、profiles.root、项目层、用户层或显式路径）
 aicli profile list
 aicli profile list .\profiles\review --output json
 
@@ -172,9 +184,11 @@ aicli profile validate coding
 aicli profile create my-coding --template coding --use --set-default
 aicli profile create my-profile --dry-run
 
-# 只在当前项目创建单代理 profile，不改变默认选择
-aicli profile create solo --template solo --root .aicli/profiles/solo
-aicli chat --profile solo
+# 可选：创建项目专用的单代理 Profile；创建本身不会切换
+aicli profile create project-solo --template solo --root .aicli/profiles/project-solo
+
+# 启动成功后记住当前工作区的选择，不改配置默认值
+aicli chat --profile project-solo
 ```
 
 `create` 的目标目录：`--root` > `profiles.root/<name>` > `./profiles/<name>`；目标目录已存在

@@ -109,8 +109,8 @@ aicli doctor provider --provider <name> --model <model>
 - `没有可用的 providers`：配置里 `providers.items` 为空，或都未启用
 - `provider 'xxx' 未配置默认模型`：给该 provider 设置 `default_model`，或 `/model --provider xxx --model <name>`
 - 目标 provider 未启用，或 `supported_models` 未包含该模型
-- 当前配置文件不可写，偏好没有落盘
-- 启动参数 `--provider/--model` 覆盖了 session / 配置默认值
+- 切换成功但重启后没保留：检查 `~/.aicli/workspace/<hash>/chat-prefs.yaml` 的写权限和保存告警
+- 启动参数 `--provider`、`--model` 或 Profile 指定的模型覆盖了工作区偏好
 - 使用了独立 `~/.aicli/providers.yaml`：provider 在 fragment 中，通用配置仍在
   `config.yaml`；`aicli config` 的 `Providers:` 行会显示来源文件。不要在两处
   重复维护同一个 provider；迁移可用 `aicli config split-providers`（默认 dry-run）。
@@ -156,11 +156,13 @@ aicli -c ./mycfg.yaml chat
 aicli --config ~/.aicli/config.yaml doctor provider
 ```
 
-chat 内也可用启动 flag 覆盖一轮偏好：
+以下参数只覆盖本次聊天的设置，不会把参数值写成工作区偏好：
 
 ```bash
 aicli --provider openai --model gpt-4.1 --reasoning-effort medium --stream
 ```
+
+注意：新聊天的 `--profile <名称>` 会自动保存。只想预览时，用 `aicli profile show solo` 或聊天中的 `/profile diff solo`。
 
 ## 7. 日志在哪里
 
@@ -350,6 +352,17 @@ shell:
 想强制指定时使用 `path`；它优先于 `prefer` 和内置链。需要 WSL 时必须把 `wsl`
 显式写进 `prefer`。完整覆盖矩阵、API 入口和 `SHELL_UNAVAILABLE` 排查见
 [Shell 自动检测与配置](../user-guide/shell-auto-detection.md)。
+
+## 12. 为什么重新启动后用的 Profile 和预期不同？
+
+先在聊天中输入 `/profile status` 查看实际绑定。`aicli profile list` 中的默认标记来自配置文件，不一定是当前工作区的选择。
+
+- **换了配置默认值，启动时仍是 `solo`**：工作区选择优先。输入 `/profile off` 清除本地选择，再退出并运行 `aicli`。
+- **执行过 `/profile off`，重启后又有 Profile**：当前会话已经解除绑定，但新聊天会继续查找父目录偏好和 `profiles.default_profile`。要在此目录固定另一项，输入 `/profile use <名称>`。
+- **恢复历史会话后不是上次选择的 Profile**：恢复会话沿用原绑定。要验证工作区默认值，直接运行 `aicli`，不要带 `--resume` 或 `--session`。
+- **升级后找不到 `solo`**：运行 `aicli profile seed` 补齐缺失的内置 Profile，再运行 `aicli --profile solo`。已存在的文件不会被覆盖。
+
+不同目录如何继承、如何重试保存，见 [Profile 使用手册](../profile/usage.md#2-选择与生效)。
 
 ## 相关文档
 

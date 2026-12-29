@@ -1,6 +1,6 @@
 # MCP 工具与 LLM API 集成及重名隔离
 
-> 核对时间：2026-09-18；适用主线构建（Go 1.24，无 `win7compat` tag）。路径相对仓库根目录，行号以当前主线代码为准。
+> 本文适用于标准构建（[go.mod](../../backend/go.mod) 要求 Go 1.26.0，无 `win7compat` 标签）。路径相对仓库根目录。早期行号只供定位，路由以 [RegisterRoutes](../../backend/internal/api/runtimeapi/handler.go) 为准。
 >
 > **结论（TL;DR）**
 > 1. runtime-server 把 MCP 工具与内置 toolkit 工具统一注册后，以**原生 `tools`（function calling）**形式放入发往上游 LLM API 的请求：OpenAI `chat/completions`、Anthropic `messages`、Gemini、Codex 各自协议字段。
@@ -18,8 +18,8 @@
   → mcpmanager.NewManager().LoadConfig()/Start()          backend/cmd/runtime-server/main.go:1408-1433
   → tools.NewDefaultManagerWithRuntimeConfig(mcpManager)   统一 MCP + 内置 toolkit
   → tools.NewAgentAdapter(...)                             适配为 skill.MCPManager 形状
-  → skillsapi.NewHandler(..., mcpAdapter)                  main.go:1013-1041
-  → 每个会话 agent.NewAgentWithLLM(cfg, mcpManager, llm)   backend/internal/api/skills/handler.go:4012-4035
+  → runtimeapi.NewHandler(..., mcpAdapter)                 backend/cmd/runtime-server/main.go
+  → 每个会话 agent.NewAgentWithLLM(cfg, mcpManager, llm)   backend/internal/api/runtimeapi/handler.go
 ```
 
 要点：
@@ -74,7 +74,7 @@ ReAct 循环
 
 - `disable_tools` / compact：**不删除** tools 数组，仅把 `tool_choice` 置为 `none`，以保住 prompt-cache 前缀（`backend/internal/llm/provider_adapter_request.go:91-99`、`backend/internal/llm/request_tools.go:13-20`）。
 - MCP 资源类 meta 工具（`list_mcp_resources` 等，定义见 `backend/internal/llm/adapter/mcp_meta_tools.go`）仅在 `includeMeta=true` 时追加；provider 主路径传 `false`（`provider_adapter_request.go:108`），当前默认不注入。
-- 入站 API（`POST /api/agent/chat`）请求体没有 `tools` 字段（`backend/internal/api/skills/handler.go:1534-1570`），工具面完全由 runtime 按 MCP 配置 + 执行策略决定；仓库未提供入站 OpenAI 兼容 `/v1/chat/completions` 端点。
+- 入站 API（`POST /api/agent/chat`）请求体没有 `tools` 字段（[agentChatRequest](../../backend/internal/api/runtimeapi/agent_chat_request.go)），工具面完全由 runtime 按 MCP 配置 + 执行策略决定；仓库未提供入站 OpenAI 兼容 `/v1/chat/completions` 端点。
 
 ### 1.4 回程：模型 tool_calls 的执行
 
@@ -198,7 +198,7 @@ mcpServers:
    - `ls / glob / grep / view` 四个名字**无条件本地优先**，外部 MCP 的同名工具不会出现在工具面/不会被调用（测试：`backend/internal/tools/manager_test.go:734-780`）。
    - 其他名字仅在 MCP 服务名为 `toolkit`（内置 toolkit MCP 约定）时本地优先；否则同名时 MCP 优先（`manager.go:188-251`）。
 3. **策略 allowlist 按"暴露名"精确匹配**：`AllowedTools[toolName]` 为精确比较（`backend/internal/policy/tool_policy.go:97`）。重名工具暴露为 canonical 名时，按原始短名配置的 allowlist 会匹配失败并被拦截（fail-closed）——需要按 canonical 名配置。
-4. **管理 API 展示口径**：`GET /api/runtime/mcp/{name}/tools` 在 runtime manager 可用时列**原始名**（`backend/internal/api/skills/mcp_admin_handlers.go:76-90`），fallback 到接口形态 manager 时列 callable 名（`:91-103`）。仅是展示差异；执行入口仍按 `(mcp_name, raw)` 服务端内解析，不会串服务。
+4. **管理 API 展示口径**：`GET /api/runtime/mcps/{name}/tools` 在 runtime manager 可用时列**原始名**（`backend/internal/api/runtimeapi/mcp_admin_handlers.go`），fallback 到接口形态 manager 时列 callable 名。仅是展示差异；执行入口仍按 `(mcp_name, raw)` 服务端内解析，不会串服务。
 5. **Win7 兼容构建（`win7compat` tag）**：`CallableToolNames` / `ExecutionLookupName` / `CanonicalToolName` 为简化实现（`backend/internal/mcp/registry/registry_win7compat.go:64-97`），无重名隔离；但该构建下 MCP 管理器整体禁用（`backend/internal/mcp/manager/manager_win7compat.go:96-132`，`ListTools` 返回 nil、`CallTool` 恒报错），当前无实际暴露面。**若未来在 Win7 构建启用 MCP，必须补齐隔离逻辑。**
 6. **其他维度的隔离**（按 agent/session/tenant 的工具可见性与权限）属于 policy/capability 层，不在本文范围；重名解析层只保证"名字到服务的确定性路由"。
 
@@ -237,8 +237,8 @@ go test ./internal/mcp/registry ./internal/tools ./internal/skill ./internal/age
 | 主题 | 位置 |
 |------|------|
 | runtime-server MCP 装配 | `backend/cmd/runtime-server/main.go:1408-1433` |
-| API handler 注入 agent | `backend/internal/api/skills/handler.go:4012-4035` |
-| 入站 AgentChat 请求体 | `backend/internal/api/skills/handler.go:1534-1570` |
+| API handler 注入 agent | `backend/internal/api/runtimeapi/handler.go` |
+| 入站 AgentChat 请求体 | `backend/internal/api/runtimeapi/agent_chat_request.go` |
 | 回合工具面汇总 | `backend/internal/agent/tool_surface_binding.go:93-160` |
 | 工具面冻结 | `backend/internal/agent/loop.go:1593-1599, 3765-3770` |
 | 工具合并/本地优先 | `backend/internal/tools/manager.go:74-101, 291-322` |
@@ -328,7 +328,7 @@ jq -r 'select(.body_json != null) | .body_json.tools[]?.function.name' <...>\.ht
   - chat 层：`SessionActor.InvalidateStableToolSurface`（`turn_tool_surface_snapshot.go`）与 `SessionHub.InvalidateStableToolSurfaces`（`hub.go:127-154`）；在途 turn 保留 `FrozenTurnTools` 前缀，新 turn 边界重建。
   - 持久化：`chat.StableToolSurfaceInvalidator`（`session_runtime_store.go`）批量清理 SQLite / 内存 store 的 `stable_tool_surface_json`；无在途 turn 时同时清 `frozen_turn_tools_json`。
   - CLI：`wireChatMCPToolSurfaceInvalidation`（`cmd/aicli/commands/chat_mcp_surface_invalidation.go`）订阅 `mcp.connected / mcp.tools.loaded / mcp.reconnected / mcp.disabled / mcp.stopped / mcp.tool.state_changed`；管理面 refresh（`refreshChatWebMCPTools`）同样触发失效。
-  - runtime-server：`attachRuntimeMCPLifecycleBridge`（`internal/api/skills/handler.go:4873`）在原有 tool catalog Refresh 之外调用 `invalidateSessionRuntimeToolSurfaces`。
+  - runtime-server：`attachRuntimeMCPLifecycleBridge`（`internal/api/runtimeapi/handler.go`）在原有 tool catalog Refresh 之外调用 `invalidateSessionRuntimeToolSurfaces`。
 
 ### 8.3 生效时机
 

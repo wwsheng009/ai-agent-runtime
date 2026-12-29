@@ -1,7 +1,7 @@
 # Profile 使用手册（CLI / TUI / Web）
 
-> 状态：已实施（2026-09-25）。配置字段参考见 [configuration.md](./configuration.md)；行为契约见 [design.md](./design.md)。
-> 记住一句话：**创建与编辑是显式动作，切换是显式动作，发现永远只读。**
+> **同一工作区只需选一次。** 用 `aicli --profile solo` 启动，或在终端聊天中输入 `/profile use solo`。下次在同一工作区直接运行 `aicli` 即可。
+> 配置字段见 [配置参考](./configuration.md)，行为约定见 [设计说明](./design.md)。
 
 ---
 
@@ -9,7 +9,7 @@
 
 | 入口 | 切换会话 profile | 说明 |
 | --- | --- | --- |
-| CLI（非交互） | `aicli chat --profile <ref>` | 启动期选择；也可 `--profile auto` |
+| CLI（启动聊天） | `aicli --profile <ref>` 或 `aicli chat --profile <ref>` | 新聊天启动成功后记住选择，`auto` 除外 |
 | 终端 TUI（`aicli chat` 内） | `/profile use <ref>` | 子命令式；裸 ref 会报「未知子命令」 |
 | Web composer（会话输入框） | `/profile <ref>` | 参数即候选 ref；`use` **不是**它的子命令 |
 | Web 设置页 | 无切换动作 | 只读列表/编辑器 + 项目绑定卡片，卡片给出会话内命令指引 |
@@ -22,17 +22,54 @@
 
 新建 Profile 时可参考[内置模板与作业工具对照表](../aicli/profiles.md#按任务选择模板)。小幅修改选 `minimal`，日常开发选 `default`，需要当前代理独立完成时选 `solo`。Web 新建向导默认选中 `minimal`，可在确认页核对所选模板。
 
-| 优先级 | 来源 | 例子 |
-| --- | --- | --- |
-| 高 | CLI `--profile` | `aicli chat --profile coding` |
-| | 会话内显式切换 | TUI `/profile use coding` / composer `/profile coding` |
-| | 项目绑定（**显式应用**） | 同上两条命令，只是 ref 来自 `.aicli/profile` |
-| | 新聊天的工作区偏好 | 上次成功的 `aicli --profile solo`、`/profile use solo` 或 `/profile pick` |
-| 低 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 配置文件或环境变量 |
-| 兜底 | 无 profile | 全量行为（与未引入 profile 时一致） |
+### 让每个工作区记住自己的 Profile
 
-- 工作区选择只用于新聊天，不替代恢复会话的绑定，也不影响 `exec`、`agent stdio` 或单独的 `--agent`。
-  子目录按键继承最近的父目录偏好。工作区记录失效时会告警并回退到配置默认值。
+假设 `project-a` 和 `project-b` 是两个并列的工作区：
+
+1. 在 `project-a` 运行 `aicli --profile solo`，进入聊天后输入 `/profile status`，确认显示 `profile: solo`。用 `/exit` 退出。
+2. 仍在 `project-a` 运行 `aicli`。输入 `/profile status`，应仍显示 `solo`。
+3. 在 `project-b` 运行 `aicli`，输入 `/profile use minimal`。以后 B 使用 `minimal`，A 仍使用 `solo`。
+
+如果升级后 `aicli profile list` 里没有 `solo`，运行 `aicli profile seed`（聊天内用 `/profile seed`）补齐缺失的内置 Profile。该操作不会覆盖已有文件，也不会自动切换。
+
+### 工作区如何确定
+
+在聊天中输入 `/status`，查看 `Directory`。如果在两个目录启动后看到的根路径相同，它们就共用一份偏好。
+
+`runtime.yaml` 中的 `workspace.root` 默认为 `.`（启动目录）。如果配置的根路径为空，终端会查找最近的 Git 仓库根目录，找不到时使用启动目录。
+
+如果子目录是独立工作区，它只覆盖自己设置的项，其余逐项继承父目录。比如，子目录只用 `/stream off` 关闭流式输出，仍会继承父目录的 Profile。
+
+### 新聊天如何选择 Profile
+
+按以下顺序查找：
+
+1. 显式 `--profile <ref>`。名称无效时直接报错，不覆盖已有选择。
+2. 当前工作区保存的选择；没有记录时，继承最近一个设过该项的父目录。若保存的名称或路径已失效，启动时会告警并改用配置默认值。
+3. 配置文件的 `profiles.default_profile`（也可由 `DEFAULT_PROFILE` 提供）。
+4. 都未设置时，不绑定 Profile。
+
+**`/profile off` 解除当前会话的绑定，只清除本工作区的 Profile 选择。** 例如，父工作区选择了 `solo`，子工作区选择了 `minimal`。在子工作区执行 `/profile off` 后，当前会话不再绑定 Profile；退出并重新运行 `aicli`，会再次继承 `solo`。模型、推理强度和流式输出等偏好不会被清除。
+
+### 哪些操作会保存选择
+
+| 操作 | 对工作区默认值的影响 |
+| --- | --- |
+| 新聊天 `--profile <ref>`（非 `auto`）、TUI `/profile use <ref>`、`/profile pick` 确认选择 | 成功后自动保存，不必再执行 `/profile save` |
+| `--profile auto` | 路由结果只绑定当前会话，不改工作区选择 |
+| `/profile status`、`list`、`show`、`diff`、`reload`，或取消选择 | 不改默认值；`reload` 只重新加载当前绑定 |
+| `--resume`、`--session <id>` | 恢复已有会话，不用工作区偏好替换会话绑定，也不把恢复结果存为默认值 |
+| `/profile save --to session`（或 `/profile save`） | 会话绑定已随会话保存；此命令不会撤销之前的工作区自动保存 |
+| `/profile save --to workspace` | 把当前绑定保存到会话所属工作区，例如把继承来的选择固定下来；回执显示文件路径 |
+| `/profile save --to config --yes` | 写入 `profiles.default_profile`，不覆盖已有工作区选择 |
+
+工作区偏好保存在用户目录的 [`~/.aicli/workspace/<hash>/chat-prefs.yaml`](./configuration.md#工作区偏好文件示例)，不修改仓库里的 `.aicli/profile`。如果传入相对目录（如 `--profile ./profiles/team`），保存时会转成绝对路径，方便子工作区继承。
+
+恢复历史会话后再主动切换，保存的是**该会话所属工作区**的选择。子代理会话中的切换不自动保存。Web 输入框里的 `/profile <ref>` 只切换目标会话，不设置终端的工作区默认值。
+
+### 其他启动方式
+
+- 单独指定 `--agent`、运行 `aicli exec` 或 `aicli agent stdio` 时，不自动套用聊天工作区记住的 Profile。
 - `--profile auto`：按**首轮提示词**路由，不覆盖工作区选择（`write/implement/fix/...` → `executor`、`plan/design/...` → `planner`、
   `search/inspect/...` → `explore`，未命中 → `executor`；可用 config `profiles.auto` 整体替换）。仅启动期解析，
   适合 `chat --prompt/--message` 与 `exec`；纯交互式 `chat`、`agent stdio` 没有首轮提示词，启动即报错并给出替代。
@@ -47,8 +84,7 @@
 ## 3. CLI 命令参考
 
 ```powershell
-# 列表：标注来源与默认生效项（config 注册项 / profiles.root / project 层 / user 层 / 显式路径）
-# 首次引导已把内置模板播种进 user 层（仅当该层还没有任何 profile）
+# 列表标注的是配置默认值；当前会话实际使用哪个 Profile，请在聊天中输入 /profile status
 aicli profile list
 aicli profile list .\profiles\review --output json
 
@@ -59,10 +95,10 @@ aicli profile show coding --agent explore --output json
 # 校验（error 级退出码 1，可直接做 CI 门禁）
 aicli profile validate coding
 
-# 生成（内置模板：coding | review | minimal | docs）
+# 生成（内置模板列表见 aicli profile create --help）
 aicli profile create my-coding --template coding --dry-run
 aicli profile create my-coding --template coding --use --set-default
-aicli profile create ./profiles/team --template docs --root .\profiles\team --force
+aicli profile create team --template docs --root .\profiles\team
 
 # 分享闭环
 aicli profile export coding                      # 缺省写 ./coding.zip
@@ -76,7 +112,8 @@ aicli profile import .\incoming\coding --name coding --dry-run
 | `profile list [path]` | `--output text\|json`、`-j/--json` |
 | `profile show <ref>` | `--agent <id>`、`--output`、`-j` |
 | `profile validate <ref>` | 无额外 flag（退出码即结论） |
-| `profile create <name>` | `--template coding\|review\|minimal\|docs`、`--root <dir>`、`--use`、`--set-default`、`--dry-run`、`--force`、`--agent` |
+| `profile create <name>` | `--template <模板名>`、`--root <dir>`、`--use`、`--set-default`、`--dry-run`、`--force`、`--agent` |
+| `profile seed` | `--root <dir>`、`--force`（仅补缺失文件，不覆盖已有文件） |
 | `profile export <ref>` | `--out <zip\|dir>`、`--dry-run`、`--output`、`-j` |
 | `profile import <path>` | `--to user\|project`（默认 user）、`--name <名称>`、`--dry-run`、`--output`、`-j` |
 
@@ -98,7 +135,8 @@ aicli profile import .\incoming\coding --name coding --dry-run
 /profile reload                                    重新解析当前 profile（磁盘编辑后）
 /profile off                                       回到无 profile 基线，清除本工作区的选择
 /profile save [--to session|workspace|config] [--yes]   持久化默认 profile
-/profile create <name> [--template coding|review|minimal|docs] [--to user|project] [--force]
+/profile seed [--force]                            补齐用户层缺失的内置 Profile
+/profile create <name> [--template <模板名>] [--to user|project] [--force]
 /profile duplicate <ref> <name> [--to user|project]     复制（不覆盖同名）
 /profile save-as <name> [--to user|project]        从当前会话固化差分（D24；不覆盖同名）
 /profile edit [<ref>] [--open]                     打印 profile.yaml 路径；--open 拉起 $EDITOR
@@ -136,15 +174,17 @@ aicli profile import .\incoming\coding --name coding --dry-run
 
 ## 6. 典型流程
 
-### A. 从零建一个 profile 并设为默认
+### A. 创建一个 Profile 并设为配置默认值
 
 ```powershell
-aicli profile create coding --template coding --dry-run      # 1. 先看将生成的文件
-aicli profile create coding --template coding --use          # 2. 落盘并注册到 config profiles.items
-aicli profile validate coding                                # 3. error 级问题退出码 1
-aicli profile show coding                                    # 4. 只读预览生效面与 token 估算
-aicli profile create coding --template coding --set-default  # 5.（可选）设为默认，新会话生效
+aicli profile create my-coding --template coding --dry-run
+aicli profile create my-coding --template coding --use --set-default
+aicli profile validate my-coding
+aicli profile show my-coding
 ```
+
+`--use` 注册名称，`--set-default` 设置配置默认值。已有工作区选择时，仍优先使用该选择。
+如果只想在当前工作区使用已有的 `coding`，直接运行 `aicli --profile coding`，无需创建或修改配置。
 
 ### B. 会话内切换 / 看差异 / 回基线
 
@@ -182,8 +222,9 @@ profile: coding                                       # 只允许单段安全 re
 ```
 
 协作者的路径：设置页 Profiles → 「项目绑定（本工作区）」卡片（ref/来源/目标状态/未信任提示）→ 在会话内
-显式应用（TUI `/profile use coding`、composer `/profile coding`）。绑定**不会**自动生效，也不会把
-`coding` 变成默认 profile；指针文件非法或目标缺失时会明确报错，不会回退到 user/config/default。
+显式应用（TUI `/profile use coding`、composer `/profile coding`）。指针文件本身**不会**自动激活 Profile。
+通过 TUI 显式选择后，终端会记住这位用户的工作区选择，不会替其他协作者改默认值。
+指针文件非法或目标缺失时会明确报错，不会回退到 user/config/default。
 
 ### F. 未信任工作区的项目 profile
 
@@ -213,7 +254,9 @@ aicli profile validate coding   # error 级问题退出码 1；warning 不影响
 | 项目绑定卡片显示「绑定不可用」 | 指针文件非法（绝对路径/`..`/未知字段/嵌入对象）或目标 profile 不存在 | 按卡片 error 修正 `.aicli/profile`；不会自动回退 |
 | 保存 profile 返回 409 | `expected_mtime` 与磁盘不一致（别处改过） | 刷新列表后重试（不合并、不静默覆盖） |
 | 「写入未落在预期路径」 | 配置分层把 `profiles` 段路由到归属层 | `aicli config path` 确认实际文件 |
-| 两个工作区互相串 profile | 服务端用了进程 cwd 而不是会话 workspace 计算 project 层 | 检查是否走 `LayerRootForWorkspace("project", workspace)`；列表端点需带 `workspace` |
+| 两个目录启动后使用同一个 Profile | 子目录继承了父目录的选择，或两个目录指向同一个 `workspace.root` | 确认工作区根目录；若为独立工作区，可在子目录用 `/profile use <名称>` 单独指定 |
+| 启动提示“工作区 profile 不可用” | 保存的名称或目标路径已失效，启动时会告警并回退到配置默认值 | 用 `/profile list` 查看可用项，再用 `/profile use <名称>` 替换，或 `/profile off` 清除本地记录 |
+| 切换成功但提示保存失败 | 本次切换已生效，偏好文件未更新 | 检查 `chat-prefs.yaml` 的格式和写权限，修复后用 `/profile save --to workspace` 重试 |
 | `agent.yaml` 里的 `tools` 不生效 / validate 报冲突 | 两个消费者形状冲突（解析器要 mapping、portable agentdef 要 list） | 工具策略改写到 `profile.yaml` 的 `agents.<id>.tools` 或 `agents/<id>/tools/policy.yaml` |
 | `--profile auto` 启动即报错 | 纯交互式 `chat`/`agent stdio` 没有首轮提示词，不猜 | 用具体 profile，或改用 `chat --prompt/--message`、`exec` |
 

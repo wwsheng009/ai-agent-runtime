@@ -533,7 +533,7 @@ Win7 构建产物：
 
 ### 依赖
 
-- Go 1.22+
+- 标准构建使用 Go 1.26.0 或更高版本，见 [backend/go.mod](../../backend/go.mod)
 - `golang.org/x/crypto`（SSH 协议实现）
 - `github.com/spf13/pflag`（命令行参数解析）
 Win7 构建额外依赖：Go 1.21.4、`golang.org/x/crypto v0.33.0`、`go.win7.mod`。

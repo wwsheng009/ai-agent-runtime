@@ -11,13 +11,13 @@
 
 1. 一次会话的场景化裁剪：工具面、技能可见性、MCP、提示词、路径在一个声明文件里表达。
 2. **只收窄、不改安全基线**：profile 能做的事永远小于等于无 profile 时的全量行为。
-3. 零变化兼容：不声明 profile 的路径行为与引入本体系之前逐字节一致。
+3. 兼容未使用 Profile 的工作区：没有显式选择、已保存的选择或配置默认值时，沿用无 Profile 的行为。
 4. 单一实现点：解析 / 合并 / 校验 / 估算各只有一处实现，预览与运行同源。
 5. 显式优先：用户显式选择（`--profile`、会话内切换、请求级 profile）永不被隐式来源覆盖。
 
 **非目标（明确不做）**
 
-- 不做“按仓库自动切换 profile”的隐式魔法（见 §9 后置项）。
+- 不自动激活仓库里的 `.aicli/profile` 指针。恢复用户主动保存的工作区选择与读取项目绑定是两件事（见 §9）。
 - 不允许 profile 放宽权限、绕过 `foldertrust`、覆盖密钥/端点等安全域。
 - 不把 profile 当成第二套 agent 路由（subagent 难度档位是另一套机制）。
 - 不在设置页推断“当前会话”去替用户切换（apply 必须显式给 `session_id`）。
@@ -30,12 +30,12 @@
 | --- | --- | --- |
 | I1 | 只收窄 | deny/exclude 恒优先；安全域不可覆盖；`permission_mode` 未信任时只允许安全档位 |
 | I2 | 零变化 | 未声明项 = 沿用原行为；无绑定文件 = 无 error、零变化；旧响应缺字段按缺失兼容 |
-| I3 | 错误不猜 | 解析不了就报错：不回落、不静默降级、不默认挑第一个候选 |
+| I3 | 错误不猜 | 显式选择解析失败时报错；工作区记录失效时告警并回退到配置默认值 |
 | I4 | 显式优先 | §3 的解析顺序；项目绑定不参与隐式解析 |
-| I5 | 单一实现点 | `internal/profile` + `applySessionProfileSwitch`；CLI/TUI/REST/前端都调用它们 |
+| I5 | 共用解析器 | `internal/profile` 负责解析；TUI 与 REST 分别处理会话切换和持久化 |
 | I6 | 发现即只读 | list/show/validate/preview/绑定卡片不写盘、不切换、不改默认 |
 | I7 | 切换可解释 | Switch Report 如实回传生效差异、在途状态与 cache 代价；provider/model/permission 只报告 |
-| I8 | 失败零改动 | 写回与切换失败时状态不变（原子写 + 校验前置） |
+| I8 | 区分切换与保存 | 解析失败不切换；切换成功后，工作区偏好写入失败只告警，不回滚会话 |
 
 ---
 
@@ -46,14 +46,15 @@
 | 序 | 来源 | 说明 |
 | --- | --- | --- |
 | 1 | runtime 请求级 `profile` | 单次请求带来的显式选择 |
-| 2 | 会话已有显式绑定 | 会话元数据里的 `ProfileRef`（`--profile` 启动或会话内切换写入） |
+| 2 | 会话已有绑定 | 恢复会话时沿用会话元数据里的 `ProfileRef`，不重新选择工作区默认值 |
 | 3 | CLI `--profile <ref>` | 启动期显式选择 |
 | 4 | `/profile use <ref>`（TUI）/ `/profile <ref>`（Web composer） | 会话内显式切换 |
 | 5 | 项目绑定的显式应用 | 走 3/4 同一通路；绑定本身不自动生效 |
-| 6 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 兜底默认 |
+| 6 | 工作区上次选择（仅终端新聊天） | 当前工作区优先，否则向父目录逐级查找；不用于会话恢复、单独的 `--agent`、`exec` 或 `agent stdio` |
+| 7 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 兜底默认 |
 | — | 无 profile | 全量行为（零变化） |
 
-补充：`--profile auto`（FR-11）在启动期按首轮提示词路由到具体 profile，路由结果即会话绑定；
+补充：`--profile auto`（FR-11）在启动期按首轮提示词路由到具体 profile，结果只绑定会话，不覆盖工作区选择；
 纯交互式 `chat` / `agent stdio` 没有首轮提示词时**启动即显式报错**，不猜。
 
 ---
@@ -119,8 +120,8 @@ layer/workspace_path/path/profile_root/error/prompt_suppressed/prompt_suppressio
 
 ## 7. 写回边界与并发
 
-- 写回点只有两类：profile 目录内文件、以及配置文件的 `profiles` 段（`--use` / `--set-default` / 设为默认 / 删除清空 default）。
-- 共用同一把写锁与分层写路由（D5/D15）；**失败时状态零改动**。
+- Profile 定义写入其目录，注册项和配置默认值写入配置文件的 `profiles` 段，遵循分层写路由（D5/D15）。
+- 新聊天显式指定非 `auto` Profile 或 TUI 切换成功后，另行更新工作区 `chat-prefs.yaml` 中的 `aicli.chat.default_profile`。`/profile off` 只移除本地选择；预览、重载和子会话切换不自动写入。
 - REST 写回支持 `expected_mtime`：与客户端读到的 mtime 不一致即 409（R24/V25），不做合并。
 - 导入（zip/目录）先 `validate`，不覆盖同名、绝不自动激活；导出只读。
 - 配置文件被分层路由到归属层时，回执会提示“写入未落在预期路径，用 `aicli config path` 确认”。
@@ -133,7 +134,7 @@ layer/workspace_path/path/profile_root/error/prompt_suppressed/prompt_suppressio
 | --- | --- | --- |
 | D5 | `profiles` 配置段的结构化写回（零值字段=不改动对应键） | `internal/agentconfig/profiles_persistence.go` |
 | D8 / FR-9 | spawn 子会话在装配点快照父会话 profile 绑定（父未绑定则 no-op） | `internal/sessionmeta/sessionmeta.go` |
-| D15 | 写回边界：只在 profile 目录与配置文件内；共用写锁与分层写路由 | CLI `profile create --help` |
+| D15 | `profile create` 的写回边界：Profile 目录与配置文件，不写工作区聊天偏好 | CLI `profile create --help` |
 | D23 | 切换的结构化 Switch Report（差异、生效时机、cache 提示、warnings） | `session_profile_switch.go` |
 | D24 / D36 | 从会话固化差分（save-as）：差分与落盘在后端；prompt/权限模式不在 `profile.yaml` 内，报告逐项明示 | `saveas.go`、`profiles_saveas_handlers.go` |
 | D26 | `apply` 只影响显式 `session_id` 的会话（A12：default 与别的会话不变） | `profiles_write_handlers.go` |

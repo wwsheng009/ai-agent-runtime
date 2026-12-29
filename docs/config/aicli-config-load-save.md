@@ -9,7 +9,7 @@
 |---|---|---|
 | `~/.aicli/`（用户层，decision D4 默认写目标） | 全局用户配置 + 运行数据 | `config.yaml`、`providers.yaml`（可选）、`runtime.yaml`、`.env`、`auth.json`、`presets.yaml`、`model_cards.yaml`、`workspace_directories.yaml` |
 | `./.aicli/`（项目层，最高优先级） | 项目级覆盖，仅显式创建（`aicli init --project`）才出现 | `config.yaml`、`providers.yaml`（可选）、`runtime.yaml`、`mcp.yaml`、`model_cards.yaml`、`agent-worktrees/`、`memory/` |
-| `~/.aicli/workspace/<hash>/`（D5 workspace 层） | 按 cwd 哈希隔离的 chat 偏好 | `chat-prefs.yaml` |
+| `~/.aicli/workspace/<hash>/`（D5 workspace 层） | 按工作区根路径隔离的聊天偏好 | `chat-prefs.yaml` |
 | `~/.aicli/sessions/`、`chat-logs/`、`cache/`、`data/`、`logs/`、`.backups/` | 运行时数据，非配置 | `session_history.sqlite` 等 |
 
 ## 一之补、职责边界：config.yaml vs runtime.yaml（2026-10-03 梳理）
@@ -29,7 +29,7 @@
   `skills_runtime.config_file` 非空；该键仅保留"显式覆盖"语义（此前删除指针会静默放弃整个运行时层，
   与 runtime-server 的无条件解析行为不一致）。
 - **开发目录布局**：`configs/runtime.yaml` / `backend/configs/runtime.yaml` **不是配置层**，仅在调用方
-  显式传入时读取（如 `runtime-server --config`）；starter config 不再写入这两个约定值。
+  显式传入时读取（如在引导配置中用 `skills_runtime.config_file` 指定绝对路径）；starter config 不再写入这两个约定值。
 
 ## 二、启动加载：分层合并（decision D3）
 
@@ -43,6 +43,8 @@
 | `dry-run` | 只计算合并结果，不落盘 |
 | `on`（默认） | 从低到高逐层深合并，高层只覆盖其显式写的 key；显式 `null` 为 Helm 式"屏蔽下层" |
 
+`runtime-server --config` 选择引导配置。服务进程的运行参数默认只加载用户层（`GlobalRuntimeConfigLayerStack`），工作区 shell 配置按会话解析。Win7 运行参数文件名为 `runtime.win7.yaml`。
+
 ### bootstrap config 层栈（`ConfigLayerStack()`，从低到高）
 
 ```
@@ -53,7 +55,7 @@
 5. ./.aicli/<name>         project 层（最高）
 ```
 
-`runtime.yaml` 有独立层栈（`RuntimeConfigLayerStack()`）：`~/.aicli/runtime.yaml`（user）→ `./.aicli/runtime.yaml`（project，最高）。两层**合并**读取（`LoadMergedRuntimeConfigDocument`）：高层只覆盖其显式写的 key，低层其余设置保留；生效来源 = 最高存在层，写回落在最高可写层（全新安装创建 user 层）。
+CLI 的 `runtime.yaml` 有独立层栈（`RuntimeConfigLayerStack()`）：`~/.aicli/runtime.yaml`（user）→ `./.aicli/runtime.yaml`（project，最高）。两层**合并**读取（`LoadMergedRuntimeConfigDocument`）：高层只覆盖其显式写的 key，低层其余设置保留；生效来源 = 最高存在层，写回落在最高可写层（全新安装创建 user 层）。
 
 ### provider 补充文档层栈（`providers.yaml`，可选，2026-11-17）
 
@@ -82,7 +84,7 @@
 - 迁移：`aicli config split-providers`（默认 dry-run；`--write --keep-main`
   安全迁移，`--prune-main` 清理主配置副本）。
 
-`configs/runtime.yaml` / `backend/configs/runtime.yaml` 是**开发目录布局，不再是隐式配置层**：CLI 解析顺序为「显式非约定覆盖 → `./.aicli/runtime.yaml` → `~/.aicli/runtime.yaml` → 空」，空表示使用内置默认值且不告警。只有调用方显式传入该文件时才读取（例如 runtime-server 的 `--config`）；旧模板里遗留的这两个约定值会被识别并忽略，不会报"未找到配置文件"。
+`configs/runtime.yaml` / `backend/configs/runtime.yaml` 是**开发目录布局，不再是隐式配置层**：CLI 解析顺序为「显式非约定覆盖 → `./.aicli/runtime.yaml` → `~/.aicli/runtime.yaml` → 空」，空表示使用内置默认值且不告警。只有调用方显式传入该文件时才读取（例如通过引导配置的 `skills_runtime.config_file` 指定绝对路径）；旧模板里遗留的这两个约定值会被识别并忽略，不会报"未找到配置文件"。
 
 ### 自动生成会话标题（Provider 级）
 
@@ -105,6 +107,18 @@ session_title:
 标题请求保留 Provider 的鉴权和路由设置，但不会复用主会话的 `Session-Id`、`Thread-Id`、`X-Client-Request-Id` 或 `X-Codex-Turn-State`。`{session_id}` 按临时线程解析，不填入主会话的父会话、用户或项目标识。
 
 `codex.identity_mode` 的缺省值按请求用途区分。普通聊天沿用 `legacy`；只有独立的自动标题任务缺省按 `full` 发送临时身份，不会改写 Provider 配置。显式设为 `legacy`、`headers` 或 `full` 时两者均遵守该模式。`legacy` 不自动增加线程路由头，`headers` 增加 `Thread-Id` 和 `X-Client-Request-Id`，`full` 再投影逻辑身份、窗口和轮次。前两种模式的标题请求体仍保留 `thread_source: thread_title` 操作标记，不含完整会话身份。上游连该标记也不接受时，可关闭 `session_title.enabled`。
+
+Codex 标题请求默认按实际模型的内置模型卡选择工具格式。支持 Responses Lite 的模型在 `input` 中用 `additional_tools` 声明工具，其他模型使用顶层 `tools`，两者均为 `tool_choice: auto`。如果兼容网关只识别顶层 `tools`，可在该 Provider 下覆盖实际模型的配置：
+
+```yaml
+model_capabilities:
+  "gpt-6.3-astra":
+    use_responses_lite: false
+```
+
+`true` 强制使用 Lite，删除该字段恢复按模型卡选择。此项只影响 Codex 自动标题的工具格式，不改变主会话工具或 HTTP/WebSocket 传输选择。
+
+**上游限制**：切换声明格式不保证上游接受标题任务。2026-12-29 经 Magpie 测试 `pirten/gpt-6.3-astra` 时，网关在两种格式中都识别到了 `submit_title`，但均收到上游 400。若路由不支持独立标题请求，可在同一 Provider 的 `session_title.model` 指定支持该任务的模型，或设置 `session_title.enabled: false` 只保留本地临时标题。
 
 ### 模型卡片目录 `model_cards.yaml`（provider 元数据）
 
@@ -151,52 +165,39 @@ godotenv **不覆盖已有进程环境变量**——因此 `~/.aicli/.env` 的 `
 
 ## 四、Chat 偏好的三级持久化
 
-**优先级链**（`chat_preferences.go`）：
+**终端新聊天的 Profile**：`--profile` > 工作区选择（含父目录继承）> `profiles.default_profile` > 无绑定。工作区的 `aicli.chat.default_profile` 只在 `chat-prefs.yaml` 中生效。恢复会话不套用工作区的 Profile。示例见 [选择与生效](../profile/usage.md#2-选择与生效)。
+
+**其他聊天偏好**（以 provider、model 为例）：启动时先用 Profile 的 provider/model 补齐未指定的启动选项，再按以下顺序解析：
 
 ```
-CLI flag > session 恢复上下文 > workspace 偏好 > 全局 aicli.chat > 交互式选择器 > provider 默认
+启动选项 > session 恢复上下文 > workspace 偏好 > 配置 aicli.chat > 交互式选择器 > provider 默认
 ```
 
 | 层 | 文件 | 作用域 |
 |---|---|---|
 | 全局 | `~/.aicli/config.yaml` 的 `aicli.chat` | 所有 cwd 共享 |
-| workspace | `~/.aicli/workspace/<hash>/chat-prefs.yaml` | 单个 cwd |
+| workspace | `~/.aicli/workspace/<hash>/chat-prefs.yaml` | 写入会话所属工作区，读取时逐项继承父目录 |
 | session | session store 的 `Metadata.Context` | 单次会话恢复 |
 
-**workspace 哈希**（`chat_persistence_workspace.go:174` `projectIDForPath`）：`sha256(cleaned cwd path)` 前 8 字节 hex，与 `providerops.HeaderTemplateProjectID` / gateway 路由共用同一算法，保证"哪个工作区"的定义全局一致。
+**工作区标识**（`chat_persistence_workspace.go` 的 `projectIDForPath`）：对清理后的工作区根路径计算 SHA-256，取前 8 字节转为十六进制。恢复会话后使用会话绑定的工作区，不随启动目录变化。
 
-**写入**（`chat_persistence.go` / `chat_persistence_workspace.go`）：`UpdateAICLIChatPreferences` 先走写路由（chat 段编辑回它的 origin 层），文件不存在时创建 starter config，原子写回，且只动 `aicli.chat` 段。加载失败只 warning，永不阻塞启动（`resolveWorkspaceChatPreferences`，`chat_preferences.go:31`）。
+**读写**：`resolveWorkspaceChatPreferences` 从父目录到当前工作区逐项合并偏好，读取失败只告警。`SaveWorkspaceChatPreferencesForPath` 只合并当前工作区文件和本次更新，不把继承的值复制到子目录，也不调用修改 `config.yaml` 的 `UpdateAICLIChatPreferences`。
 
-**关键防线**（`chat_preferences.go:97-102`）：session 恢复的 storedProvider 若已不在启用集合且无法按 protocol 兜底，不得直接返回失效名字——否则 `resolveProviderExecutionContext` 硬报 `provider not found` 使 chat 启动 exit 1。正确行为是降级继续走 workspace → config → default 链；workspace/config 偏好同样要过 `isEnabledProvider` 校验（:112-124）。
+**失效处理**：恢复会话的 provider 若已停用，且无法按 protocol 找到替代项，继续查找工作区、配置和默认值。工作区和配置中的 provider 也必须已启用。
 
-## 五、启动决策流（`chat_bootstrap.go:153` `prepareChatRuntimeState`）
+## 五、聊天启动决策流
 
 1. 进程启动：从 `StartupDotEnvSearchPaths` 找第一个 `.env` 注入环境（不覆盖已有）
 2. `ConfigLayerStack` 定位 config（off 模式取第一个存在的；on 模式深合并 + 记录 origins）
-3. `resolveChatProviderChoice`（chat_preferences.go:80）解析 provider：flag → session（带失效降级）→ workspace prefs → `aicli.chat.default_provider` → 交互选择器 → `providers.default_provider` → 第一个启用 provider
-4. `resolveProviderExecutionContext` 确定协议/adapter/baseURL
-5. `resolveChatModelChoice` 解析 model（当 provider 是交互新选时，不短路旧 provider 的 `aicli.chat.default_model`）
-6. 交互选择产生的新默认值回写 workspace 偏好（`persistChatPreferencesIfNeeded`，chat_preferences.go:282-311），保证"选一次、本目录记住"
-
-### Codex 会话标识
-
-在 Provider 条目下通过 `codex.identity_mode` 控制 Codex 请求的会话标识投影，缺省为 `legacy`：
-
-| 模式 | 行为 |
-| --- | --- |
-| `legacy` | 保持旧行为，不自动增加线程路由头 |
-| `headers` | 增加 `Thread-Id` 和 `X-Client-Request-Id` |
-| `full` | 再投影逻辑身份、窗口、轮次与 `client_metadata` |
-
-```yaml
-protocol: codex
-codex:
-  identity_mode: headers
-```
-
-普通聊天缺省为 `legacy`；独立的自动标题任务缺省为 `full`，使用临时线程身份且不修改 Provider 配置。显式设置对两条路径都生效。`Session-Id` 跟随最终 wire 的 `prompt_cache_key`，不是稳定会话号；子代理使用独立缓存键。`full` 下会校验与身份投影冲突的静态自定义头（如 `Originator`、`X-Codex-Window-Id`、`X-Codex-Turn-Metadata`、`X-Codex-Parent-Thread-Id`、`X-OpenAI-Subagent`），冲突时拒绝保存或加载。合法的路由覆盖（`Thread-Id`、`Session-Id`、`X-Client-Request-Id` 等）不改变请求体中的逻辑 ID。
+3. `resolveChatStartupProfileState` 解析 Profile；`applyProfileDefaultsToChatOptions` 补齐启动选项
+4. `resolveChatProviderChoice` 按上节顺序选择 provider，最后依次尝试 `providers.default_provider` 和第一个启用的 provider
+5. `resolveProviderExecutionContext` 确定协议、adapter 和 baseURL
+6. `resolveChatModelChoice` 解析模型。交互选择新 provider 时跳过旧的模型偏好；否则工作区模型仍须适用于当前 provider
+7. 新聊天启动成功后，`persistChatStartupPreferences` 只保存显式指定的非 `auto` Profile 和交互选择的偏好。`--model` 等一次性参数不会被写回，恢复会话也不会触发这次保存
 
 ### Codex WebSocket
+
+在主前端编辑 Provider，选择 `codex` 协议后打开「连接与凭据 → Codex WebSocket」。在 aicli Micro Web 中，选择该协议后，Provider 编辑弹窗会在 API Key 下方显示相同的设置。单个模型仍可在模型编辑器中选择传输方式。
 
 对 Codex Responses 流式请求，供应商设为「优先使用 WebSocket」即可让未指定传输方式的模型使用 WebSocket。模型选择 HTTP 或供应商强制 HTTP 都会禁用 WebSocket。供应商未声明时，运行时直连与网关按模型偏好（含模型卡）决定，两者都未声明时使用 HTTP。独立 CLI 直连执行器要求供应商显式启用。
 
@@ -249,6 +250,23 @@ model_capabilities:
 - `native`：原生协议压缩。使用供应商专用接口，例如 Codex 的 `/responses/compact`。自动压缩时若接口不可用，会尝试模型摘要。
 
 旧配置中的 `local`、`remote` 需分别改为 `summary`、`native`。`supports_remote_compact` 仍是能力声明，不是压缩模式。详见[上下文压缩](../compact/README.md)。
+
+### 模型级按计数自动压缩
+
+同一份 `model_capabilities` 还可以为模型配置按计数触发的自动压缩：
+
+```yaml
+model_capabilities:
+  model-a:
+    auto_compact_mode: summary
+    auto_compact_round_limit: 20
+    auto_compact_round_mode: request
+```
+
+- `auto_compact_round_mode: turn`（省略时默认）：按最近一次压缩检查点之后的用户轮次计数；工具调用不会增加轮次。
+- `auto_compact_round_mode: request`：按该 provider/model 成功完成的模型请求计数；带工具的回合中每次实际模型请求各计一次，失败请求、工具调用本身和摘要请求不计入。
+- 达到 `auto_compact_round_limit` 后，在下一次模型请求前压缩；压缩成功后重置该模型的本地计数。计数会随 SQLite 会话上下文持久化，按 provider/model 隔离，不代表上游配额。
+- `auto_compact_round_limit: 0` 或省略会关闭该触发器，且不影响 token/比例阈值、`auto_compact_mode` 或原生协议压缩能力。
 
 ## 六、运行中切换：一条命令的三段式处理
 

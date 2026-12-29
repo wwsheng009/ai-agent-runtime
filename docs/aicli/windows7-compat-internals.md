@@ -13,9 +13,7 @@
 Win7 兼容不是单一开关，而是贯穿 **构建 → 依赖 → 配置 → 功能 → 终端运行时 →
 服务控制** 六个层次的一整套降级策略。核心约束来自两个硬事实：
 
-1. **工具链**：Go 1.21 是官方支持 Windows 7 的最后一个版本，且 Go 1.21.5+
-   因 `GetSystemTimePreciseAsFileTime` 回归（golang/go#64622）在 Win7 上无法
-   启动，因此 Win7 构建**冻结在 Go 1.21.4**。
+1. **工具链**固定为 Go 1.21.4，配套依赖来自 `go.win7.mod`。
 2. **终端**：Win7 conhost **不支持** `ENABLE_VIRTUAL_TERMINAL_PROCESSING`
    （VT）与现代 ConPTY（Win10 1903+），交互式终端只能走经典 Win32 控制台
    API（`ReadConsoleW` / `ReadConsoleInputW` / `WriteConsoleW`）。
@@ -25,7 +23,7 @@ Win7 兼容不是单一开关，而是贯穿 **构建 → 依赖 → 配置 → 
 PowerShell。
 
 代码隔离依赖 `//go:build win7compat`（兼容实现）与 `//go:build !win7compat`
-（主线实现）**成对出现**。二者都只影响 Win7 目标，主线（go 1.25）构建
+（主线实现）**成对出现**。二者都只影响 Win7 目标，主线（go 1.26.0）构建
 不受影响。Go 1.20 时代的版本限定 Polyfill 文件（`//go:build go1.20 && !go1.21`）
 已随工具链冻结在 Go 1.21.4 全部删除（min/max 为语言内建，context 系列为
 标准库自带，见 §3）。
@@ -38,7 +36,7 @@ PowerShell。
 | 机制 | win7 值 | 说明 |
 | --- | --- | --- |
 | Go 工具链 | `GOTOOLCHAIN=go1.21.4` | 最后支持 Win7 的 Go 1.21 补丁版本 |
-| 依赖图 | `GOFLAGS=-modfile=go.win7.mod`（+`go.win7.sum`） | 与主 `go.mod`（go 1.25.0）隔离，依赖版本整体回退 |
+| 依赖图 | `GOFLAGS=-modfile=go.win7.mod`（+`go.win7.sum`） | 与主 `go.mod`（go 1.26.0）隔离，依赖版本整体回退 |
 | CGO | `CGO_ENABLED=0` | 纯 Go 构建，无外部链接依赖 |
 | build tag | `-tags win7compat` | 切换全部兼容/裁剪实现 |
 | 平台 | `windows/amd64` | 仅 64 位，不提供 386 |
@@ -61,7 +59,7 @@ Win7 工具链 Go 1.21.4 已包含 Go 1.21 的全部语言与标准库能力：`
 为语言内建，`context.WithoutCancel` / `context.WithTimeoutCause` /
 `context.Cause` 为标准库函数。Go 1.20 时代的 Polyfill 文件（6 个
 `compat_go120.go`、`internal/agent/compat_context.go` 手工实现、
-`internal/api/skills` 的 `builtinMin/builtinMax` 与 `withoutCancel` 包装）
+`internal/api/runtimeapi` 的 `builtinMin/builtinMax` 与 `withoutCancel` 包装）
 因此**全部删除**，双工具链共用同一份实现，无行为分叉。保留的项如下：
 
 | 保留项 | 现状 | build tag |
@@ -71,7 +69,7 @@ Win7 工具链 Go 1.21.4 已包含 Go 1.21 的全部语言与标准库能力：`
 | `internal/toolschema/validate_go120.go` | 使用 `santhosh-tekuri/jsonschema/v5`（`jsonschema-go` 需 go≥1.23）；`validate.go` 为对侧 | `win7compat`（已去掉多余的 go1.20 分支） |
 
 > 删除 Polyfill 后，受影响的 6 个包内 `min`/`max` 调用点直接解析为语言
-> 内建；`internal/api/skills` 的 `builtinMin(parsed, 1000)` 改为内建
+> 内建；`internal/api/runtimeapi` 的 `builtinMin(parsed, 1000)` 改为内建
 > `min(parsed, 1000)`、`withoutCancel(requestCtx)` 改为
 > `context.WithoutCancel(requestCtx)`。
 
@@ -93,14 +91,8 @@ Win7 工具链 Go 1.21.4 已包含 Go 1.21 的全部语言与标准库能力：`
 
 配套逻辑：
 
-- `internal/agentconfig/bootstrap.go`：配置搜索顺序由 profile 名驱动，win7
-  专属名优先、标准名 `config.yaml` 兜底，使 Win7 二进制能发现标准布局配置。
-- `cmd/runtime-server/main.go` `runtimeServerConfigSearchNames()`：同样做
-  专属名优先 + 标准名 fallback；`cmd/runtime-server/config_path_win7_test.go`
-  验证 Win7 构建**只**搜索标准 `config.yaml`，且 legacy `config.win7.yaml`
-  文件不会覆盖标准配置。
-- 会话库默认名虽然统一为 `session_history.sqlite`，但 Win7 运行时配置
-  `runtime.win7.yaml` 显式覆盖为 Win7 专属库（见第 8 节）。
+- 两种构建都通过 `agentconfig.ConfigLayerStack` 查找引导配置。`cmd/runtime-server/config_path_win7_test.go` 验证旧文件名不会覆盖标准配置。
+- `internal/aiclipaths/profile_win7.go` 指定专用运行配置名，默认会话文件名与 `backend/configs/runtime.win7.yaml` 一致（见第 8 节）。
 
 ## 5. 功能裁剪层（MCP / JSON Schema）
 
@@ -211,10 +203,10 @@ Win32 API 直连：
   `[Type]::new()`、去掉 PS3+ 的 `Remove-Job -Force`），覆盖未安装 WMF 5.1 的
   老 Win7 主机。
 
-## 8. 会话与 SQLite 兼容（read-replica）
+## 8. 会话与 SQLite 兼容（共享直连）
 
 Win7 构建使用 `ncruces/go-sqlite3 v0.22.0`（纯 Go + wazero，CGO=0）——
-与主线的 v0.32.0 **同一驱动主版本线**。历史教训（commit `18395eb9`）：旧
+主线版本见 [go.mod](../../backend/go.mod)。历史教训（commit `18395eb9`）：旧
 Win7 构建曾用 Go 1.20.14 + go-sqlite3 v0.8.3，其 no-shm WAL 实现把写入者
 串行化到单一 OS 锁，第二个 aicli 实例访问同一会话库即
 `database is locked` 死锁；**v0.22.0 增加 proper shared memory
@@ -255,15 +247,9 @@ sessions:
 开发约束（`windows7-build.md` §6 相同）：修改 Win7 配置、路径、console、
 session、SQLite、依赖或 workflow 时，必须同时通过标准构建和 Win7 构建的验证。
 
-## 10. 已知不一致与维护注意事项
+## 10. 维护注意事项
 
-1. **会话库默认名 vs 显式配置**：`internal/aiclipaths/profile_win7.go` 将
-   `defaultSessionHistoryFileName` 设为 `session_history.sqlite`（注释称"统一
-   使用主库，使前端 Web 控制台按工作目录分组展示所有会话"），但
-   `backend/configs/runtime.win7.yaml` 显式覆盖为
-   `session_history_win7.sqlite` / `_replica.sqlite`（隔离 + read-replica）。
-   实际生效以**显式配置**（`runtime.win7.yaml`）为准；两处描述存在出入，维护
-   会话库或 Web 控制台会话分组时应先对齐意图。
+1. 调整会话库时检查标准版和 Win7 版在同一用户下的默认路径，并检查部署环境是否通过 `sessions.storePath` 覆盖。
 2. **`go.win7.mod` 必须独立维护**（`go mod tidy -modfile=go.win7.mod`），
    禁止不带 `-modfile` 直接 tidy。
 3. **`-tags win7compat` 不可遗漏**：漏掉时 `profile_win7.go` 等兼容实现不参与

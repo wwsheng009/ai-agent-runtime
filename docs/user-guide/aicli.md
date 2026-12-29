@@ -64,6 +64,7 @@ aicli chat --session <session-id>
 | 子命令 | 说明 | 典型用法 |
 |--------|------|----------|
 | `chat` | 交互式聊天（默认模式） | `aicli chat` / `aicli` |
+| `profile` | 查看、校验或创建运行 Profile | `aicli profile list` / `aicli profile show solo` |
 | `exec` | 无头执行任务 | `aicli exec [OPTIONS] [PROMPT]` |
 | `exec resume` | 恢复 exec 任务 | `aicli exec resume [SESSION_ID] [PROMPT]` |
 | `exec review` | 对变更做 review | `aicli exec review [指令]` |
@@ -93,6 +94,7 @@ aicli chat --session <session-id>
 
 ```bash
 aicli                       # 进入 chat
+aicli --profile solo        # 本工作区使用 solo，之后直接运行 aicli 即可
 aicli chat --session <id>   # 恢复会话
 aicli chat --model <model>  # 指定模型
 ```
@@ -107,6 +109,25 @@ Chat 内支持的 slash 命令（部分示例，以 `/help` 内为准）：
 /theme         切换主题
 /exit /quit    退出
 ```
+
+#### 工作区偏好
+
+在项目目录里运行 `aicli --profile solo`，或在聊天中输入 `/profile use solo`，就能让当前代理独立完成任务，不调用子代理。选择成功后，退出并在同一工作区运行 `aicli`，用 `/profile status` 确认当前 Profile。
+
+| 想做什么 | 在聊天中输入 |
+|---|---|
+| 查看可用 Profile，先预览再决定 | `/profile list`、`/profile show solo` |
+| 切换并记住 Profile | `/profile use solo` 或 `/profile pick` |
+| 解除当前绑定并清除本工作区的选择 | `/profile off` |
+| 选择 Provider 和模型 | `/model` |
+| 调整推理强度 | `/reasoning_effort select` |
+| 开关流式输出或 Codex Fast 模式 | `/stream on`、`/stream off`、`/fast on`、`/fast off` |
+
+这些偏好按工作区保存。用 `/status` 查看 `Directory`：根目录相同的会话共用偏好；独立的子工作区只覆盖自己设置的项，其余继承父目录。
+
+`/profile off` 不清除模型等其他偏好，也不阻止下次启动继承父目录的 Profile。恢复历史会话时沿用会话绑定，不会自动替换为上次新聊天的选择。
+
+只想临时换模型，可以用 `aicli --model <模型名>` 启动；该参数本身不会改写工作区默认模型。Profile 的保存范围与例外见 [Profile 使用手册](../profile/usage.md#2-选择与生效)。
 
 ### 4.2 `aicli exec` —— 无头执行
 
@@ -340,6 +361,7 @@ request → accept → execute 落 durable action 行（`action_id` 可在输出
 |------|------|
 | `~/.aicli/config.yaml` | aicli 全局配置（默认配置文件名） |
 | `~/.aicli/aicli.yaml` | aicli CLI 配置（若启用双文件布局） |
+| `~/.aicli/workspace/<hash>/chat-prefs.yaml` | 按工作区保存的个人聊天偏好，不写入项目仓库 |
 | `~/.aicli/sessions/session_history.sqlite` | 会话历史数据库 |
 | `~/.aicli/logs/` | 日志目录 |
 

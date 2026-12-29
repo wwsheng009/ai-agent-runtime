@@ -6,17 +6,12 @@
 
 ## 1. 为什么需要单独的构建
 
-普通 Release 由 Go 1.25 编译（`go.mod` 声明 go 1.25.0），而 Go 1.21 起官方
-已不再支持 Windows 7；
-且主线代码会调用 Windows 7 不存在的系统 API（如 Windows 10 1903+ 才有的
-ConPTY），普通包在 Win7 上启动即崩溃（`Exception 0xc0000005 PC=0x0`）。
+普通 Release 使用 `backend/go.mod` 指定的主线工具链，依赖 Win7 缺少的系统能力。
+在 Win7 上运行普通包可能出现 `Exception 0xc0000005 PC=0x0`。
 
 因此 Win7 兼容包使用独立的构建配方：
 
-- 工具链固定 **Go 1.21.4**（Win7 可用的最后一代 Go 1.21 系列；
-  Go 1.21 是官方支持 Windows 7 的最后一个版本，且 Go 1.21.5+ 因
-  `GetSystemTimePreciseAsFileTime` 回归在 Win7 上无法运行，见
-  golang/go#64622）；
+- 工具链固定 **Go 1.21.4**，构建时检查 `go version` 和产物的 `go version -m` 输出。
 - 依赖图走 **`go.win7.mod`**（降级依赖，独立维护，独立 `go.win7.sum`）；
 - 编译时带 **`-tags win7compat`**，启用 `//go:build win7compat` 的兼容实现
   并裁剪要求更高 Go 版本的特性（如 MCP 集成）；
@@ -27,13 +22,13 @@ ConPTY），普通包在 Win7 上启动即崩溃（`Exception 0xc0000005 PC=0x0`
 | 维度 | 标准构建 | Win7 构建 |
 | --- | --- | --- |
 | 代码分支 | `main` | `main`（兼容代码已全部合入 main，**无需切分支**） |
-| 工具链 | Go 1.25（`go.mod` 声明） | Go 1.21.4（`GOTOOLCHAIN` 固定） |
+| 工具链 | Go 1.26.0（`go.mod` 声明） | Go 1.21.4（`GOTOOLCHAIN` 固定） |
 | 依赖图 | `backend/go.mod` + `go.sum` | `backend/go.win7.mod` + `go.win7.sum` |
 | build tag | 无 | `-tags win7compat` |
 | CGO | 允许 | `CGO_ENABLED=0` |
 | 默认 CLI 配置 | `config.yaml` / `aicli.yaml` | `config.yaml` / `aicli.yaml`（与主线**共享**；`config.win7.yaml` 已废弃） |
 | 默认 runtime 配置 | `runtime.yaml` | `runtime.win7.yaml` |
-| 会话数据库 | `session_history.sqlite` | `session_history_win7.sqlite`（`runtime.win7.yaml` 显式配置：master + 30s 刷新只读副本；profile 层默认值与主线一致） |
+| 会话数据库 | `session_history.sqlite` | `session_history.sqlite`（与主线共享，见 [Win7 配置](../../backend/configs/runtime.win7.yaml)） |
 
 代码隔离依赖 `//go:build win7compat` 与 `//go:build !win7compat` 成对出现，
 例如：
@@ -49,7 +44,7 @@ ConPTY），普通包在 Win7 上启动即崩溃（`Exception 0xc0000005 PC=0x0`
    `backend/go.win7.sum`、`backend/configs/runtime.win7.yaml`、
    `.github/workflows/build-aicli-win7.yml` 均在 main 上）。
 2. **Go 工具链**：任选其一
-   - 本机装有 Go 1.21+（如 1.24），用 `GOTOOLCHAIN=go1.21.4` 让 go 命令
+   - 本机装有 Go 1.21+（如 1.26），用 `GOTOOLCHAIN=go1.21.4` 让 go 命令
      自动下载并使用 Go 1.21.4（推荐，无需手动安装）；
    - 或手动安装 Go 1.21.4，并保证 `go version` 输出为 `go1.21.4`。
    > Go 1.20 的 go 命令本身不认识 `GOTOOLCHAIN`，该变量由启动的 go 1.21+
@@ -256,7 +251,7 @@ configs\
 | --- | --- |
 | 启动即 `0xc0000005 PC=0x0` | 产物不是 Go 1.21.4 + `win7compat` 构建：确认 `-tags win7compat` 与 `-modfile=go.win7.mod` 都在，`go version -m` 首行是 `go1.21.4` |
 | 编译报错依赖版本冲突 / 找不到模块 | 漏了 `GOFLAGS="-modfile=go.win7.mod"`，走的是标准依赖图；或 `go.win7.mod` 与 `go.win7.sum` 不同步（用 `go mod tidy -modfile=go.win7.mod` 单独维护） |
-| 编译报 Go 1.21+ API | main 上新代码使用了 Win7 构建禁止的 API。按 `go.win7.mod` 的依赖约束降级实现，并保证标准构建不受影响 |
+| 编译报 Go 1.21.4 不支持的 API | main 上新代码使用了 Win7 构建禁止的 API。按 `go.win7.mod` 的依赖约束降级实现，并保证标准构建不受影响 |
 | 误用 `go mod tidy` 后 `go.win7.*` 被改 | 独立维护：`go mod tidy -modfile=go.win7.mod`，且不要在没有 `-modfile` 的情况下 tidy |
 | Win7 上 MCP 功能缺失 | 预期行为：`win7compat` 构建当前裁剪 MCP 集成，需 MCP 时在受支持的新系统上运行（见 windows7.md 功能范围） |
 

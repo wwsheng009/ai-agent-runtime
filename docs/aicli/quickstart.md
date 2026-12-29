@@ -53,7 +53,7 @@ Get-Command aicli
 aicli version
 ```
 
-**源码编译**（需要 [Go 1.24+](https://go.dev/dl/) 与 Make）
+**源码编译**（需要 [Go 1.26.0+](https://go.dev/dl/) 与 Make）
 
 ```bash
 git clone https://github.com/wwsheng009/ai-agent-runtime.git
@@ -207,6 +207,18 @@ aicli chat --provider openai --model gpt-4.1 --reasoning-effort medium
 ```
 
 完整 slash 列表见 [install.md](./install.md)。
+
+### 可选：为当前项目选择 Profile
+
+想让当前代理独立工作，不启用子代理？在项目目录里运行：
+
+```bash
+aicli --profile solo
+```
+
+已经进入聊天时，直接输入 `/profile use solo`。用 `/exit` 退出后，在同一目录运行 `aicli`，再输入 `/profile status`。看到 `profile: solo` 就说明上次选择已生效。
+
+升级后找不到 `solo`？在终端运行 `aicli profile seed` 补齐缺失的内置 Profile。要更换或清除本地选择，用 `/profile pick` 或 `/profile off`。详见 [工作区选择与继承](../profile/usage.md#2-选择与生效)。
 
 ## 5. 第一次真正“用起来”的 3 个例子
 

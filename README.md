@@ -22,7 +22,7 @@
 | 工具与工作区 | 文件读写、搜索、shell、patch 等；支持 preflight、权限 overlay、危险操作审批 |
 | Provider 接入 | OpenAI 兼容协议、Codex OAuth 等；`aicli login` 交互/非交互登录与 doctor 探活 |
 | Skills / MCP | 将 skills 暴露为可调用能力；可接入 MCP server 扩展工具面 |
-| 多 Agent | portable agent 定义、`spawn_agent` 子会话、team 任务编排与 outcome 契约 |
+| 多 Agent | portable agent 定义、`subagent_spawn` 子会话、team 任务编排与 outcome 契约 |
 | HTTP + Web | `runtime-server` 提供 `/api/agent/chat`、`/api/runtime/*`；前端工作台管理会话与 team |
 
 ### 架构一览
@@ -104,7 +104,7 @@ Get-Command aicli
 aicli version
 ```
 
-**源码安装**（需要 [Go 1.24+](https://go.dev/dl/) 与 Make）
+**源码安装**（需要 [Go 1.26.0+](https://go.dev/dl/) 与 Make）
 
 ```bash
 git clone https://github.com/wwsheng009/ai-agent-runtime.git
@@ -221,6 +221,8 @@ aicli
 
 退出：`/exit` 或 `Ctrl+C`。
 
+**按工作区记住 Profile**：在项目目录运行 `aicli --profile solo`，或在终端聊天中输入 `/profile use solo`。下次在同一工作区直接运行 `aicli` 即可。用 `/profile status` 查看，用 `/profile off` 清除本地选择。详见 [工作区偏好](./docs/user-guide/aicli.md#工作区偏好)。
+
 ---
 
 ## 第一次真正“用起来”的 3 个例子
@@ -243,7 +245,7 @@ aicli exec "解释 backend/cmd/aicli 的职责"
 | 需求 | 入口 |
 |---|---|
 | JSON/JSONL、resume、CI 退出码 | [docs/aicli/exec.md](./docs/aicli/exec.md) |
-| portable agent / `spawn_agent.agent_type` | [docs/aicli/agents.md](./docs/aicli/agents.md) |
+| portable agent / `subagent_spawn.agent_type` | [docs/aicli/agents.md](./docs/aicli/agents.md) |
 | skills 怎么暴露与路由 | [docs/skill_runtime/aicli_skills_usage.md](./docs/skill_runtime/aicli_skills_usage.md) |
 | 图片生成 `aicli image` / `/image` | [docs/aicli/tool_image_generate.md](./docs/aicli/tool_image_generate.md) |
 

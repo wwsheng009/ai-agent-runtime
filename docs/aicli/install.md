@@ -315,15 +315,17 @@ providers:
 
 以上配置对普通聊天、`pipe`、`test`、`context`、模型列表校验、runtime-server 调用以及图片生成请求生效。最终发送的 `X-Upstream-Route` 为 `private`，同时保留全局的 `X-Upstream-Client` 和 provider 专属的 `X-Upstream-Token`。
 
-`aicli.chat` 偏好优先级：
+### 聊天偏好保存在哪里
 
-1. 命令行 flag，例如 `--provider`、`--model`、`--reasoning-effort`、`--stream`
-2. 已加载 session 的 provider/model/reasoning/stream metadata
-3. `aicli.chat.default_provider`、`default_model`、`reasoning_effort`、`stream`
-4. 交互式选择结果
-5. provider 的默认模型
+新聊天启动时，`--profile solo` 会把 `solo` 记为当前工作区的选择。在 TUI 里用 `/profile use solo` 或 `/profile pick` 确认选择也会自动保存。下次直接运行 `aicli`，无需再传 `--profile`。`--profile auto` 的路由结果不会覆盖这项偏好。
 
-`/model`、`/stream`、`/s`、`/normal` 等 chat 内命令会同步更新当前 session；在具备可写配置路径时，也会把相关偏好写回 `aicli.chat`。
+用 `/model` 选择模型、用 `/reasoning_effort`、`/stream`、`/fast` 调整聊天设置时，选择也保存在 `~/.aicli/workspace/<hash>/chat-prefs.yaml`，不改全局 `config.yaml`。在模型列表里添加或删除可用模型则属于配置编辑。恢复会话后，偏好写入会话绑定的工作区，而不是启动终端所在的目录。
+
+以流式输出为例，优先级为：显式 `--stream` 或 `--stream=false` → 恢复会话中的设置 → 工作区偏好（可继承父目录）→ 配置中的 `aicli.chat.stream` → 交互选择或默认值。启动参数本身不会改写流式输出偏好。
+
+详见 [工作区偏好速查](../user-guide/aicli.md#工作区偏好) 和 [Profile 选择与生效](../profile/usage.md#2-选择与生效)。
+
+### 终端标题
 
 交互式 `aicli chat` 默认会通过 OSC 0 更新终端窗口或标签标题。默认 `items` 为 `activity` + `project`：`activity` 只显示工作中的状态图标/spinner（空闲时不显示），需要用户操作时显示 `[ ! ] Action Required`；`project` 显示当前目录名。可选 `state` 才会追加 `Ready` / `Waiting` / `Working` 等文字标签（默认不启用，避免图标与描述同时出现）。`items` 还支持 `model`、`thread`、`git-branch` 和 `app-name`；设置 `animations: false` 可保留状态图标但关闭动画，设置 `enabled: false` 可完全关闭标题更新。非 TTY、非交互模式、JSON 输出以及不支持 ANSI 标题的终端会自动跳过。
 
@@ -474,6 +476,7 @@ aicli --help
 
 | 类别 | 参数 | 说明 |
 |---|---|---|
+| Profile | `--profile <名称或目录>` | 指定并记住本工作区新聊天的 Profile；`auto` 需首轮提示词，不保存 |
 | provider/model | `--provider`、`--model`、`--reasoning-effort` | 指定本轮 chat 的 provider、模型和 reasoning effort |
 | 启动消息 | `--prompt`、`-M/--message` | 初始化和历史恢复后自动提交一次；`--message` 是兼容别名；两者同时使用时值必须相同 |
 | 非交互 | `--no-interactive`、`--request-timeout` | 启动消息完成后退出，适合脚本 |
@@ -487,7 +490,7 @@ aicli --help
 
 ### 会话存储与长会话上下文
 
-持久会话默认使用 SQLite。完整 canonical transcript 追加写入 `session_messages`，运行时加载无损的 `session_prompt_messages` 投影（模型可见历史，不再有固定条数/字节上限）；上下文压力由模型窗口与 `auto_compact_ratio`（默认 0.9）/`auto_compact_token_limit` 驱动的模型压缩处理，compact 只替换 prompt projection，不覆盖 compact 前的 canonical transcript。会话列表只读取 metadata，历史接口使用 `before_seq` 游标按页向前读取，因此恢复和列表不会随完整历史长度线性占用内存。
+持久会话默认使用 SQLite。完整 canonical transcript 追加写入 `session_messages`，运行时加载无损的 `session_prompt_messages` 投影（模型可见历史，不再有固定条数/字节上限）；上下文压力由模型窗口与 `auto_compact_ratio`（默认 0.9）、`auto_compact_token_limit` 或可选的 `auto_compact_round_limit`/`auto_compact_round_mode` 驱动的模型压缩处理，compact 只替换 prompt projection，不覆盖 compact 前的 canonical transcript。会话列表只读取 metadata，历史接口使用 `before_seq` 游标按页向前读取，因此恢复和列表不会随完整历史长度线性占用内存。
 
 ```yaml
 sessions:
@@ -773,7 +776,7 @@ aicli agent stdio --yolo --enable-tools
 aicli agent stdio --session-dir ~/.aicli/sessions
 ```
 
-角色 / permission / profile 概念见 [agents.md](./agents.md#9-acp-宿主-aicli-agent-stdio)（运行 profile 见 [profiles.md](./profiles.md)）；headless 输出契约见 [exec.md](./exec.md)。
+角色 / permission / profile 概念见 [agents.md](./agents.md#9-acp-宿主aicli-agent-stdio)（运行 profile 见 [profiles.md](./profiles.md)）；headless 输出契约见 [exec.md](./exec.md)。
 
 ### chat 内置斜杠命令补充
 
@@ -788,6 +791,10 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 | `/new` | 创建新会话 |
 | `/session` | 显示当前会话信息 |
 | `/status` | 显示当前会话状态 |
+| `/profile status`、`/profile list` | 查看当前 Profile 或列出可用项 |
+| `/profile use <名称>`、`/profile pick` | 切换并记住本工作区的选择，下一轮生效 |
+| `/profile off` | 解除绑定并清除本工作区的 Profile 选择；下次启动仍可继承父目录或配置默认值 |
+| `/reasoning_effort select`、`/fast on`、`/fast off` | 选择推理强度或开关 Codex Fast 模式 |
 | `/stop` | 停止当前回合（与 Esc 等价：保留草稿与排队输入；焦点不在输入框 / PTY 管道 / Web 无焦点等 Esc 不可达场景的可键入兜底） |
 | `/debug [on|off|status|display|routing|export|zip]` | 控制会话 debug 模式；`routing` 显示 subagent difficulty routing 摘要，`display` 显示当前会话调试信息，`export/zip` 打包会话日志与 artifacts |
 | `/title <title>`、`/rename <title>` | 更新当前会话标题 |
@@ -840,7 +847,7 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 - `/accounts [refresh|display] [--wait] [--enabled-only] [--no-refresh] [--json] [--timeout <dur>]` 是全部 provider 的总览，默认不再阻塞：提交一个后台刷新任务后立刻渲染缓存快照（状态行显示「后台刷新中」）；`refresh` 只提交并返回一行确认，`display`（`status`/`--no-refresh` 同义）只看缓存、零网络，`--wait` 回到「拉完再渲染」的旧语义，`--json` 默认隐含 `--wait`（`display` 时只序列化缓存）。同一会话同时只允许一个在飞刷新任务（重复提交复用同一任务），结果写入会话缓存供后续 `display` 复用；会话退出时取消在飞任务且不发布半成品结果，后台刷新绝不写 `config.yaml`。
 - `/accounts` 的备用屏是**可刷新**的：屏内按 `r`（或 `R`）提交（或复用）一次后台刷新并立刻重投影缓存快照，页脚常驻 `r 刷新显示` 提示；任务完成时屏幕会自动从「后台刷新中」翻到「已刷新」并带上新余额，不需要退出屏幕再敲一次命令。屏内刷新沿用打开屏幕那一刻的 `--enabled-only` / `--timeout` 参数，提交失败（例如过滤后没有目标）只在状态行显示 `刷新未提交` + 原因，缓存表格照常显示。`/account` 单账户屏、`/usage`、`/debug`、`/web` 仍是静态快照屏（没有 `r` 键）。
 - 交互式 TUI 会把当前 provider 的账户余额显示在底部状态栏，并在启动后立即刷新一次，随后按 `aicli.balance.refresh_interval` 定时刷新。对于未声明 `site_type` 的 `openai` 协议 provider（例如直连 DeepSeek 网关），TUI 会在首个刷新周期内探测并识别站点类型（`deepseek` / `sub2api` / `new-api`）后拉取余额；探测结果与余额仅保存在会话本地，不改写配置文件。刷新失败时保留最后一次成功值；探测到不支持账户查询的 upstream 则仅探测一次，不再每轮重试探测。
-- `/stream`、`/s`、`/normal` 会更新当前会话，并在可写配置存在时写回 `aicli.chat.stream`。
+- `/stream`、`/s`、`/normal` 切换输出模式时会更新当前会话，并把选择保存到工作区 `chat-prefs.yaml` 的 `aicli.chat.stream`。`/stream status` 只查看状态。
 - 交互式快捷键支持用户覆盖：配置文件为 `$AICLI_HOME/keybindings.json`（未设置时 `~/.aicli/keybindings.json`），只写要改的 action，未提及的保持默认；绑定值可为字符串或字符串数组，空数组 `[]` 表示禁用。当前可重映射动作：`app.permission.cycle`（默认 `shift+tab`、`alt+m`）与 `app.transcript.pager`（默认 `ctrl+t`）。文件缺失、JSON 损坏、未知 action、无法解析的按键都只告警并回退默认，不会导致启动失败；改完执行 `/hotkeys reload` 生效，`/hotkeys` 查看当前生效表。示例：`{"app.permission.cycle": ["alt+c"]}`。
 - 权限模式循环键（默认 `shift+tab`，Windows 终端可用 `alt+m`）按 `default → accept_edits → plan → bypass_permissions → default` 顺序切换；进入 `bypass_permissions` 仍需二次确认，弹层/选择器持有输入时按键不会抢占。
 - 大段粘贴默认折叠为输入框占位符（提交时仍发送全文）；设置 `aicli.chat.collapse_pasted_text: false` 可关闭折叠、原样显示粘贴内容。
@@ -871,11 +878,11 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 - `aicli export [current|latest|<session-id>] [--full|--body|--tools|--trace] [--format <fmt>] [--output <path>|--dir <dir>] [--session-dir <dir>] [--user <id>]` 是 `/export` 的顶层等价入口，复用同一套导出实现与格式语义，适合脚本与 CI：目标缺省为 `latest`（顶层命令没有「当前会话」上下文，`current` 也落到 `latest`，实际导出的会话 ID 会打印在摘要里）；格式来源（`--full`/`--body`/`--tools`/`--trace`/`--format`/裸格式词）互相冲突时直接报参数错误，不会静默取最后一个。退出码：`0` 成功、`1` 参数错误、`2` 确定性错误（会话不存在、会话存储不可读、输出发布失败）——chat 内的 `/export` 出错仍返回 `0`，脚本请改用顶层命令判断成败。
 - `aicli import <file> [--session-dir <dir>] [--user <id>] [--new-id] [--dry-run] [--output text|json]` 是 `aicli export --full` 的反向入口：只接受 `--full` 导出的 JSON（`--body`/`--tools`/`--trace` 的 Markdown 投影会被拒绝）。默认沿用文件里的 `session.id` 与 `userId`；同 ID 会话已存在时默认报错且**绝不覆盖**（SQLite 的 Save 对已存在 ID 是 upsert，放过就等于静默覆盖原会话），加 `--new-id` 生成新 ID 并存，`--user <id>` 可改写归属。文件里的 `session.id` 若不可寻址（含路径分隔符、首尾空白或 `<nil>` 占位值，存储层读取时会先做规范化，落库后无法按原样读回、只能手动清理）同样默认按参数错误拒绝，`--new-id` 可改用新 ID 导入。落库语义：`createdAt` 保留、`updatedAt` 刷新为导入时间（导入的会话会排在 resume 列表顶部）、丢弃 `expiresAt`、`headOffset` 归零、缺失的 `message_id`/`turn_id` 补齐，复用的重复 `message_id` 重新铸造（读取路径会折叠相邻同内容消息，重复身份等于静默少消息），工具链身份不完整（`tool_calls` 缺 ID 或 `tool` 消息缺 `tool_call_id`）只告警不拒绝；并在 `metadata.context` 写入 `imported_from`/`imported_at`（改名时另有 `import_original_session_id`），原有 context 键（如 `workspace_path`）保持不变，导入的会话因此仍回到原来的工作目录分组；写入后读回校验 canonical 消息条数与文件一致。退出码与 `export` 对齐：`0` 成功、`1` 参数错误、`2` 确定性错误（文件不可读或格式不支持、会话已存在、写库或读回校验失败）。完整用法、导出文件结构、JSON 摘要字段与排障见 [session-export-import.md](./session-export-import.md)。
 - `/debug export` / `/debug zip` 会把 `/debug display` 中“会话文件与目录”部分的 session file、chat/debug log、http/shell/images artifacts（兼容旧目录名 runtime-http/local-shell/generated-images）打包为 zip，并附带 `manifest.json`。SQLite 模式在同一读事务中生成只含当前 session 的一致性快照，包含已提交 WAL 内容但不会泄露其他会话，并同时打包当前会话引用的 canonical artifacts。
-- 持久团队协作的当前入口是 `team_run_create` 创建草稿、经用户批准后调用 `team_run_start`，再用 `team_wait` 和 `next_cursor` 观察 `team.completed` / `team.summary`；`wait_agent` / `read_agent_events` 只面向 `spawn_agent` child session，不能拿 Run worker id 当 child session id。
+- 持久团队协作的当前入口是 `team_run_create` 创建草稿、经用户批准后调用 `team_run_start`，再用 `team_wait` 和 `next_cursor` 观察 `team.completed` / `team.summary`；`subagent_wait` / `subagent_events` 只面向 `subagent_spawn` child session，不能拿 Run worker id 当 child session id。
 - `/shell` / `/cmd` 支持 `--output-bytes-cap <bytes>` 与 `--disable-output-cap`；默认使用检测到的用户 shell。危险命令仍会进入确认/权限流程。
 - Shell 自动检测默认开启（无需额外配置）；查看当前选择、调整候选链或排查 `SHELL_UNAVAILABLE` 见 [Shell 自动检测与配置](../user-guide/shell-auto-detection.md)。
 - builtin `execute_shell_command` function 支持 `command`、`workdir`、`output_bytes_cap`、`disable_output_cap`；Windows PowerShell/pwsh 下不要把 POSIX-only 命令如 `head` 当默认可用命令。
-- background toolbroker 能力包括 `background_task`、`task_output`（支持 `wait=output|exit` + `timeout_ms` 长轮询，返回 `wait_condition`/`waited_ms`）和 `task_kill`（按 job_id/task_id 终止，已结束/未知 id/已受理三分支可区分）；HTTP 观测入口见 `docs/skill_runtime/runtime_operations_api.md` 的 Background Jobs 章节。
+- background toolbroker 能力包括 `job_start`、`job_output`（按连续字节偏移分页，返回 `next_offset`/`total_output_bytes`/`output_base_offset`，并支持 `wait=output|exit` + `timeout_ms` 长轮询与 `wait_condition`/`waited_ms`）和 `job_cancel`（按 job_id/task_id 终止，已结束/未知 id/已受理三分支可区分）；HTTP 观测入口见 `docs/skill_runtime/runtime_operations_api.md` 的 Background Jobs 章节。
 - shell / background：进程正常结束但 exit≠0 是内容结果，不是工具崩溃。前台 bash 返回 `Success:true` + `exit_code`；background job 状态为 `completed` 并保留 `exit_code`（可选 `non_zero_exit`），仅启动失败、超时、取消、权限/健康检查等硬失败才是 `failed`/`timed_out`/`cancelled` 并带 `error_code`。
 - MCP 默认启动即连（后台异步并行建连，已移除 `auto_connect` 开关）：`config_file` 解析到实际存在的配置时，chat 加载并连接其中 `enabled: true` 的 server；配置缺失时静默跳过，不再为缺失的默认 `configs/mcp.yaml` 打印 warning。单个 server 是否参与连接由 `mcpServers.<name>.enabled` 控制（缺省启用）。
 
@@ -997,13 +1004,13 @@ aicli:
 - `validate_model_capabilities: true` 时，routing 会校验已声明 capability 的 route model。若 route model 明确不支持，会优先 fallback 到 parent provider/model 并记录 `model_unsupported`、`model_fallback_parent` 和 `fallback_reason`；无法 fallback 时返回错误。未声明能力目录的 provider 不会被强制拒绝。
 - 提升证据链：`route_warnings` 会写 `difficulty_promoted_over_explicit`（显式难度被提升）、`difficulty_promotion_warn_only`（`warn` 模式下的观测）、以及 `difficulty_promoted_by_keyword:<词>` / `difficulty_promoted_by_role:<role>`（命中证据，最多 3 条），因此「为什么被升档」在审计里自解释，误报可按词回溯调优。
 - `subagent_route_resolved` 审计事件额外携带 `expert_limit`：`unlimited` 或十进制上限，用于确认 expert 并发闸门是否真的生效。`aicli doctor subagent-route` 输出的 `preflight.promote_explicit_difficulty` / `preflight.expert_limit` / `preflight.config_warnings` 可在不调用模型的前提下确认三态与词表是否被正确解析。
-- `spawn_agent` / `spawn_subagents` 的结果元数据带 `route_receipt`（整批 ≤8 行、≤1 KB，无路由信息时不产生该字段）：父 Agent 无需额外查询即可看到每个子 Agent 的实际落点与告警数。
+- `subagent_spawn` / `subagent_spawn_batch` 的结果元数据带 `route_receipt`（整批 ≤8 行、≤1 KB，无路由信息时不产生该字段）：父 Agent 无需额外查询即可看到每个子 Agent 的实际落点与告警数。
 - `unsupported_reasoning_policy` 控制模型不支持 route `reasoning_effort` 时的行为：`ignore` 清空并 warning，`downgrade` 降到已支持的较低档位，`fail` / `reject` 直接拒绝该 route。默认是 `ignore`。
 
 tool 参数边界：
 
-- `spawn_subagents` 支持 `difficulty`、`difficulty_rationale`、`provider`、`model`、`reasoning_effort`；`thinking_effort` 是 `reasoning_effort` 的兼容别名。routing enabled 时，provider/model/reasoning 最终仍由本地 routing policy 授权；未授权 override 会被忽略或记录 warning。
-- `spawn_agent` 支持同样的 route hints，并会把最终 route 写入 child session context 和 AgentControl durable graph。routing disabled 时只保留 legacy `model` override，不会因为新增字段切换 provider 或 reasoning。
+- `subagent_spawn_batch` 支持 `difficulty`、`difficulty_rationale`、`provider`、`model`、`reasoning_effort`；`thinking_effort` 是 `reasoning_effort` 的兼容别名。routing enabled 时，provider/model/reasoning 最终仍由本地 routing policy 授权；未授权 override 会被忽略或记录 warning。
+- `subagent_spawn` 支持同样的 route hints，并会把最终 route 写入 child session context 和 AgentControl durable graph。routing disabled 时只保留 legacy `model` override，不会因为新增字段切换 provider 或 reasoning。
 - planner 生成的 `PlanStep.difficulty` / `difficulty_rationale` 会复制到建议的 subagent task；hard/expert writer 必须带只读 verifier 依赖，且 verifier 难度至少为 hard。
 - Run Plan task 的 `difficulty` 与 `difficulty_rationale` 会进入 Team task 路由决策、planner/audit、dispatch/mailbox 和 runtime event。若未配置 `aicli.teams.routing`，Team 沿用 `aicli.subagents.routing`。
 
@@ -1080,7 +1087,7 @@ Remove-Item "$env:LOCALAPPDATA\Programs\aicli\aicli.exe"
 - [faq.md](./faq.md)
 - [exec.md](./exec.md)
 - [agents.md](./agents.md)（含 `aicli chat --agent` 与 `aicli agent stdio`）
-- [profiles.md](./profiles.md)（运行 profile：`profile.yaml` + `agents/`、四模板、优先级、validate 语义）
+- [profiles.md](./profiles.md)（运行 Profile：工作区选择、内置模板、`profile.yaml` + `agents/`、校验）
 - [tool_image_generate.md](./tool_image_generate.md)
 - [skill_runtime/aicli_skills_usage.md](../skill_runtime/aicli_skills_usage.md)
 - [GitHub Releases](https://github.com/wwsheng009/ai-agent-runtime/releases)

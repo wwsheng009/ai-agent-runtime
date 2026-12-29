@@ -3,13 +3,14 @@
 > 状态：已实施（2026-09-25）。语义与边界见 [design.md](./design.md)；命令用法见 [usage.md](./usage.md)。
 > 所有路径相对 profile 根目录（即 `<profile-root>/`）；所有键名以本文为准。
 
-配置分布在三处：
+Profile 定义、默认值和个人选择分开保存：
 
 | # | 位置 | 作用 | 谁写 |
 | --- | --- | --- | --- |
-| 1 | 全局/项目配置文件 `profiles` 段 | 拓扑：默认 profile、注册项、default root、auto 路由 | 人 / `profile create --use` / `--set-default` / `profile set-default` |
+| 1 | 全局/项目配置文件 `profiles` 段 | 配置默认值、注册项、根目录、auto 路由 | 手工配置、`profile create --use` / `--set-default`、`/profile save --to config --yes` |
 | 2 | `<profile-root>/profile.yaml` + `agents/<id>/…` | 场景声明：工具面、技能、MCP、prompt、agent | 人 / CLI / TUI / Web 编辑器 |
 | 3 | `<workspace>/.aicli/profile` | 项目绑定指针（只读发现） | 人（随仓库提交） |
+| 4 | `~/.aicli/workspace/<hash>/chat-prefs.yaml` | 本机用户的工作区偏好 | 新聊天 `--profile <ref>`（非 `auto`）、TUI 切换或显式保存 |
 
 配置文件查找顺序（未显式 `-c/--config` 时，**按高→低优先级取第一个存在的文件**）：
 `./.aicli/config.yaml`（项目级）→ `$HOME/.aicli/config.yaml`（用户级）→ `./aicli.yaml` → `./config.yaml` → `./configs/config.yaml`。
@@ -48,6 +49,21 @@ profiles:
 → `explore`；未命中 → `executor`。
 
 环境变量：`PROFILES_ROOT`、`DEFAULT_PROFILE`（生效时 `profile list` 会在输出中标注）。
+
+### 工作区偏好文件示例
+
+下面是 **`chat-prefs.yaml`** 的示例，无需手工创建，也不要把 `aicli.chat.default_profile` 粘贴到全局 `config.yaml`：
+
+```yaml
+aicli:
+  chat:
+    default_profile: solo
+    default_provider: openai
+    default_model: gpt-4.1
+    stream: false
+```
+
+每项独立继承。例如，子目录只保存了 `stream: false`，仍会继承父目录的 Profile。`/profile off` 只移除当前工作区的 `default_profile`。旧版 `/profile save --to workspace` 写在偏好文件里的 `profiles.default_profile` 仍可读取，下次写入时自动迁移；同一文件中以新字段为准。
 
 ---
 
@@ -162,7 +178,7 @@ profile（`<workspace>/.aicli/profiles/<ref>/profile.yaml`）；目标缺失**�
 | 注册项 / default root | `profiles.items.<name>.root` / `profiles.root/<name>` | 任意路径 / 统一收拢 |
 
 - 发现同名优先级：config 注册项 > `profiles.root` > project 层 > user 层。
-- 写回点只有 profile 目录内文件与配置文件的 `profiles` 段；共用写锁与分层写路由；失败时状态零改动。
+- 编辑 Profile 写入其目录，修改配置默认值写入配置文件的 `profiles` 段。终端自动记忆只更新工作区偏好文件；保存失败会提示，但不会撤销已成功的切换。
 - REST 写回带 `expected_mtime`：不一致返回 409，不合并、不静默覆盖。
 - 导入（zip/目录）：先 validate、不覆盖同名、绝不自动激活；导出只读且有大小上限（256 文件 / 单文件 2MiB / 总 8MiB）。
 
@@ -184,7 +200,7 @@ token 估算来自单一实现点 `backend/internal/profile/estimate.go`（固�
 
 ## 7. 参考样例与内置模板
 
-- 内置模板（随二进制嵌入，`aicli profile create` 使用）：`backend/internal/profile/templates/{coding,docs,minimal,review}/`。
+- 内置模板随二进制嵌入，位于 `backend/internal/profile/templates/<name>/`；用 `aicli profile create --help` 查看当前版本的模板名。
 - 参考样例：`examples/profiles/coding/`（含 `default` 与 `explore` 两个 agent）。
 - 一致性由测试保证（`backend/internal/profile/consistency_test.go`）：① 每个内置模板渲染出来的 profile 必须可解析、
   可校验、能解析出 agent，且同一份 `agent.yaml` 能被两个消费者（profile 解析器 / portable agentdef）读取；
@@ -194,8 +210,8 @@ token 估算来自单一实现点 `backend/internal/profile/estimate.go`（固�
 
 **内置 profile 的首启播种（不是 `builtin` 层）**：模板随二进制嵌入，`aicli` / `runtime-server` 启动引导时
 （与 starter config、`~/.aicli/presets.yaml` 同一时机）在**用户层根** `<home>/.aicli/profiles` 还**没有任何
-profile** 的情况下，把 4 个模板渲染落盘——因此全新环境（空 `$HOME`）`aicli profile list` 会列出
-`coding`/`docs`/`minimal`/`review`，来源标注仍是 `user`。播种的四条纪律（实现 `backend/internal/profile/builtin.go`，
+profile** 的情况下，写入当前版本的内置模板：`coding`、`default`、`docs`、`full`、`minimal`、`remote`、`review`、`solo`。
+`aicli profile list` 中来源仍是 `user`。已有用户可用 `aicli profile seed` 显式补齐缺失项。自动播种遵循以下规则（实现 `backend/internal/profile/builtin.go`，
 由 `builtin_test.go` 钉住）：
 
 1. **内容只有一个来源**：模板渲染，与 `aicli profile create <name> --template <name>` 产物逐字节相同，

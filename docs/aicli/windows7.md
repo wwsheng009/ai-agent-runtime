@@ -1,8 +1,8 @@
 # 在 Windows 7 上使用 aicli
 
 Windows 7 必须使用单独的 **Win7 amd64 兼容包**。普通 Windows Release
-由 Go 1.25 编译（`go.mod` 声明 go 1.25.0），而 Go 1.21 起已不再支持
-Windows 7；普通包可能在启动时直接崩溃（常见为
+跟随 `backend/go.mod`（当前 Go 1.26.0），依赖 Windows 7 不具备的系统能力。
+普通包可能在启动时直接崩溃（常见为
 `Exception 0xc0000005 PC=0x0`）。
 
 > 面向开发者的实现机制盘点见 [windows7-compat-internals.md](windows7-compat-internals.md)，
@@ -82,25 +82,18 @@ Win7 兼容版与普通版**共享同一份用户配置**（`init --global` 写�
 C:\Tools\aicli\configs\runtime.win7.yaml
 ```
 
-该 runtime 配置把会话数据库指向 Win7 专属文件（主库 + 只读副本）：
+压缩包里的文件是配置示例。Win7 版默认从 `%USERPROFILE%\.aicli\runtime.win7.yaml`
+读取用户级运行参数。需要使用包内文件时，可在共享的 `config.yaml` 中把
+`skills_runtime.config_file` 指向它的绝对路径。
+
+在同一用户下，Win7 版与普通版的 `aicli` 和 `runtime-server` 默认直接访问同一份会话历史。
 
 ```text
-%USERPROFILE%\.aicli\sessions\session_history_win7.sqlite          主库
-%USERPROFILE%\.aicli\sessions\session_history_win7_replica.sqlite  30 秒刷新副本
+%USERPROFILE%\.aicli\sessions\session_history.sqlite
 ```
 
-普通版继续使用
-`%USERPROFILE%\.aicli\sessions\session_history.sqlite`。两者的 `-wal` /
-`-shm` 文件也因此完全分离，避免多进程 WAL 锁竞争：`aicli` 持有主库的
-`-wal`/`-shm` 写锁，`runtime-server` 改为读取每 30 秒从主库刷新的只读
-副本（`session_history_win7_replica.sqlite`，见 `configs\runtime.win7.yaml`
-的 `sessions.replicaSource` / `sessions.storePath`），两者并发运行互不
-阻塞。代价是两个版本的会话历史默认互不可见。
-
-如果要把普通版历史一次性复制给 Win7 版，必须先正常停止所有正在访问原
-数据库的 `aicli` 和 `runtime-server` 进程；不要在 WAL 写入期间只复制主
-`.sqlite` 文件。更安全的方式是使用应用的导出/导入能力或 SQLite
-backup/snapshot。
+SQLite 通过 WAL 和 `busyTimeout` 协调并发访问。切换版本无需复制数据库。
+若看不到历史，先核对运行账户和 `sessions.storePath` 的实际路径。升级前已自定义路径的用户请保留原库，先做一致性备份，再按[存储维护手册](storage-maintenance.md)核对。
 
 首次看到 `.env file not found` 警告不影响使用；`.env` 是可选项。
 
@@ -202,8 +195,8 @@ winpty ./aicli.exe chat --compat-mode
   其他机器上的 server。win7 兼容包未内嵌完整前端页面（`win7compat`
   构建使用占位 `dist/`），`/` 返回运行时信息，功能通过 API 与 aicli 使用。
 - Win7 runtime server 与普通版共享用户配置 `config.yaml`（旧的
-  `config.win7.yaml` 已废弃、不再优先），并使用独立的
-  `configs\runtime.win7.yaml`。若要与普通版 server 同机并行运行，还应使用
+  `config.win7.yaml` 已废弃、不再优先），用户级运行参数单独使用
+  `%USERPROFILE%\.aicli\runtime.win7.yaml`。若要与普通版 server 同机并行运行，还应使用
   不同端口和 PID 文件，例如：
 
   ```bat
@@ -221,15 +214,15 @@ Win7 兼容包在功能、性能与更新节奏上有以下明确限制：
 
 | 限制 | 说明 |
 |---|---|
-| 工具链冻结 | 固定使用 **Go 1.21.4** 编译。Go 1.21 是官方支持 Windows 7 的最后一个版本，且 Go 1.21.5+ 因 `GetSystemTimePreciseAsFileTime` 回归在 Win7 上无法启动（golang/go#64622），因此不能跟随主线升级 Go 版本 |
+| 工具链冻结 | 本仓库固定使用 **Go 1.21.4** 和独立依赖图构建 Win7 包 |
 | 依赖冻结 | 依赖图独立维护在 `go.win7.mod`，例如 JSON Schema 校验使用 `santhosh-tekuri/jsonschema/v5`（`google/jsonschema-go` 要求 go ≥ 1.23，Win7 构建不可用）；SQLite 驱动为 `ncruces/go-sqlite3 v0.22.0`（纯 Go + wasm，`CGO_ENABLED=0`） |
 | 仅 amd64 | 当前不提供 32 位（386）构建，也未提供 Linux/macOS 的 Win7 等价物 |
 | 功能裁剪 | `win7compat` build tag 裁剪了要求更高 Go 版本的特性，主要是 **MCP 集成**；需要 MCP 时请在受支持的新系统上运行 |
 | Web UI 受限 | win7 兼容包未内嵌完整前端页面（占位 `dist/`）；`runtime-server` 的 `/` 返回运行时信息，功能通过 Web API 与命令行使用 |
-| 会话历史隔离 | Win7 runtime 配置使用独立的会话数据库（`session_history_win7.sqlite` 主库 + 30 秒刷新只读副本），与普通版（`session_history.sqlite`）默认互不可见；写入主库的改动最多延迟 30 秒出现在副本中 |
+| 会话历史共享 | 默认读写同一会话库。备份、迁移和离线维护时要考虑所有访问该库的进程 |
 | 无自动更新 | Win7 版只随 `win7-*` tag 发布，不会跟随主线 `v*` 发布自动更新；需手动下载新 Release 覆盖 |
 | 终端兼容 | Win7 conhost 不支持现代 VT/ConPTY；交互式输入依赖 `--compat-mode`（`ReadConsoleW`/`ReadConsoleInputW` 路径），第三方终端（MobaXterm、mintty、Git Bash）需配合 `aicli-console.exe` 启动器 |
-| 后台任务 | **无 PowerShell**（被裁剪/移除）的机器上，`background_task`/`task_output` 自动降级为进程内原生监督（`os/exec` + Job Object）：任务仍可提交、取消、读输出，但不具备跨 runtime 重启恢复；存在 PowerShell（建议 WMF 5.1+）时使用 detached runner，可跨重启恢复 |
+| 后台任务 | **无 PowerShell**（被裁剪/移除）的机器上，`job_start`/`job_output` 自动降级为进程内原生监督（`os/exec` + Job Object）：任务仍可提交、取消、读输出，但不具备跨 runtime 重启恢复；存在 PowerShell（建议 WMF 5.1+）时使用 detached runner，可跨重启恢复 |
 | 系统依赖 | 依赖 Win7 SP1 及最后的 SHA-2/根证书/TLS 更新；未打补丁的系统可能出现 x509/TLS 连接失败 |
 | 性能 | wasm 版 SQLite 与内置扫描器（无外部 `rg.exe` 时）性能低于现代系统；大数据量任务建议在受支持的系统上运行 |
 
@@ -237,7 +230,7 @@ Win7 兼容包在功能、性能与更新节奏上有以下明确限制：
 
 | 现象 | 处理 |
 |---|---|
-| 启动即 `0xc0000005 PC=0x0` | 下载了普通 Go 1.24 Windows 包；改用文件名含 `win7` 的兼容包 |
+| 启动即 `0xc0000005 PC=0x0` | 下载了普通 Windows 包；改用文件名含 `win7` 的兼容包 |
 | “不是有效的 Win32 应用程序” | 确认系统是 64 位，并使用 `windows-amd64` 包 |
 | 退格、Delete 或方向键异常 | 改用原生 `cmd.exe`，先用 `chat --compat-mode`；若系统行编辑仍异常，再试 `--input-mode custom`；在 mintty/MobaXterm 中用 `aicli-console.exe` |
 | 中文输入法没有组合态/候选窗，或中文无法提交 | 使用 `chat --compat-mode --input-mode system`（默认 `auto` 已优先走该路径）；不要强制 `custom` |

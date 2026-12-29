@@ -1,7 +1,7 @@
 # Profile 文档集（架构 / 设计 / 使用 / 配置）
 
 > 状态：已实施（2026-09-25 建档；覆盖 profile 体系 + 项目绑定 FR-14 第一阶段）。
-> 代码位置：`backend/internal/profile/`、`backend/cmd/aicli/commands/profile*.go`、`backend/cmd/aicli/commands/chat_profile*.go`、`backend/internal/api/skills/profiles_*.go`、`frontend/src/**/profile*`。
+> 代码位置：`backend/internal/profile/`、`backend/cmd/aicli/commands/profile*.go`、`backend/cmd/aicli/commands/chat_profile*.go`、`backend/internal/agentconfig/chat_persistence_workspace.go`、`backend/internal/api/runtimeapi/profiles_*.go`、`frontend/src/**/profile*`。
 > 权威性：本目录描述**当前 HEAD 的实际行为**；与既有设计稿冲突时以本目录 + 代码为准。
 
 本目录是 profile（运行 profile）的完整文档集：一个 profile 是一个目录（`profile.yaml` + `agents/<id>/`），
@@ -18,15 +18,15 @@
 | [usage.md](./usage.md) | 怎么用：CLI / TUI / Web 三条入口的完整命令、典型流程、命令语法差异、排错表 | 日常使用者 |
 | [configuration.md](./configuration.md) | 怎么写配置：`profiles` 配置段、`profile.yaml` 全字段、`agents/<id>/` 目录、`.aicli/profile` 绑定文件、校验与估算 | 配置作者 |
 
-快速上手（5 分钟）：
+快速上手：直接使用内置 Profile，无需先创建或修改全局配置。
 
 ```powershell
-aicli profile create coding --template coding --dry-run   # 先看会生成什么
-aicli profile create coding --template coding --use       # 落盘 + 注册到 config profiles.items
-aicli profile validate coding                             # error 级问题退出码 1
-aicli profile show coding --agent explore                 # 只读预览最终生效面
-aicli chat --profile coding                               # 带 profile 启动（最高优先级入口之一）
+aicli profile list         # 查看可用项；若缺少 solo，先运行 aicli profile seed
+aicli profile show solo    # 只读预览
+aicli --profile solo       # 启动聊天，记住本工作区的选择
 ```
+
+在聊天中输入 `/profile status` 查看当前绑定。退出后在同一目录直接运行 `aicli` 即可。切换、清除与继承规则见 [使用手册](./usage.md#2-选择与生效)。
 
 ---
 
@@ -40,6 +40,7 @@ aicli chat --profile coding                               # 带 profile 启动�
 | agent id | `agents/<id>/` 的目录名，也是 `profile.yaml` 中 `agents.<id>` 的键；决定装配哪套 agent 定义 |
 | 生效面 | 解析后的结果：工具面 / skills / MCP / prompts / provider / model / 路径 |
 | 会话绑定 | 会话元数据里记录当前 profile 引用（`sessionmeta.ProfileRef`）；切换写入它 |
+| 工作区偏好 | 当前用户在此工作区新建终端聊天时使用的 Profile，保存在 `chat-prefs.yaml` |
 | 项目绑定 | 工作区里的指针文件 `<workspace>/.aicli/profile`（只读发现，不自动激活） |
 | D29 门控 | 按资源类型分级的信任门控：未信任工作区时，project profile 的 prompt 不注入、只收窄声明仍生效 |
 

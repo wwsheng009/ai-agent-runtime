@@ -2,7 +2,7 @@
 
 > Iteration A harness productization  
 > 实现包：`backend/internal/agentdef`  
-> 相关入口：`aicli chat --agent`、`spawn_agent.agent_type`、profile 包内 `agents/*/agent.yaml`
+> 相关入口：`aicli chat --agent`、`subagent_spawn.agent_type`、profile 包内 `agents/*/agent.yaml`
 
 ## 1. 先分清「Agents」三层
 
@@ -10,7 +10,7 @@
 
 | 层 | 是什么 | 典型路径 / 入口 | 用途 |
 | --- | --- | --- | --- |
-| **1. Runtime multi-agent** | 会话协作与编排 | `spawn_agent` / `team_run_create` / `team_run_start` / AgentControl | 子会话、持久 Team Run、任务图、mailbox、审批 |
+| **1. Runtime multi-agent** | 会话协作与编排 | `subagent_spawn` / `team_run_create` / `team_run_start` / AgentControl | 子会话、持久 Team Run、任务图、mailbox、审批 |
 | **2. Profile 包 agent** | 项目/用户 profile 内角色包 | `profile.yaml` + `agents/<id>/agent.yaml` | 与 provider/model/skills 目录等一起打包的本地配置 |
 | **3. Portable AgentDefinition** | Grok 式可移植角色 def | `.agents/agents/*.md`、`~/.aicli/agents/*`、builtin `explore`/`plan`/`general` | tools / permission / prompt / sandbox / completion 的统一角色定义 |
 | （非角色层）Skill 元数据 | Codex skill 展示层 | skill 内 `agents/openai.yaml` | **不是**角色 def；只服务 skill UI/兼容元数据 |
@@ -20,7 +20,7 @@
 ```text
                     ┌─────────────────────────────┐
                     │  Runtime multi-agent        │
-                    │ spawn_agent / Team Run      │
+                    │ subagent_spawn / Team Run      │
                     └─────────────▲───────────────┘
                                   │ agent_type / defaults
           ┌───────────────────────┴───────────────────────┐
@@ -82,7 +82,7 @@ Do not mutate the workspace.
 | `skills` | 可选 skill id 白名单；空 = 走全局 skills route（非空时投影到 session `ProfileSkillSelection.Allowlist`） |
 | `model` / `provider` | 可选覆盖 |
 | `reasoningEffort` | `none` / `low` / `medium` / `high` / `xhigh` / `max`。未知档位在**加载期**丢弃并记 warning（文件仍加载），运行期再由 modelrouting 按解析出的模型校验/回退 |
-| `maxTurns` | 该角色子代理的循环步数上限（0 = 继承会话默认；负数归一化为 0）。当前在 `spawn_subagents` 的 agent_type 通道生效；`spawn_agent` 单会话的 `--agent` 通道仍由运行配置决定 |
+| `maxTurns` | 该角色子代理的循环步数上限（0 = 继承会话默认；负数归一化为 0）。当前在 `subagent_spawn_batch` 的 agent_type 通道生效；`subagent_spawn` 单会话的 `--agent` 通道仍由运行配置决定 |
 | `background` | 声明该角色默认后台运行。当前运行时子代理**一律异步派发**（P3 已删除阻塞路径），字段用于目录/审计与后续前台模式对齐，不是模式开关 |
 | `showOutput` | 声明把子代理最终消息原文回显到父 feed。字段已解析/校验并在目录中可见；回显接线（原文 vs 有界摘要）仍走现有 `read_subagent`/transcript 路径 |
 
@@ -153,7 +153,7 @@ chat 内可用只读视图：`/agents defs [list|show <name>|lint]`（与 `/agen
 ```bash
 # 从 backend/ 或仓库根运行均可；discovery 以 cwd 解析项目 .agents
 aicli chat --agent explore
-aicli chat --agent explore --provider nvidia --no-interactive -M "Locate the spawn_agent entrypoint"
+aicli chat --agent explore --provider nvidia --no-interactive -M "Locate the subagent_spawn entrypoint"
 ```
 
 行为：
@@ -197,7 +197,7 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 
 实现上是 **session 绑定字段**（`ChatSession.AgentSource` / `AgentSourcePath`），不是 discovery registry 的额外 API。
 
-## 4. `spawn_agent` 与 agent_type
+## 4. `subagent_spawn` 与 agent_type
 
 子 agent 可只传角色名，其余由 def 补齐：
 
@@ -245,9 +245,9 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 - 绑定只决定任务根，不复制父会话的 `allowed_roots`，也不授予额外写权限。子会话的相对路径、shell 默认 cwd 与角色发现都以该目录为锚点。
 - 批量通道 `subagent_spawn_batch` 不接受 `workspace_path`，会返回 `only supported by subagent_spawn`。
 
-### `spawn_subagents` 的 agent_type（批量通道）
+### `subagent_spawn_batch` 的 agent_type（批量通道）
 
-`spawn_subagents` 的每个任务条目支持 `agent_type`：引用目录中的一个便携定义，未显式给出的字段由该定义补齐：
+`subagent_spawn_batch` 的每个任务条目支持 `agent_type`：引用目录中的一个便携定义，未显式给出的字段由该定义补齐：
 
 - `read_only`（sandbox read-only → true，并在子提示词标注来源）
 - `tools_whitelist`（def 的 tools 减去 disallowedTools；显式 `tools_whitelist` 永远赢）
@@ -257,10 +257,10 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 
 解析失败不会拒绝整批：任务照跑，并在回执的 `route_warnings` 写入 `agent_type_not_found:<name>`，便于父模型纠正。
 
-工具面会把已发现定义渲染进 `spawn_subagents` 的工具描述（`name: description (source, read-only)`），父模型无需自行扫描目录即可选择角色。
+工具面会把已发现定义渲染进 `subagent_spawn_batch` 的工具描述（`name: description (source, read-only)`），父模型无需自行扫描目录即可选择角色。
 参考实现：`internal/agent/agentdef_bridge.go`、`internal/agent/loop.go`（`decodeSubagentTasks`）。
 
-### `spawn_subagents` 的 writer 治理与 `write_paths`
+### `subagent_spawn_batch` 的 writer 治理与 `write_paths`
 
 一个批次可以声明多个 writer（非 `read_only` 且工具面可写，或显式声明了 `write_paths` 的任务）：
 
@@ -269,7 +269,7 @@ Agent Source:      profile · E:\repo\examples\profiles\coding\agents\coder\agen
 - **声明建议**：能写文件的 shell 型任务请声明 `write_paths`（这也会让它被归类为 writer、纳入栅栏）；纯分析任务保持 `read_only=true`。多 writer 且未声明 `write_paths` 的批次会在派发回执里带 route_warning。
 - **关闭栅栏**：`agents.singleWriterMode: "off"`（默认 `enforce`）。
 
-`completion_requirement` 对普通 `spawn_agent` 固定为 `none`：schema 不再宣传 `complete_task`，显式 snake/camel 或 agentdef 解析出 `complete_task` 会在创建 child 前被拒绝；需要持久团队协作时由根会话创建 `team_run_create` 草稿并显式调用 `team_run_start`。fork 会复制父上下文，但 route context 会覆盖为 `none`；真正的 Run worker `complete_task` 只由 `WorkerRunner` 在绑定了 Run、worker 与当前 task 的 `RunMeta` 上注入。
+`completion_requirement` 对普通 `subagent_spawn` 固定为 `none`：schema 不再宣传 `complete_task`，显式 snake/camel 或 agentdef 解析出 `complete_task` 会在创建 child 前被拒绝；需要持久团队协作时由根会话创建 `team_run_create` 草稿并显式调用 `team_run_start`。fork 会复制父上下文，但 route context 会覆盖为 `none`；真正的 Run worker `complete_task` 只由 `WorkerRunner` 在绑定了 Run、worker 与当前 task 的 `RunMeta` 上注入。
 
 子会话启动时还会按 def 叠加 tool allow/deny、read-only 与 **sandbox profile materialize**（local actor host；workspace 已知时写入 path bounds）。
 
@@ -371,6 +371,6 @@ aicli agent stdio --session-dir ~/.aicli/sessions
 - 实施计划 / checklist：[`docs/plan/grok-harness-productization-implementation-plan.md`](../plan/grok-harness-productization-implementation-plan.md)
 - 架构校正：[`docs/analysis/grok-build-architecture-learning.md`](../analysis/grok-build-architecture-learning.md)
 - Skills 使用：[`docs/skill_runtime/aicli_skills_usage.md`](../skill_runtime/aicli_skills_usage.md)
-- Profile 加载：[`docs/multi-agents/profile/aicli_profile_loading_flow.md`](../multi-agents/profile/aicli_profile_loading_flow.md)
+- Profile 加载与生效规则见 [Profile 架构](../profile/architecture.md)和[配置参考](../profile/configuration.md)。
 - `aicli exec` headless 默认：[`docs/aicli/exec.md`](./exec.md)
 - 安装与 CLI 索引：[`docs/aicli/install.md`](./install.md)
