@@ -220,6 +220,8 @@ func TestBuildProjectMemoryCorePrecedesSummaryAndKeepsCoreIDSeparate(t *testing.
 	require.NotEqual(t, -1, coreAt)
 	require.Less(t, coreAt, summaryAt)
 	require.Less(t, summaryAt, pinnedAt)
+	require.Contains(t, stable.Content, "(id=core_1)")
+	require.NotContains(t, stable.Content, "mem_evidence")
 	require.Equal(t, "core_1", stable.Metadata.GetString("project_core_id", ""))
 	require.Equal(t, true, result.Metadata["project_core_injected"])
 	require.Equal(t, "core_1", result.Metadata["project_core_id"])

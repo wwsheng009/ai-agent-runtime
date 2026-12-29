@@ -16,6 +16,10 @@ Usage:
   python backend/scripts/memory-conpty-e2e.py --exe <freshly-built-aicli.exe> \
     --provider magpie \
     --model auto/deepseek-v4.1-flash-1017 --reasoning max
+  python backend/scripts/memory-conpty-e2e.py --exe <freshly-built-aicli.exe> \
+     --memory-mode shadow --provider magpie \
+     --model auto/deepseek-v4.1-flash-1017 --reasoning low
+
 """
 import argparse
 import atexit
@@ -637,6 +641,12 @@ def main():
     ap.add_argument("--provider", default="magpie")
     ap.add_argument("--model", default="auto/deepseek-v4.1-flash-1017")
     ap.add_argument("--reasoning", default="max")
+    ap.add_argument(
+        "--memory-mode",
+        choices=("on", "shadow"),
+        default="on",
+        help="Use on for recall validation or shadow to prove no memory projection.",
+    )
     ap.add_argument("--timeout", type=float, default=180)
     ap.add_argument(
         "--skip-recall",
@@ -685,7 +695,7 @@ def main():
             fh.write(log_dir + "\n")
     os.makedirs(os.path.join(workspace, ".aicli"), exist_ok=True)
     runtime_config = f"""memory:
-  mode: on
+  mode: {args.memory_mode}
   generation:
     enabled: true
     trigger: both
@@ -706,6 +716,9 @@ def main():
   injection:
     enabled: true
     mode: hybrid
+    recallTrace:
+      enabled: true
+      sampleRate: 1
 """
     with open(os.path.join(workspace, ".aicli", "runtime.yaml"), "w", encoding="utf-8") as fh:
         fh.write(runtime_config)
@@ -732,7 +745,7 @@ def main():
         pty.write("/exit" + SEND_ENTER)
     except Exception:
         pass
-    clean_exit = wait_for_exit(pty, 180)
+    clean_exit = wait_for_exit(pty, 180) and pty.exitstatus == 0
     if pty.isalive():
         try:
             pty.terminate(force=True)
@@ -745,10 +758,14 @@ def main():
         with open(os.path.join(out_dir, "first-screen.txt"), "w", encoding="utf-8") as fh:
             fh.write(screen)
     marker_seen = MARKER in screen
+    mode_seen = bool(re.search(r"\bmode=" + args.memory_mode + r"\b", screen))
     db_path = os.path.join(workspace, ".aicli", "memory", "memory.db")
     snapshot = wait_for_capture_chain(
         db_path, session_dir, max(0.0, min(args.timeout, 60.0))
     )
+    first_capture_ready = capture_chain_ready(snapshot)
+    with open(os.path.join(out_dir, "first-memory-snapshot.json"), "w", encoding="utf-8") as fh:
+        json.dump(snapshot, fh, ensure_ascii=False, indent=2)
     with open(os.path.join(out_dir, "memory-snapshot.json"), "w", encoding="utf-8") as fh:
         json.dump(snapshot, fh, ensure_ascii=False, indent=2)
 
@@ -769,7 +786,13 @@ def main():
         # The recall prompt itself does not contain the values. Waiting for one
         # actual value proves the model produced a recalled answer rather than
         # merely echoing the prompt.
-        recall_turn_seen = wait_for(recall_rec, "MEMCONPTY-20261117", recall_deadline)
+        # In shadow mode the expected result is that the model never sees the
+        # values. Do not wait for a value that must not be produced.
+        recall_turn_seen = (
+            True
+            if args.memory_mode == "shadow"
+            else wait_for(recall_rec, "MEMCONPTY-20261117", recall_deadline)
+        )
         recall_finalized_seen = wait_for(
             recall_rec,
             "parent.turn.finalized",
@@ -780,7 +803,7 @@ def main():
             recall_pty.write("/exit" + SEND_ENTER)
         except Exception:
             pass
-        recall_clean_exit = wait_for_exit(recall_pty, 180)
+        recall_clean_exit = wait_for_exit(recall_pty, 180) and recall_pty.exitstatus == 0
         if recall_pty.isalive():
             try:
                 recall_pty.terminate(force=True)
@@ -802,7 +825,7 @@ def main():
                 chat_path = max(candidates, key=os.path.getmtime)
                 recall_session_dir = os.path.dirname(os.path.dirname(chat_path))
 
-        injection_request_seen = bool(recall_session_dir) and request_contains(
+        request_has_memory = bool(recall_session_dir) and request_contains(
             recall_session_dir,
             [
                 "Project durable memory",
@@ -811,7 +834,7 @@ def main():
                 "make deploy-memconpty",
             ],
         )
-        recall_values_seen = bool(recall_turn_seen) and all(
+        actual_values_seen = bool(recall_turn_seen) and all(
             re.search(pattern, recall_screen)
             for pattern in (
                 r"CODE\s*=\s*MEMCONPTY-20261117",
@@ -819,25 +842,46 @@ def main():
                 r"DEPLOY\s*=\s*make deploy-memconpty",
             )
         )
+        if args.memory_mode == "shadow":
+            injection_request_seen = bool(recall_session_dir) and not request_has_memory
+            recall_values_seen = not actual_values_seen
+        else:
+            injection_request_seen = request_has_memory
+            recall_values_seen = actual_values_seen
         recall_marker_seen = RECALL_MARKER in recall_screen
         recall_session_id = _session_id_from_chat_dir(recall_session_dir)
-        recall_usage = wait_for_recall_usage(
-            db_path, recall_session_id, max(0.0, min(args.timeout, 30.0))
-        )
-        recall_usage_ok = bool(
-            recall_usage.get("available")
-            and recall_usage.get("trace_injected") == 1
-            and recall_usage.get("selected_count", 0) > 0
-            and recall_usage.get("trace_turn_id")
-            and not str(recall_usage.get("trace_turn_id")).startswith("trace_")
-            and recall_usage.get("usage_same_turn", 0) > 0
-            and recall_usage.get("usage_total", 0) > 0
-            and recall_usage.get("cited_usage", 0) > 0
-        )
+        if args.memory_mode == "shadow":
+            recall_usage = _recall_usage_snapshot(db_path, recall_session_id)
+            recall_usage_ok = bool(
+                not recall_usage.get("error_present")
+                and (
+                    not recall_usage.get("available")
+                    or (
+                        recall_usage.get("trace_injected") == 0
+                        and recall_usage.get("selected_count", 0) == 0
+                        and recall_usage.get("usage_total", 0) == 0
+                    )
+                )
+            )
+        else:
+            recall_usage = wait_for_recall_usage(
+                db_path, recall_session_id, max(0.0, min(args.timeout, 30.0))
+            )
+            recall_usage_ok = bool(
+                recall_usage.get("available")
+                and recall_usage.get("trace_injected") == 1
+                and recall_usage.get("selected_count", 0) > 0
+                and recall_usage.get("trace_turn_id")
+                and not str(recall_usage.get("trace_turn_id")).startswith("trace_")
+                and recall_usage.get("usage_same_turn", 0) > 0
+                and recall_usage.get("usage_total", 0) > 0
+                and recall_usage.get("cited_usage", 0) > 0
+            )
         recall_evidence = {
+            "memory_mode": args.memory_mode,
             "session_found": bool(recall_session_dir),
             "session_id": recall_session_id,
-            "request_contains_injected_memory": injection_request_seen,
+            "request_contains_expected_memory": injection_request_seen,
             "finalized": recall_finalized_seen,
             "clean_exit": recall_clean_exit,
             "marker_seen": recall_marker_seen,
@@ -886,6 +930,8 @@ def main():
         ("first session exited cleanly", clean_exit),
         ("real provider turn reached ConPTY marker", marker_seen),
         ("/memory status rendered runtime/digest diagnostics", status_seen),
+        ("/memory status confirmed requested memory mode", mode_seen),
+        ("first session capture chain complete before recall", first_capture_ready),
         ("turn digest rows were persisted", digest_total > 0),
         ("canonical capture receipt exists", receipt["available"] and receipt["total"] > 0),
         ("canonical capture receipt was materialized", receipt["materialized"] > 0),
@@ -908,22 +954,39 @@ def main():
         ("memory entries were persisted", entries_total > 0),
     ]
     if not args.skip_recall:
-        checks.extend(
-            [
-                ("second session recalled durable memory values", recall_values_seen),
-                ("second session finalized before exit", recall_finalized_seen),
-                ("second session exited cleanly", recall_clean_exit),
-                ("second session reached recall marker", recall_marker_seen),
-                (
-                    "provider request contained injected durable memory",
-                    injection_request_seen,
-                ),
-                (
-                    "recall trace and cited memory_usage share durable turn id",
-                    recall_usage_ok,
-                ),
-            ]
-        )
+        if args.memory_mode == "shadow":
+            checks.extend(
+                [
+                    ("second session received no durable memory values", recall_values_seen),
+                    ("second session finalized before exit", recall_finalized_seen),
+                    ("second session exited cleanly", recall_clean_exit),
+                    (
+                        "provider request contained no durable memory projection",
+                        injection_request_seen,
+                    ),
+                    (
+                        "shadow recall has no selected memory or usage",
+                        recall_usage_ok,
+                    ),
+                ]
+            )
+        else:
+            checks.extend(
+                [
+                    ("second session recalled durable memory values", recall_values_seen),
+                    ("second session finalized before exit", recall_finalized_seen),
+                    ("second session exited cleanly", recall_clean_exit),
+                    ("second session reached recall marker", recall_marker_seen),
+                    (
+                        "provider request contained injected durable memory",
+                        injection_request_seen,
+                    ),
+                    (
+                        "recall trace and cited memory_usage share durable turn id",
+                        recall_usage_ok,
+                    ),
+                ]
+            )
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(("[PASS] " if ok else "[FAIL] ") + name)
@@ -949,6 +1012,7 @@ def main():
         "provider": args.provider,
         "model": args.model,
         "reasoning": args.reasoning,
+        "memory_mode": args.memory_mode,
         "candidate_executable": exe_path,
         "candidate_executable_sha256": exe_sha256,
         "workspace": workspace,

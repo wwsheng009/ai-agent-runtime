@@ -2,12 +2,13 @@ package tools
 
 import (
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
 )
 
 func NewMemorySearchTool(cfg *runtimecfg.RuntimeConfig) toolkit.Tool {
 	return newMemoryTool(cfg, "search", "memory_search",
-		"Search project memory by query, kinds, tags, or statuses. Read-only and bounded.",
+		"Search project memory for prior decisions or context by query, kinds, tags, or statuses. Read-only and bounded. Use memory_read to verify a relevant result when available.",
 		memorySchema(map[string]interface{}{
 			"query":       memoryStringProp("Search query."),
 			"kind":        memoryStringProp("Optional memory kind filter."),
@@ -22,8 +23,11 @@ func NewMemorySearchTool(cfg *runtimecfg.RuntimeConfig) toolkit.Tool {
 }
 
 func NewMemoryReadTool(cfg *runtimecfg.RuntimeConfig) toolkit.Tool {
-	return newMemoryTool(cfg, "read", "memory_read",
-		"Read one project memory record by id, including usage evidence. Records a read usage event.",
+	description := "Read one project memory record by id, including usage evidence. Records a read usage event."
+	if cfg != nil && cfg.Memory.Injection.Enabled && cfg.Memory.Feedback.CitationEnabled && cfg.Memory.Feedback.ExposureSampling > 0 {
+		description += " " + memorystore.CitationGuidance
+	}
+	return newMemoryTool(cfg, "read", "memory_read", description,
 		memorySchema(map[string]interface{}{
 			"id": memoryStringProp("Memory id, for example mem_..."),
 		}, "id"), false)

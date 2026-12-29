@@ -34,6 +34,7 @@ import (
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	llmadapter "github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/modelrouting"
 	"github.com/wwsheng009/ai-agent-runtime/internal/observability"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
@@ -3116,8 +3117,10 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		chunk.Step = step
 		loop.config.StreamSink(chunk)
 	}
+	var citations memorystore.CitationFilter
+	var emitChunk func(llm.StreamChunk)
 	if req.Stream {
-		callCtx = llm.WithStreamReporter(ctx, func(chunk llm.StreamChunk) {
+		emitChunk = func(chunk llm.StreamChunk) {
 			switch chunk.Type {
 			case llm.EventTypeText:
 				if chunk.Content == "" {
@@ -3199,7 +3202,14 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 				// 时间都观测不到，前端只能显示"未采集"。
 				markFirstToken()
 			}
+		}
+		callCtx = llm.WithStreamReporter(ctx, func(chunk llm.StreamChunk) {
+			if chunk.Type == llm.EventTypeText {
+				chunk.Content = citations.Push(chunk.Content)
+			}
+			emitChunk(chunk)
 		})
+		callCtx = llm.WithRetryEventReporter(callCtx, func(llm.RetryEvent) { citations = memorystore.CitationFilter{} })
 	}
 	// PR-4 §6.4 第 5 条：run 级熔断器（run() 经 ctx 注入）。上报器与下面的
 	// 请求前退避共用同一实例，因此"计数"和"抑制"看到的是同一份连续失败历史。
@@ -3410,6 +3420,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		firstTokenNano.Store(0)
 	}
 	callModel := func() (*llm.LLMResponse, error) {
+		citations = memorystore.CitationFilter{}
 		beginAttempt()
 		return loop.llmRuntime.Call(callCtx, req)
 	}
@@ -3631,6 +3642,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		}
 		loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
 		return "", nil, discarded, err
+	}
+	if tail := citations.Finish(); tail != "" && emitChunk != nil {
+		emitChunk(llm.StreamChunk{Type: llm.EventTypeText, Content: tail})
 	}
 	if memoryAttempt.Revoked() {
 		action.promptHistory = types.WithoutProjectMemory(action.promptHistory)

@@ -36,6 +36,49 @@ func TestParseMemoryCitationsUnclosedBlockIsRemoved(t *testing.T) {
 	}
 }
 
+func TestParseMemoryCitationsRequiresExplicitWellFormedEntries(t *testing.T) {
+	for _, tc := range []struct {
+		body             string
+		cited, malformed bool
+	}{
+		{`<entry source="doc" id='known'/><entry id="known"/>`, true, false},
+		{`<entry data-id="known"/><!-- <entry id="known"/> -->`, false, false},
+		{`<entry source='id="known"'/>`, false, false},
+		{`<entry id="known" id="other"/>`, false, true},
+		{`<entry id="" id="known"/>`, false, true},
+		{`<entry ID=" " id="known"/>`, false, true},
+		{`<entry id="known"><agent-memory-citation></agent-memory-citation></entry>`, false, true},
+		{`<wrapper><entry id="known"/></wrapper>`, false, false},
+		{`<!-- </agent-memory-citation> --><![CDATA[</agent-memory-citation>]]><entry id="known"/>`, true, false},
+		{`<entry id="known"/><entry id="broken"`, false, true},
+	} {
+		got := ParseMemoryCitations("ok<agent-memory-citation>"+tc.body+"</agent-memory-citation>", []string{"known"})
+		require.Equal(t, "ok", got.CleanText)
+		require.True(t, got.HasBlock)
+		require.Equal(t, tc.malformed, got.ParseErr != "", tc.body)
+		if tc.cited {
+			require.Equal(t, []string{"known"}, got.Cited)
+		} else {
+			require.Empty(t, got.Cited, tc.body)
+		}
+	}
+	require.False(t, ParseMemoryCitations("no footer", nil).HasBlock)
+}
+
+func TestParseMemoryCitationsRejectsMalformedEnvelope(t *testing.T) {
+	for _, tc := range []struct{ name, block string }{
+		{"invalid attribute", `<agent-memory-citation broken><entry id="known"/></agent-memory-citation>`},
+		{"nested footer", `<agent-memory-citation><agent-memory-citation></agent-memory-citation><entry id="known"/></agent-memory-citation>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseMemoryCitations("before"+tc.block+"after", []string{"known"})
+			require.Equal(t, "beforeafter", got.CleanText)
+			require.NotEmpty(t, got.ParseErr)
+			require.Empty(t, got.Cited)
+		})
+	}
+}
+
 func TestRecordAnswerExposureFallbackDoesNotCountUse(t *testing.T) {
 	store, err := memorystore.New(memorystore.Config{Root: t.TempDir(), Mode: "on"})
 	if err != nil {
@@ -47,7 +90,7 @@ func TestRecordAnswerExposureFallbackDoesNotCountUse(t *testing.T) {
 		t.Fatalf("Append: %v", err)
 	}
 	result, err := RecordAnswerExposure(context.Background(), store, AnswerExposureInput{
-		Answer:      "answer\n<agent-memory-citation><entry id=\"" + note.ID + "\" />",
+		Answer:      "K 中文<agent-memory-citation><entry id=\"" + note.ID + "\" /></agent-memory-citation><agent-memory-citation>",
 		SessionID:   "s1",
 		TurnID:      "turn1",
 		InjectedIDs: []string{note.ID},
@@ -58,6 +101,8 @@ func TestRecordAnswerExposureFallbackDoesNotCountUse(t *testing.T) {
 	if result.ParseErr == "" {
 		t.Fatal("expected parse failure")
 	}
+	require.Equal(t, "K 中文", result.CleanText)
+	require.Empty(t, result.Cited)
 	record, err := store.GetRecord(context.Background(), note.ID)
 	if err != nil {
 		t.Fatalf("GetRecord: %v", err)

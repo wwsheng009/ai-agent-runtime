@@ -21,7 +21,7 @@ prompts:
 #   命令执行：  shell / aicli_exec
 #   网络：      fetch / web_search / download
 #   产物：      artifact_read
-#   控制/计划/目标：ask_user_question / todos / plan_* / get_goal / read_goal / update_goal
+#   控制/计划/目标：ask_user_question / todos / plan_* / get_goal / update_goal
 #   后台任务：读取、取消、列举、启动和交互输入。高级作业管理见 coding / full。
 #   子代理：subagent_*（含批量委派 subagent_spawn_batch）
 # read_only: false 允许写操作。未列入的工具（team_*/schedule_*/code_*/
@@ -32,6 +32,8 @@ tools:
     - grep
     - glob
     - list_dir
+    - memory_search
+    - memory_read
     - write
     - edit
     - multiedit
@@ -47,7 +49,6 @@ tools:
     - todos
     - plan_*
     - get_goal
-    - read_goal
     - update_goal
     - job_output
     - job_cancel

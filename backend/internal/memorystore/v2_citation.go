@@ -2,21 +2,21 @@ package memorystore
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
-	"regexp"
+	"io"
 	"strings"
 )
 
-var (
-	memoryCitationBlockRE = regexp.MustCompile(`(?is)<agent-memory-citation(?:\s[^>]*)?>(.*?)</agent-memory-citation\s*>`)
-	memoryCitationEntryRE = regexp.MustCompile(`(?i)<entry\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*/?>`)
-)
+// CitationGuidance also applies to successful reads with no automatic recall.
+const CitationGuidance = `If you relied on project memory, append one private footer after the final answer: <agent-memory-citation><entry id="ID"/></agent-memory-citation>. Use one entry per exact id from the injected context or a successful memory_read. The runtime removes the footer. Omit it if unused.`
 
 type CitationResult struct {
 	CleanText string
 	Cited     []string
 	Invalid   []string
 	ParseErr  string
+	HasBlock  bool
 }
 
 type AnswerExposureInput struct {
@@ -41,6 +41,9 @@ type AnswerExposureInput struct {
 // caller-provided allowlist.
 func ParseMemoryCitations(answer string, allowedIDs []string) CitationResult {
 	result := CitationResult{CleanText: answer}
+	if !strings.Contains(answer, "<") {
+		return result
+	}
 	allowed := make(map[string]struct{}, len(allowedIDs))
 	for _, id := range allowedIDs {
 		id = strings.TrimSpace(id)
@@ -48,36 +51,81 @@ func ParseMemoryCitations(answer string, allowedIDs []string) CitationResult {
 			allowed[id] = struct{}{}
 		}
 	}
-	blocks := memoryCitationBlockRE.FindAllStringSubmatchIndex(answer, -1)
-	if len(blocks) > 0 {
-		var clean strings.Builder
-		last := 0
-		for _, indexes := range blocks {
-			clean.WriteString(answer[last:indexes[0]])
-			inner := answer[indexes[2]:indexes[3]]
-			for _, entry := range memoryCitationEntryRE.FindAllStringSubmatch(inner, -1) {
-				id := strings.TrimSpace(entry[1])
-				if id == "" {
-					continue
-				}
-				if _, ok := allowed[id]; !ok {
-					result.Invalid = appendUniqueCitationID(result.Invalid, id)
-					continue
-				}
-				result.Cited = appendUniqueCitationID(result.Cited, id)
-			}
-			last = indexes[1]
+	var filter CitationFilter
+	clean := filter.scan(answer, func(block string) {
+		result.HasBlock = true
+		if !result.parseEntries(block, allowed) {
+			result.ParseErr = "malformed citation block"
 		}
-		clean.WriteString(answer[last:])
-		result.CleanText = strings.TrimSpace(clean.String())
-	}
-	if strings.Contains(strings.ToLower(result.CleanText), "<agent-memory-citation") {
-		if cut := strings.Index(strings.ToLower(result.CleanText), "<agent-memory-citation"); cut >= 0 {
-			result.CleanText = strings.TrimSpace(result.CleanText[:cut])
-		}
+	})
+	if filter.depth > 0 {
+		result.HasBlock = true
 		result.ParseErr = "unclosed citation block"
 	}
+	if result.HasBlock {
+		result.CleanText = strings.TrimSpace(clean + filter.Finish())
+	}
+	if result.ParseErr != "" {
+		// A partial footer invalidates the attempt as a whole. Keep every
+		// injected id eligible for exposure accounting, never citation credit.
+		result.Cited = nil
+	}
 	return result
+}
+
+// Only direct entry elements with an explicit id count. Text, comments and
+// attributes such as data-id cannot establish usage.
+func (r *CitationResult) parseEntries(block string, allowed map[string]struct{}) bool {
+	decoder := xml.NewDecoder(strings.NewReader(block))
+	token, err := decoder.Token()
+	root, ok := token.(xml.StartElement)
+	if err != nil || !ok || root.Name.Space != "" || !strings.EqualFold(root.Name.Local, citationElement) {
+		return false
+	}
+	// Walk even the subtrees of ignored elements. A second envelope anywhere
+	// inside the first one invalidates the whole answer's citation credit.
+	for depth := 1; depth > 0; {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if _, end := token.(xml.EndElement); end {
+			depth--
+			continue
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(start.Name.Local, citationElement) {
+			return false
+		}
+		depth++
+		if depth != 2 || start.Name.Space != "" || !strings.EqualFold(start.Name.Local, "entry") {
+			continue
+		}
+		var id string
+		var seenID bool
+		for _, attr := range start.Attr {
+			if attr.Name.Space == "" && strings.EqualFold(attr.Name.Local, "id") {
+				if seenID {
+					return false
+				}
+				seenID = true
+				id = strings.TrimSpace(attr.Value)
+			}
+		}
+		if id == "" {
+			continue
+		}
+		if _, ok := allowed[id]; ok {
+			r.Cited = appendUniqueCitationID(r.Cited, id)
+		} else {
+			r.Invalid = appendUniqueCitationID(r.Invalid, id)
+		}
+	}
+	_, err = decoder.Token()
+	return err == io.EOF
 }
 
 // RecordAnswerExposure applies the citation contract without blocking the

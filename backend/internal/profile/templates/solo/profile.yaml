@@ -13,6 +13,8 @@ tools:
     - grep
     - glob
     - list_dir
+    - memory_search
+    - memory_read
     - write
     - edit
     - multiedit
@@ -28,7 +30,6 @@ tools:
     - todos
     - plan_*
     - get_goal
-    - read_goal
     - update_goal
     # 与 default 共享常用作业工具，交互任务通过 job_input 继续输入。
     - job_output

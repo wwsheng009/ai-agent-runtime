@@ -113,7 +113,9 @@ func memoryTemplatePolicy(t *testing.T, name string) *ToolExecutionPolicy {
 }
 
 type memoryWireRequest struct {
-	Tools      []struct{ Function struct{ Name string } }
+	Tools []struct {
+		Function struct{ Name, Description string }
+	}
 	ToolChoice string `json:"tool_choice"`
 	Messages   []struct {
 		Role    string
@@ -175,6 +177,7 @@ func TestMemoryToolProfileWireAndExecution(t *testing.T) {
 	loopConfig := &LoopReActConfig{MaxSteps: 3, EnableToolCalls: true, EnableParallelTools: true, MaxParallelToolCalls: 2}
 	allowed := []string{"memory_read", "memory_search"}
 	allow := NewToolExecutionPolicy(allowed, false)
+	solo := memoryTemplatePolicy(t, "solo")
 	deny, err := profileinput.BuildToolExecutionPolicy(profileinput.ResolvedToolPolicy{Allowlist: allowed, Denylist: []string{"memory_*"}})
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -183,8 +186,11 @@ func TestMemoryToolProfileWireAndExecution(t *testing.T) {
 		canRun, disabled bool
 	}{
 		{"explicit-read", allow, true, false},
-		{"default", memoryTemplatePolicy(t, "default"), false, false},
-		{"solo", memoryTemplatePolicy(t, "solo"), false, false},
+		{"default", memoryTemplatePolicy(t, "default"), true, false},
+		{"docs", memoryTemplatePolicy(t, "docs"), true, false},
+		{"review", memoryTemplatePolicy(t, "review"), true, false},
+		{"solo", solo, true, false},
+		{"disabled-solo", solo, false, true},
 		{"minimal", memoryTemplatePolicy(t, "minimal"), false, false},
 		{"custom-deny", deny, false, false},
 		{"disable-tools", NewToolExecutionPolicy([]string{}, false), false, true},
@@ -240,7 +246,7 @@ func TestMemoryToolProfileWireAndExecution(t *testing.T) {
 			require.NotEmpty(t, status.LastRequest.ID)
 			require.Nil(t, a.MemoryToolStatus("other").LastRequest)
 			var want []string
-			if tc.policy == allow {
+			if tc.canRun || tc.policy == allow || tc.policy == solo {
 				want = allowed
 			} else {
 				require.NotEmpty(t, status.Blocked["memory_search"])

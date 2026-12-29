@@ -8,6 +8,8 @@
 
 保留文件读写、命令执行、联网检索、计划和目标。可用 `job_output`、`job_cancel` 和 `job_list` 跟进命令，也可用 `job_start` 和 `job_input` 启动后台任务并与交互任务通信。技能和 MCP 设置沿用 `default`。
 
+当 `memory.mode=on` 且 `memory.tools.enabled=true` 时，可通过 `memory_search` 搜索和 `memory_read` 读取授权范围内的记忆。该模板不授权修改记忆的工具；读取可能记录使用事件。已有 Profile 不自动更新。
+
 ```bash
 aicli profile validate {{name}}
 aicli chat --profile {{name}}

@@ -12,11 +12,12 @@
 
 - allowlist（只收窄，硬闸门；支持 `prefix_*` 通配）：
   - 读取/检索：`view` / `grep` / `glob` / `list_dir`
+  - 记忆检索与读取由 `memory_search` 和 `memory_read` 提供，需启用记忆工具。
   - 编辑：`write` / `edit` / `multiedit` / `apply_patch` / `append_write`
   - 命令执行：`shell` / `aicli_exec`
   - 网络：`fetch` / `web_search` / `download`
   - 产物：`artifact_read`
-  - 控制/计划/目标：`ask_user_question` / `todos` / `plan_*` / `get_goal` / `read_goal` / `update_goal`
+  - 控制/计划/目标：`ask_user_question` / `todos` / `plan_*` / `get_goal` / `update_goal`
   - `job_output` 读取命令结果，`job_cancel` 停止任务，`job_list` 找回作业编号。
   - `job_start` 主动启动后台任务，`job_input` 向交互任务发送输入。
   - `subagent_*` 包含批量委派 `subagent_spawn_batch`。

@@ -115,6 +115,19 @@ func (loop *ReActLoop) finishMemoryRequest(ctx context.Context, session, turn, r
 		evidence["exposure_error"] = true
 	} else {
 		evidence["cited_ids"] = result.Cited
+		// Distinguish absent feedback from parse and allowlist failures
+		// without publishing model-supplied ids or answer content.
+		switch {
+		case result.ParseErr != "":
+			evidence["citation_status"] = "malformed"
+		case len(result.Cited) > 0:
+			evidence["citation_status"] = "cited"
+		case result.HasBlock:
+			evidence["citation_status"] = "no_valid_entry"
+		default:
+			evidence["citation_status"] = "omitted"
+		}
+		evidence["invalid_citation_count"] = len(result.Invalid)
 	}
 	return evidence
 }

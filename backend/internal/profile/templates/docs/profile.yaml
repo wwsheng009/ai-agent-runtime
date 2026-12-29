@@ -13,6 +13,8 @@ tools:
     - grep
     - glob
     - list_dir
+    - memory_search
+    - memory_read
     - write
     - edit
     - multiedit
