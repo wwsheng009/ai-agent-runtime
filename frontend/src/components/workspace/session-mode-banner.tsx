@@ -74,6 +74,7 @@ export function SessionModeBanner({
   // 设计文案（§6.8）：有任务投影时显示「N 个任务运行中（M 完成 / K 异常）」；
   // 目录未加载 / 投影为空时如实降级为挂起事件里的义务数，不编造计数。
   const attention = parkedTurnSnapshot?.attentionReason;
+  const wait = parkedTurnSnapshot?.wait;
   let parkedLabel = "";
   if (attention === "mailbox_wake_blocked" || attention === "mailbox_cursor_stalled") {
     parkedLabel = t("composer.parkedTurn.wakeBlocked");
@@ -81,6 +82,21 @@ export function SessionModeBanner({
     parkedLabel = attention === "child_attention_required"
       ? t("composer.parkedTurn.childAttention")
       : t("composer.parkedTurn.attention");
+  } else if (wait?.jobId) {
+    // The agent roster may include earlier turns; prefer the actual blocker.
+    parkedLabel = t("composer.parkedTurn.backgroundJob", {
+      job: [wait.commandName, wait.jobId].filter(Boolean).join(" "),
+    });
+    if (wait.elapsedMs !== undefined) {
+      parkedLabel += ` · ${t("composer.parkedTurn.jobElapsed", {
+        seconds: String(Math.round(wait.elapsedMs / 1000)),
+      })}`;
+    }
+    if (wait.pendingCount > 1) {
+      parkedLabel += ` · ${t("composer.parkedTurn.pendingTasks", { count: wait.pendingCount })}`;
+    }
+  } else if (wait?.reason === "unconsumed_results") {
+    parkedLabel = t("composer.parkedTurn.readingResults");
   } else if (parkedTaskCounts && taskTotal > 0) {
     parkedLabel = t("composer.parkedTurn.tasks", {
       running: String(parkedTaskCounts.running),
@@ -165,7 +181,7 @@ export function SessionModeBanner({
       ) : null}
       {parkedTurnSnapshot ? (
         <span
-          className="inline-flex items-center gap-1 text-analytics-warning"
+          className="inline-flex min-w-0 items-center gap-1 break-all text-analytics-warning"
           data-testid={attention ? "session-turn-attention" : "session-parked-turn"}
           role={attention ? "alert" : "status"}
         >

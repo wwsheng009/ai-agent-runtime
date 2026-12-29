@@ -186,6 +186,27 @@ describe("SessionModeBanner", () => {
       .toMatch(/发送消息|send a message/i);
   });
 
+  it("后台命令等待优先于子代理目录，并显示任务标识和当时耗时", () => {
+    renderBanner({
+      plan: null,
+      sessionId: "session-1",
+      parkedTurn: {
+        ...parkedView(counts({ completed: 4 })),
+        turn: {
+          ...parked(),
+          wait: {
+            reason: "pending_tasks", jobId: "job_123", commandName: "du",
+            elapsedMs: 65000, pendingCount: 2,
+          },
+        },
+      },
+    });
+    expect(parkedText()).toContain("正在等待后台任务：du job_123");
+    expect(parkedText()).toContain("65 秒");
+    expect(parkedText()).toContain("共 2 个任务待完成");
+    expect(parkedText()).not.toContain("子代理");
+  });
+
   it("托管挂起：无任务投影时显示等待的义务数", () => {
     renderBanner({ parkedTurn: parkedView(), plan: plan(), sessionId: "session-1" });
 

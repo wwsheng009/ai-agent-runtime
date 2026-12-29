@@ -29,12 +29,22 @@ it("tracks mailbox phases independently of request endings and stale episodes", 
     });
     return selectParkedTurn(state, "s");
   };
-  expect(send("parent.turn.waiting", "waiting")?.turnId).toBe("t");
-  expect(send("session_end", "waiting")?.turnId).toBe("t");
+  const waiting = send("parent.turn.waiting", "waiting", "a", "t", {
+    reason: "background_job_pending", pending_count: 1, job_id: "job_1",
+    command_name: "du", command: "du --private", elapsed_ms: 65000,
+  });
+  expect(waiting?.turnId).toBe("t");
+  expect(waiting?.wait).toEqual({
+    reason: "background_job_pending", pendingCount: 1, jobId: "job_1",
+    commandName: "du", elapsedMs: 65000,
+  });
+  expect(send("session_end", "waiting")?.wait).toEqual(waiting?.wait);
   expect(send("parent.turn.attention_required", "attention_required", "a", "t",
     { reason: "mailbox_wake_blocked" })?.attentionReason).toBe("mailbox_wake_blocked");
   expect(send("parent.turn.finalized", "finalized", "a", "old")?.attentionReason).toBeTruthy();
-  expect(send("parent.turn.waiting", "waiting")?.attentionReason).toBeUndefined();
+  const nextWait = send("parent.turn.waiting", "waiting");
+  expect(nextWait?.attentionReason).toBeUndefined();
+  expect(nextWait?.wait).toBeUndefined();
   expect(send("session_start", "running", "b", "t", { mailbox_resume: true })).toBeNull();
   expect(send("session_end", "waiting", "a")).toBeNull();
   expect(send("session_end", "waiting", "b")?.turnId).toBe("t");

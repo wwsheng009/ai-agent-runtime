@@ -35,6 +35,13 @@ export type ParkedTurnSnapshot = {
   turnId: string;
   episodeId?: string;
   attentionReason?: string;
+  wait?: {
+    reason: string;
+    jobId: string;
+    commandName: string;
+    elapsedMs?: number;
+    pendingCount: number;
+  };
   batchId: string;
   /** 本 turn 的义务数（batch 行 + 任务行）。 */
   obligationCount: number;
@@ -273,6 +280,7 @@ function sameParkedTurnSnapshot(
     a.turnId === b.turnId &&
     a.episodeId === b.episodeId &&
     a.attentionReason === b.attentionReason &&
+    a.wait === b.wait &&
     a.batchId === b.batchId &&
     a.obligationCount === b.obligationCount &&
     a.resumeQueueCount === b.resumeQueueCount &&
@@ -343,10 +351,23 @@ function applyMailboxPhase(
     next.bySession = omitSession(state.bySession, session);
     return next;
   }
+  // session_end reports the request boundary, not a new wait. Keep the
+  // diagnostics from the same episode, never from a previous continuation.
+  const reason = readString(event.payload, "reason");
+  const wait = type === "parent.turn.waiting" && reason
+    ? {
+        reason,
+        jobId: readString(event.payload, "job_id"),
+        commandName: readString(event.payload, "command_name"),
+        elapsedMs: readOptionalCount(event.payload, "elapsed_ms"),
+        pendingCount: readCount(event.payload, "pending_count"),
+      }
+    : type === "session_end" && phase === "waiting" ? current?.wait : undefined;
   const snapshot: ParkedTurnSnapshot = {
     sessionId: session,
     turnId,
     episodeId,
+    ...(wait ? { wait } : {}),
     batchId: current?.batchId ?? "",
     obligationCount: current?.obligationCount ?? 0,
     resumeQueueCount: current?.resumeQueueCount ?? 0,

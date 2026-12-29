@@ -523,7 +523,11 @@ export const enWorkspaceBase = {
     },
     // §6.8 hosted suspension (parked turn): persistent state while obligations settle.
     parkedTurn: {
-      waitingForResults: "Waiting for child results",
+      waitingForResults: "Waiting for task results",
+      backgroundJob: "Waiting for background job: {{job}}",
+      jobElapsed: "{{seconds}}s elapsed when the wait began",
+      pendingTasks: "{{count}} tasks pending",
+      readingResults: "Reading task results",
       attention: "This turn needs attention. Check the session details.",
       childAttention: "A child needs attention. Check its approvals or questions.",
       wakeBlocked: "Auto-resume paused with unread results. Send a message to continue.",
