@@ -31,6 +31,8 @@ type ChatWebConfigModel struct {
 	MaxTokens              int                           `json:"max_tokens,omitempty"`
 	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
 	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
+	AutoCompactRoundLimit  int                           `json:"auto_compact_round_limit,omitempty"`
+	AutoCompactRoundMode   string                        `json:"auto_compact_round_mode,omitempty"`
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	PrivacyEnabled         *bool                         `json:"privacy_enabled,omitempty"`
 	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
@@ -59,6 +61,8 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		MaxTokens:              spec.MaxTokens,
 		AutoCompactRatio:       spec.AutoCompactRatio,
 		AutoCompactTokenLimit:  spec.AutoCompactTokenLimit,
+		AutoCompactRoundLimit:  spec.AutoCompactRoundLimit,
+		AutoCompactRoundMode:   strings.TrimSpace(spec.AutoCompactRoundMode),
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
 		PrivacyEnabled:         cloneOptionalBool(spec.PrivacyEnabled),
 		SupportsRemoteCompact:  cloneOptionalBool(spec.SupportsRemoteCompact),
@@ -116,6 +120,8 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.MaxTokens == 0 &&
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
+		spec.AutoCompactRoundLimit == 0 &&
+		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		spec.PrivacyEnabled == nil &&
 		spec.SupportsRemoteCompact == nil &&

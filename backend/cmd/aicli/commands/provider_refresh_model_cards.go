@@ -483,6 +483,12 @@ func diffModelCapabilityFields(before, after config.ModelCapabilitySpec) []strin
 	if before.AutoCompactTokenLimit != after.AutoCompactTokenLimit {
 		fields = append(fields, "auto_compact_token_limit")
 	}
+	if before.AutoCompactRoundLimit != after.AutoCompactRoundLimit {
+		fields = append(fields, "auto_compact_round_limit")
+	}
+	if strings.TrimSpace(before.AutoCompactRoundMode) != strings.TrimSpace(after.AutoCompactRoundMode) {
+		fields = append(fields, "auto_compact_round_mode")
+	}
 	if strings.TrimSpace(before.AutoCompactMode) != strings.TrimSpace(after.AutoCompactMode) {
 		fields = append(fields, "auto_compact_mode")
 	}

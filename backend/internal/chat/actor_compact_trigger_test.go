@@ -18,13 +18,15 @@ import (
 func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 	const limit = 4096
 	for _, tc := range []struct {
-		name     string
-		observed int
-		trigger  string
+		name       string
+		observed   int
+		roundLimit int
+		trigger    string
 	}{
 		{name: "anchored", observed: limit - 1},
 		{name: "legacy", observed: limit},
 		{name: "over", observed: limit + 1, trigger: "context_limit"},
+		{name: "round", roundLimit: 1, trigger: "round_limit"},
 		{name: "manual", trigger: "manual"},
 		{name: "preflight", trigger: "prompt_preflight_recovery"},
 	} {
@@ -35,7 +37,7 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 				Name: "test", Type: "openai", DefaultModel: "m", BaseURL: "http://127.0.0.1:1",
 				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
 					"m": {MaxContextTokens: 128000, AutoCompactTokenLimit: limit,
-						AutoCompactMode: compactruntime.ModeDeterministic},
+						AutoCompactMode: compactruntime.ModeDeterministic, AutoCompactRoundLimit: tc.roundLimit},
 				},
 			})
 			require.NoError(t, err)

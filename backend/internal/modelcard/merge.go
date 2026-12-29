@@ -163,6 +163,12 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	if target.AutoCompactTokenLimit <= 0 && source.AutoCompactTokenLimit > 0 {
 		target.AutoCompactTokenLimit = source.AutoCompactTokenLimit
 	}
+	if target.AutoCompactRoundLimit <= 0 && source.AutoCompactRoundLimit > 0 {
+		target.AutoCompactRoundLimit = source.AutoCompactRoundLimit
+	}
+	if strings.TrimSpace(target.AutoCompactRoundMode) == "" && strings.TrimSpace(source.AutoCompactRoundMode) != "" {
+		target.AutoCompactRoundMode = strings.TrimSpace(source.AutoCompactRoundMode)
+	}
 	if strings.TrimSpace(target.AutoCompactMode) == "" && strings.TrimSpace(source.AutoCompactMode) != "" {
 		target.AutoCompactMode = strings.TrimSpace(source.AutoCompactMode)
 	}
@@ -284,6 +290,12 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.AutoCompactTokenLimit > 0 {
 		fields = append(fields, "auto_compact_token_limit")
 	}
+	if spec.AutoCompactRoundLimit > 0 {
+		fields = append(fields, "auto_compact_round_limit")
+	}
+	if strings.TrimSpace(spec.AutoCompactRoundMode) != "" {
+		fields = append(fields, "auto_compact_round_mode")
+	}
 	if strings.TrimSpace(spec.AutoCompactMode) != "" {
 		fields = append(fields, "auto_compact_mode")
 	}
@@ -343,7 +355,11 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 		a.MaxTokens != b.MaxTokens ||
 		a.AutoCompactRatio != b.AutoCompactRatio ||
 		a.AutoCompactTokenLimit != b.AutoCompactTokenLimit ||
+		a.AutoCompactRoundLimit != b.AutoCompactRoundLimit ||
 		!boolPointersEqual(a.SupportsRemoteCompact, b.SupportsRemoteCompact) {
+		return false
+	}
+	if strings.TrimSpace(a.AutoCompactRoundMode) != strings.TrimSpace(b.AutoCompactRoundMode) {
 		return false
 	}
 	if strings.TrimSpace(a.AutoCompactMode) != strings.TrimSpace(b.AutoCompactMode) {
@@ -443,6 +459,8 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		spec.MaxTokens == 0 &&
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
+		spec.AutoCompactRoundLimit == 0 &&
+		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		spec.SupportsRemoteCompact == nil &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""

@@ -342,6 +342,8 @@ func matchFetchedModelMetadata(
 			MaxTokens:              meta.MaxTokens,
 			AutoCompactRatio:       meta.AutoCompactRatio,
 			AutoCompactTokenLimit:  meta.AutoCompactTokenLimit,
+			AutoCompactRoundLimit:  meta.AutoCompactRoundLimit,
+			AutoCompactRoundMode:   meta.AutoCompactRoundMode,
 			AutoCompactMode:        meta.AutoCompactMode,
 			SupportsRemoteCompact:  meta.SupportsRemoteCompact,
 			ReplayReasoningContent: meta.ReplayReasoningContent,

@@ -84,6 +84,8 @@
 - `max_context_tokens`
 - `auto_compact_ratio`
 - `auto_compact_token_limit`
+- `auto_compact_round_limit`
+- `auto_compact_round_mode`
 - `auto_compact_mode`
 - `supports_remote_compact`
 
@@ -103,9 +105,12 @@ providers:
           supports_remote_compact: true
           auto_compact_mode: native
         gpt-5-mini:
-          auto_compact_mode: summary
+          supports_remote_compact: false
+          auto_compact_mode: auto
           max_context_tokens: 128000
           auto_compact_token_limit: 100000
+          auto_compact_round_limit: 20
+          auto_compact_round_mode: request
         "*":
           auto_compact_mode: auto
           max_context_tokens: 128000
@@ -126,6 +131,16 @@ providers:
 也就是说，默认触发线是：
 
 `max_context_tokens * 90%`
+
+### 按计数触发
+
+`auto_compact_round_limit` 是可选的模型级计数阈值。它和 token/比例阈值共用同一套压缩适配层；达到阈值后，在下一次模型请求前压缩，而不是在工具调用本身发生时压缩。
+
+- `auto_compact_round_mode: turn`（省略时的默认值）：按压缩检查点之后的用户消息计数。工具调用、工具返回和压缩摘要不增加轮次。
+- `auto_compact_round_mode: request`：按该 provider/model 在本会话中成功完成的模型请求计数。带工具的回合每次实际发给模型的请求各计一次；失败请求、工具调用本身和摘要请求不计入。
+- 计数保存在会话上下文中，按 provider/model 分开维护，续接 SQLite 会话后继续生效；压缩成功后只重置对应模型的本地计数和 generation。
+- 该计数由客户端维护，不代表上游 API 配额、账单或限流窗口。
+- 计数阈值为 `0` 或未配置时关闭该触发器；它不影响 `auto_compact_ratio`、`auto_compact_token_limit` 或原生协议压缩能力。
 
 ### Prompt 预算与 context manager
 
@@ -151,7 +166,7 @@ Provider 未返回 usage 时的兜底估算使用 `internal/tokenestimate`：按
 
 `context.profile` 仍然控制组织策略，例如 recall 数量、observation 数量和 ledger/summary 策略；但 recent-window / ledger / summary 对原始 history 的重组只在显式允许 prompt compaction 时生效。它不再单独把已知大上下文模型的 prompt 预算压到 12k，也不在普通请求里缩短历史。需要主动限制请求大小时，应配置 `context.maxPromptTokens`，并依赖 preflight / session compact 在发送前处理。
 
-兜底预算可在 `backend/configs/runtime.yaml` 中配置：
+在实际加载的运行配置中设置兜底预算，例如用户层 `~/.aicli/runtime.yaml`。配置选择见[操作手册](../user-guide/README.md#33-配置搜索路径)。
 
 ```yaml
 context:
@@ -219,7 +234,7 @@ fact ledger 是**压缩之后的残留声明层**，不是第二份 transcript�
 
 压缩模式也按 model capability 解析，但它和 token trigger line 是两件事。
 
-Codex 协议不代表站点支持 `/responses/compact`。在 `providers.items.<provider>.model_capabilities.<model>` 下配置 `supports_remote_compact`：
+Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的「自动压缩 → 原生压缩接口」中，或在 `providers.items.<provider>.model_capabilities.<model>` 下配置 `supports_remote_compact`：
 
 | 开关 | 自动选择 | 手动 `/compact native` |
 | --- | --- | --- |
@@ -345,7 +360,7 @@ compaction message 的 metadata 包含：
 
 入口：
 
-`backend/internal/api/skills/handler.go`
+`backend/internal/api/runtimeapi/handler.go`
 
 位置：
 
@@ -415,7 +430,7 @@ compaction message 的 metadata 包含：
 - 先按 `provider -> model_capabilities -> model` 解析当前模型的压缩阈值
 - 默认阈值为 `max_context_tokens * 0.9`
 - 如果配置了 `auto_compact_token_limit`，则优先使用显式值
-- 当当前 history token 估算值超过阈值时，自动执行 compact
+- 当历史 token 超过阈值，或达到配置的计数阈值时，自动执行 compact
 
 ### 2. `aicli` 手动触发
 
@@ -436,7 +451,7 @@ compaction message 的 metadata 包含：
 - `/compact deterministic`
   - 使用本地规则摘要替换当前上下文，不调用模型
 - `/compact handoff`
-  - 只生成供新会话使用的纯文本，不改变当前会话历史
+  - 只生成供新会话使用的纯文本；Web 上下文面板可直接复制，不改变用量或压缩计数
 
 手动触发会绕过“是否超过阈值”的判断，直接执行压缩；但仍然保留 provider/model capability 解析，以及 pending tool / approval / question 等安全跳过条件。
 
@@ -474,8 +489,9 @@ compaction message 的 metadata 包含：
 建议验证命令：
 
 ```powershell
-cd E:\projects\ai\ai-agent-runtime\backend
-go test ./internal/llm ./internal/compactruntime ./internal/chat ./internal/api/skills ./internal/runtimeserver ./internal/bootstrap ./cmd/aicli/commands
+# 从仓库根目录执行
+Set-Location backend
+go test ./internal/llm ./internal/compactruntime ./internal/chat ./internal/api/runtimeapi ./internal/runtimeserver ./internal/bootstrap ./cmd/aicli/commands
 ```
 
 ## 后续建议

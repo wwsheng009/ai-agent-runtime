@@ -8,6 +8,7 @@ import (
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -170,4 +171,20 @@ func TestChatRequestProgressBreakdownAndWidth(t *testing.T) {
 		require.Contains(t, line, "3/10 req")
 		require.NotContains(t, line, "[2+1]")
 	}
+}
+
+func TestLegacyRequestWindowExcludesCheckpointAndRetainedTail(t *testing.T) {
+	messages := []types.Message{
+		*types.NewAssistantMessage("old"),
+		{Role: "user", Metadata: types.Metadata{"context_stage": "compaction", "replacement_tail_message_id": "tail"}},
+		*types.NewUserMessage("retained"),
+		{Role: "assistant", Metadata: types.Metadata{"message_id": "tail"}},
+		*types.NewUserMessage("new"),
+		*types.NewAssistantMessage("use tool"),
+		*types.NewToolMessage("call", "evidence"),
+		*types.NewAssistantMessage("done"),
+	}
+	require.Zero(t, legacyRequestWindow(messages[:4]))
+	require.Equal(t, 2, legacyRequestWindow(messages))
+	require.Equal(t, 1, historyguard.CountUserTurnsSinceCompaction(messages))
 }

@@ -3,6 +3,7 @@ package commands
 import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func chatRequestProgress(session *ChatSession) historyguard.RequestProgress {
@@ -107,4 +108,53 @@ func applyChatRequestProgress(session *ChatSession, sessionID string, payload ma
 	if changed && session != nil && session.Interaction != nil {
 		session.Interaction.RefreshStatus("")
 	}
+}
+
+// Legacy messages have neither timestamps nor a reliable provider/model.
+// Bound the analytics lookup to the number of assistant replies since the
+// last checkpoint, excluding any retained pre-checkpoint replay tail.
+func legacyRequestWindow(messages []types.Message) int {
+	count := 0
+	for _, msg := range historyguard.SinceCompaction(messages) {
+		if msg.Role == "assistant" && !msg.Metadata.GetBool("context_snapshot", false) {
+			count++
+		}
+	}
+	return count
+}
+
+// Called on restore and after the local analytics service becomes available,
+// never from status rendering. The next normal session save persists the seed.
+func restoreLegacyRequestProgress(session *ChatSession) {
+	if session == nil || session.LocalRuntimeHost == nil {
+		return
+	}
+	progress := chatRequestProgress(session)
+	if progress.SessionID == "" || len(progress.Models) != 0 {
+		return
+	}
+	session.promptMessagesMu.RLock()
+	limit := legacyRequestWindow(session.Messages)
+	session.promptMessagesMu.RUnlock()
+	if limit == 0 {
+		return
+	}
+	service := ensureLocalUsageService(session.LocalRuntimeHost)
+	if service == nil {
+		return
+	}
+	counts, err := service.Query().RecentModelRequestCounts(progress.SessionID, limit)
+	if err != nil || len(counts) == 0 {
+		return
+	}
+	for _, entry := range counts {
+		progress = progress.With(historyguard.RequestCount{
+			Provider: entry.Provider, Model: entry.Model, Count: entry.Count,
+		})
+	}
+	withChatRuntimeSessionWrite(session, func(s *runtimechat.Session) {
+		if s.ID == progress.SessionID && len(s.RequestProgress().Models) == 0 {
+			s.SetContext(historyguard.RequestProgressKey, progress)
+		}
+	})
 }

@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ cards:
     capability:
       max_context_tokens: 1050000
       auto_compact_token_limit: 945000
+      auto_compact_round_mode: request
       input_modalities:
         - text
         - image
@@ -61,6 +63,9 @@ providers:
         gpt-5.4:
           max_context_tokens: 270000
           auto_compact_token_limit: 180000
+          auto_compact_round_mode: turn
+          auto_compact_round_limit: 12
+          auto_compact_mode: native
           input_modalities:
             - text
           reasoning_model: true
@@ -100,6 +105,10 @@ providers:
 	if got.AutoCompactTokenLimit != 945000 {
 		t.Fatalf("expected auto_compact_token_limit 945000, got %d", got.AutoCompactTokenLimit)
 	}
+	models := result.Providers[0].Models
+	if len(models) == 0 || !slices.Contains(models[0].ChangedFields, "auto_compact_round_mode") {
+		t.Fatalf("missing round mode change in refresh report: %+v", models)
+	}
 	if strings.Join(got.InputModalities, ",") != "text,image" {
 		t.Fatalf("unexpected input_modalities: %+v", got.InputModalities)
 	}
@@ -132,6 +141,9 @@ providers:
 		t.Fatalf("reload config: %v", err)
 	}
 	persisted := reloaded.Providers.Items["openai_codex"].ModelCapabilities["gpt-5.4"]
+	if persisted.AutoCompactRoundMode != "request" || persisted.AutoCompactRoundLimit != 12 || persisted.AutoCompactMode != "native" {
+		t.Fatalf("refresh must replace only the card-managed round mode: %+v", persisted)
+	}
 	if persisted.MaxContextTokens != 1050000 || strings.Join(persisted.ReasoningEfforts, ",") != "low,medium,high,xhigh" {
 		t.Fatalf("persisted capability mismatch: %+v", persisted)
 	}

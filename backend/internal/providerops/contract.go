@@ -47,6 +47,8 @@ type ModelMetadata struct {
 	MaxTokens              int                           `json:"max_tokens,omitempty"`
 	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
 	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
+	AutoCompactRoundLimit  int                           `json:"auto_compact_round_limit,omitempty"`
+	AutoCompactRoundMode   string                        `json:"auto_compact_round_mode,omitempty"`
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
 	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
@@ -124,6 +126,8 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 			MaxTokens:              view.MaxTokens,
 			AutoCompactRatio:       view.AutoCompactRatio,
 			AutoCompactTokenLimit:  view.AutoCompactTokenLimit,
+			AutoCompactRoundLimit:  view.AutoCompactRoundLimit,
+			AutoCompactRoundMode:   view.AutoCompactRoundMode,
 			AutoCompactMode:        view.AutoCompactMode,
 			SupportsRemoteCompact:  view.SupportsRemoteCompact,
 			ReplayReasoningContent: view.ReplayReasoningContent,

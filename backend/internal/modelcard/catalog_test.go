@@ -122,6 +122,24 @@ func TestMergeCapabilityNativeCompactOptOutSurvivesRefresh(t *testing.T) {
 	}
 }
 
+func TestMergeCapabilityAutoCompactRoundMode(t *testing.T) {
+	local := agentconfig.ModelCapabilitySpec{AutoCompactRoundMode: "turn"}
+	card := agentconfig.ModelCapabilitySpec{AutoCompactRoundMode: "request", AutoCompactRoundLimit: 12, AutoCompactMode: "native"}
+	empty := agentconfig.ModelCapabilitySpec{}
+	got := MergeCapability(local, empty, card, empty)
+	if got.AutoCompactRoundMode != "turn" || got.AutoCompactRoundLimit != 12 || got.AutoCompactMode != "native" {
+		t.Fatalf("explicit turn mode must win while other fields inherit: %+v", got)
+	}
+	refreshed := MergeCapabilityPreferCard(card, got)
+	if !CapabilitySpecsEqual(refreshed, card) || CapabilitySpecsEqual(refreshed, got) {
+		t.Fatalf("card refresh must detect a mode-only change: %+v", refreshed)
+	}
+	fields := CapabilityFieldNames(refreshed)
+	if !containsString(fields, "auto_compact_round_mode") || !containsString(fields, "auto_compact_round_limit") {
+		t.Errorf("missing round settings in capability fields: %v", fields)
+	}
+}
+
 func TestAutoCompactModeOverrideAndCardValidation(t *testing.T) {
 	empty := agentconfig.ModelCapabilitySpec{}
 	card := agentconfig.ModelCapabilitySpec{AutoCompactMode: "native"}

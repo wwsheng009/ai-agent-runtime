@@ -22,6 +22,7 @@ import (
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	runtimeexecution "github.com/wwsheng009/ai-agent-runtime/internal/execution"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	runtimeoutput "github.com/wwsheng009/ai-agent-runtime/internal/output"
@@ -3590,6 +3591,24 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		ToolSchemaTokens:      toolSchemaTokens,
 		Tools:                 tools,
 	}
+	// Prefer the durable pre-turn checkpoint. The loop also checks before
+	// each model call for resumed runs and continuations within one turn.
+	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok && spec.AutoCompactRoundLimit > 0 {
+		if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
+			compactRequest.Force = session.RequestProgress().Get(provider, model).Count >= spec.AutoCompactRoundLimit
+		} else {
+			compactRequest.Force = historyguard.CountUserTurnsSinceCompaction(history) >= spec.AutoCompactRoundLimit
+		}
+		if compactRequest.Force {
+			compactRequest.TriggerReason = "user_turn_limit"
+			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
+				compactRequest.TriggerReason = "request_round_limit"
+			}
+			payload["trigger_reason"] = "round_limit"
+			payload["auto_compact_round_mode"] = firstNonEmpty(spec.AutoCompactRoundMode, "turn")
+			payload["auto_compact_round_limit"] = spec.AutoCompactRoundLimit
+		}
+	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.NativeFallbackReason != "" {
 		payload["fallback_from_mode"] = compactruntime.ModeNative
@@ -3603,7 +3622,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	payload["provider"] = status.ResolvedProvider
 	payload["model"] = status.ResolvedModel
 
-	if status.TriggerTokenLimit > 0 && status.TokenBefore > status.TriggerTokenLimit {
+	if status.TriggerTokenLimit > 0 && (compactRequest.Force || status.TokenBefore > status.TriggerTokenLimit) {
 		if payload["trigger_reason"] == nil {
 			payload["trigger_reason"] = "context_limit"
 		}

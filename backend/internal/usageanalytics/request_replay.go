@@ -8,6 +8,41 @@ import (
 	cacheanalytics "github.com/wwsheng009/ai-agent-runtime/internal/cacheanalytics"
 )
 
+type ModelRequestCount struct {
+	Provider string
+	Model    string
+	Count    int
+}
+
+// RecentModelRequestCounts reconstructs legacy progress without decoding
+// full request payloads. Only the session's own successful agent steps count;
+// unlike cost reports, this must never roll descendant sessions into a parent.
+func (s *Store) RecentModelRequestCounts(sessionID string, limit int) ([]ModelRequestCount, error) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || limit <= 0 {
+		return nil, nil
+	}
+	rows, ok, err := s.query(`
+		SELECT provider, model, COUNT(*) FROM (
+			SELECT provider, model FROM usage_requests
+			WHERE session_id = ? AND success = 1 AND step > 0
+			ORDER BY started_at_unix_nano DESC, llm_request_id DESC LIMIT ?
+		) GROUP BY provider, model
+	`, sessionID, limit)
+	if err != nil || !ok {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []ModelRequestCount
+	for rows.Next() {
+		var entry ModelRequestCount
+		if err := rows.Scan(&entry.Provider, &entry.Model, &entry.Count); err != nil {
+			return nil, err
+		}
+		result = append(result, entry)
+	}
+	return result, rows.Err()
+}
+
 // LoadSessionRequests replays terminal request rows from usage_requests for
 // cache analytics. cache_requests is a mirror of this table; the local cache
 // service can therefore read the canonical analytics store instead of keeping a

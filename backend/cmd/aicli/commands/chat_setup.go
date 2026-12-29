@@ -642,6 +642,7 @@ func attachChatCapabilities(cfg *config.Config, opts *chatCommandOptions, sessio
 		return nil, nil, fmt.Errorf("初始化 actor runtime host 失败: runtime host is nil")
 	}
 	session.LocalRuntimeHost = localRuntimeHost
+	restoreLegacyRequestProgress(session)
 	session.ActorFirstReady = true
 	// S2b：把本进程的调度服务登记为 L2 接收侧账本来源（web/mesh 处理器拿到的
 	// 可能是能力面装载前的早期 session 快照，见 chat_schedule_host.go 说明）。

@@ -882,13 +882,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		return nil, errors.New(errors.ErrValidationFailed, "LLM runtime is nil")
 	}
 	loop.turnID = TurnIDFromContext(ctx)
-	loop.initRequestProgress(options.ProgressSession)
-	loop.requestSource = historyguard.RequestFromAssistant
-	if options.SubmittedPrompt {
-		loop.requestSource = historyguard.RequestFromUser
-	}
-	defer func() { loop.progressWriter = nil }()
-	loop.episodeID = EpisodeIDFromContext(ctx)
 	if loop.turnID == "" && options.SessionID != "" {
 		loop.turnID = "turn_" + uuid.NewString()
 		ctx = WithTurnID(ctx, loop.turnID)
@@ -896,6 +889,13 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	stored, _ := options.ProgressSession.(historySessionContextReader)
 	loop.requestSession = llm.SessionForTurn(options.SessionID, loop.turnID, stored, options.Delegation)
 	defer func() { loop.requestSession = llm.SessionContext{} }()
+	loop.initRequestProgress(options.ProgressSession)
+	loop.requestSource = historyguard.RequestFromAssistant
+	if options.SubmittedPrompt {
+		loop.requestSource = historyguard.RequestFromUser
+	}
+	defer func() { loop.progressWriter = nil }()
+	loop.episodeID = EpisodeIDFromContext(ctx)
 	loop.resetMemoryReadIDs()
 	loop.sentMemoryBlocks = nil
 	// 结构化回执契约（P1-2'）：run-scoped 状态入口重置——同一 loop 的重试

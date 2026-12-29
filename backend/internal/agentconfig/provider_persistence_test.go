@@ -233,6 +233,39 @@ func TestUpdateProviderConfig_WritesModelCapabilities(t *testing.T) {
 	}
 }
 
+func TestUpdateProviderConfig_AutoCompactRoundMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	caps := map[string]ModelCapabilitySpec{
+		"legacy":    {AutoCompactRoundLimit: 8},
+		"auto":      {AutoCompactMode: "auto"},
+		"summary":   {AutoCompactMode: "summary"},
+		"opt-out":   {SupportsRemoteCompact: new(false)},
+		"opt-in":    {SupportsRemoteCompact: new(true)},
+		"mode-only": {AutoCompactRoundMode: "turn"},
+		"*":         {AutoCompactRoundLimit: 12, AutoCompactRoundMode: "request", AutoCompactMode: "native"},
+	}
+	if _, err := UpdateProviderConfig(path, ProviderConfigUpdate{
+		Name: "round-test", ModelCapabilities: &caps,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := InitGlobalConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := cfg.Providers.Items["round-test"].ModelCapabilities
+	for name, want := range caps {
+		got, ok := loaded[name]
+		if a, b := got.SupportsRemoteCompact, want.SupportsRemoteCompact; (a == nil) != (b == nil) || (a != nil && *a != *b) {
+			t.Errorf("%s: supports_remote_compact changed on reload", name)
+		}
+		if !ok || got.AutoCompactRoundLimit != want.AutoCompactRoundLimit ||
+			got.AutoCompactRoundMode != want.AutoCompactRoundMode || got.AutoCompactMode != want.AutoCompactMode {
+			t.Errorf("%s: reloaded capability = %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestInvalidAutoCompactModeRejectedBeforeSaveAndOnLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	for _, mode := range []string{"local", "remote", "aggressive", "handoff"} {

@@ -46,7 +46,7 @@ func TestSessionActorCodexPreTurnCompactDenialStopsRun(t *testing.T) {
 	provider, err := llm.NewProvider(&llm.ProviderConfig{
 		Name: "test", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
 		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
-			"m": {MaxContextTokens: 128000, AutoCompactTokenLimit: 3},
+			"m": {MaxContextTokens: 128000, AutoCompactRoundLimit: 3},
 		},
 	})
 	require.NoError(t, err)

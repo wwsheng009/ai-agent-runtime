@@ -23,6 +23,8 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		MaxTokens:              32000,
 		AutoCompactRatio:       0.85,
 		AutoCompactTokenLimit:  150000,
+		AutoCompactRoundLimit:  12,
+		AutoCompactRoundMode:   "request",
 		AutoCompactMode:        "summary",
 		SupportsRemoteCompact:  new(true),
 		ReplayReasoningContent: &replay,
@@ -51,6 +53,7 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 		t.Fatalf("context/output tokens lost: %+v", view)
 	}
 	if view.AutoCompactRatio != 0.85 || view.AutoCompactTokenLimit != 150000 ||
+		view.AutoCompactRoundLimit != 12 || view.AutoCompactRoundMode != "request" ||
 		view.AutoCompactMode != "summary" || view.SupportsRemoteCompact == nil || !*view.SupportsRemoteCompact {
 		t.Fatalf("auto compact fields lost: %+v", view)
 	}
@@ -67,6 +70,31 @@ func TestModelCapabilityViewProjectsEveryField(t *testing.T) {
 	// 非正数预算等价于未声明，不进视图。
 	if len(view.ReasoningEffortBudgets) != 1 || view.ReasoningEffortBudgets["high"] != 4096 {
 		t.Fatalf("budgets must drop non-positive/blank keys: %+v", view.ReasoningEffortBudgets)
+	}
+}
+
+func TestMatchFetchedModelMetadataAutoCompactRoundMode(t *testing.T) {
+	if ModelCapabilityIsEmpty(config.ModelCapabilitySpec{AutoCompactRoundMode: "turn"}) ||
+		ModelCapabilityIsEmpty(config.ModelCapabilitySpec{AutoCompactRoundLimit: 12}) {
+		t.Fatal("mode-only and limit-only capabilities must survive filtering")
+	}
+	cfg := providerOpsTestConfig(t)
+	writeModelCardsFile(t, cfg.AICLI.ModelCards.UserPath, `
+version: 1
+cards:
+  - id: round.test
+    match:
+      model_ids: [round-model]
+    capability:
+      auto_compact_round_limit: 12
+      auto_compact_round_mode: request
+      auto_compact_mode: native
+`)
+	provider := config.Provider{Protocol: "openai"}
+	models := []ModelInfo{{ID: "round-model"}}
+	got := matchFetchedModelMetadata("test", "openai", provider, models, cfg)["round-model"]
+	if got.AutoCompactRoundLimit != 12 || got.AutoCompactRoundMode != "request" || got.AutoCompactMode != "native" {
+		t.Fatalf("round settings lost in fetched metadata: %+v", got)
 	}
 }
 
