@@ -312,6 +312,9 @@ type toolExecutionResult struct {
 	Error    string
 	Envelope *output.Envelope
 	Metadata map[string]interface{}
+	// A later call in this batch can suspend and persist earlier results.
+	// Reuse the ID from that first materialization in the final transcript.
+	batchMessageID string
 }
 
 type mailboxAck struct {
@@ -1067,18 +1070,21 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// 消息中提取，重定位到 leading 稳定 system 前缀之后；turn-scope 片段保持
 	// 尾部原有顺序。无 session 指令时与旧装配逐字节等价。
 	history := composeInitialHistory(options.History, turnMessages, loop.agent.config.SystemPrompt)
-	// Durable history keeps the audit transcript. The model view is migrated
-	// separately so pre-mailbox supervision calls cannot make a resumed session
-	// re-acknowledge historical notifications.
-	promptHistory := sanitizeLegacyCoordinationHistory(history)
+	// Migrate legacy pending calls and supervision records in the model view
+	// only. Keep the full durable transcript for identity alignment and audit.
+	promptHistory := sanitizeLegacyCoordinationHistory(pendingQuestionPromptHistory(history))
 	appendedTurn := ""
 	if options.SubmittedPrompt && options.IncludePrompt {
 		appendedTurn = loop.turnID
 	}
 	promptHistory = interruptedToolPromptHistory(promptHistory, appendedTurn)
+	identity := NewBuilderIdentity(loop.turnID)
+	builder := NewMessageBuilderWithIdentity(history, identity)
 	if options.IncludePrompt {
 		userMessage := types.NewUserMessage(prompt)
-		history = append(history, *userMessage)
+		// Only the durable copy gets local IDs. Fork and retry prompts must
+		// keep the same provider prefix across runs.
+		builder.Add(*userMessage)
 		promptHistory = append(promptHistory, *userMessage)
 	}
 	// Hook additionalContext is model-visible but prompt-only: append it to the
@@ -1093,15 +1099,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				"hook_additional_context": true,
 			},
 		}); reminder != nil {
-			history = append(history, *reminder)
+			builder.Add(*reminder)
 			promptHistory = append(promptHistory, *reminder)
 		}
 	}
-	// P1 INV-1（session-message-identity-protocol-20261017）：run 起点构造身份源，
-	// 本 run 新建的 assistant/tool 消息在 builder 创建处铸 id（空 turnID 时
-	// identity 仍铸 message_id，只是不盖 turn）。
-	identity := NewBuilderIdentity(loop.turnID)
-	builder := NewMessageBuilderWithIdentity(history, identity)
 	// Keep a compact prompt view separate from the full durable audit history.
 	// Once preflight compacts a long active turn, later model calls build on that
 	// view instead of reprocessing the same raw replay on every step.
@@ -1479,8 +1480,8 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 							return result, fmt.Errorf("%w: persisted compacted history failed: %v", err, persistErr)
 						}
 					}
-					builder = NewMessageBuilder(recoveredHistory)
-					promptBuilder = NewMessageBuilder(interruptedToolPromptHistory(recoveredHistory, ""))
+					builder = NewMessageBuilderWithIdentity(recoveredHistory, identity)
+					promptBuilder = NewMessageBuilder(interruptedToolPromptHistory(pendingQuestionPromptHistory(recoveredHistory), ""))
 					loop.updateRequestProgress(true)
 					// Session compaction replaces already-sent history just like the
 					// active-turn/preflight compaction paths above.  Do not reuse the
@@ -1907,10 +1908,13 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 		normalizedCalls := builder.AppendAssistantAction(action.Content, action.ToolCalls, action.Reasoning, action.MessageMetadata)
 		promptBuilder.AppendAssistantAction(action.Content, normalizedCalls, action.Reasoning, action.MessageMetadata)
-		// A5：工具执行前先通知一次"durable 历史已变化"。工具可能长时间运行，
-		// 期间被中断/停摆时，宿主的中断路径必须能救出刚产出的 assistant 文本；
-		// 这里只做通知（不触发额外的落库语义，落库仍由宿主按自己的节流决定）。
-		loop.notifyHistoryCheckpoint(currentCtx, builder.Messages())
+		// 交互工具会立即持久化 pending 调用。先把模型原消息同步到 live session，
+		// 避免 actor 为同一 call_id 合成另一条消息。会话路径已在同步后通知 A5。
+		if options.PersistHistory == nil {
+			loop.notifyHistoryCheckpoint(currentCtx, builder.Messages())
+		} else if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+			return nil, err
+		}
 		loop.noteProgress(currentCtx, "tool_call_start")
 		historySnapshot := builder.Messages()
 		toolResults, err := loop.act(currentCtx, traceID, sessionID, step, options.Depth, historySnapshot, normalizedCalls, options.ToolWhitelist)
@@ -2079,7 +2083,16 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				lastDispositionErrorCode = ""
 			}
 		}
-		builder.AppendToolResults(normalizedCalls, DurableToolResultPayloads(toolPayloads))
+		durablePayloads := DurableToolResultPayloads(toolPayloads)
+		for i, result := range toolResults {
+			if result.batchMessageID != "" {
+				if durablePayloads[i].Metadata == nil {
+					durablePayloads[i].Metadata = types.NewMetadata()
+				}
+				durablePayloads[i].Metadata.Set(types.MetadataKeyMessageID, result.batchMessageID)
+			}
+		}
+		builder.AppendToolResults(normalizedCalls, durablePayloads)
 		promptBuilder.AppendToolResults(normalizedCalls, toolPayloads)
 		// Sync results before the next request can fail. A subagent_wait result
 		// is also the mailbox delivery boundary. Commit the
@@ -6484,8 +6497,14 @@ func toolMessagesFromResults(results []toolExecutionResult) []types.Message {
 		return nil
 	}
 	messages := make([]types.Message, 0, len(results))
-	for _, result := range results {
+	for i, result := range results {
 		if message := toolExecutionResultMessage(result); message != nil {
+			if result.batchMessageID == "" {
+				types.EnsureMessageIdentity(message, "")
+				results[i].batchMessageID = types.MessageID(*message)
+			} else {
+				message.Metadata.Set(types.MetadataKeyMessageID, result.batchMessageID)
+			}
 			messages = append(messages, *message)
 		}
 	}

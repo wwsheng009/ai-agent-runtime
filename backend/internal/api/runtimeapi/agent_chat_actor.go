@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -137,23 +138,6 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 	}
 	runCtx = agent.WithTurnID(runCtx, run.TurnID)
 
-	var turnInterrupted atomic.Bool
-	releaseActiveTurn := h.getActiveTurnRegistry().beginCancelable(
-		sid,
-		run.TurnID,
-		agentChatActiveTurnSource,
-		run.Request.ResumeOnDisconnect,
-		func(string) bool {
-			state := actor.StateForInspection()
-			if state == nil || strings.TrimSpace(state.CurrentTurnID) != run.TurnID {
-				return false
-			}
-			turnInterrupted.Store(true)
-			_ = actor.Interrupt(context.Background())
-			return true
-		},
-	)
-
 	runMeta := &team.RunMeta{
 		Source:         "agent_chat",
 		PermissionMode: strings.TrimSpace(sessionPermissionMode(run.Session)),
@@ -178,75 +162,110 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 		// leave this false and keep their existing auto-route behavior.
 		DisableSkillRoute: !routeRequested,
 	}
-	opts := []chat.SubmitPromptOption{{
-		RouteOverride:      routeOverride,
-		TurnSystemMessages: turnSystemMessages,
-		ReplaceHistory:     run.ReplaceHistory,
-	}}
-
+	var turnInterrupted atomic.Bool
+	var releaseActiveTurn, unsubscribe func()
+	var emitter *sseEmitter
+	var stream *agentChatStream
+	liveTools := newLiveToolStreamTracker()
 	if run.Streaming {
-		stream := agentChatStreamFrom(w)
+		stream = agentChatStreamFrom(w)
 		if stream == nil {
-			releaseActiveTurn()
 			h.writeError(w, http.StatusInternalServerError, fmt.Errorf("agent chat stream is not available"))
 			return
 		}
-		emitter := h.newTrajectoryEmitter(stream, run.Session, run.TurnID)
-		projector := newAgentChatActorStreamProjector(emitter)
-		unsubscribeProjector := subscribeAgentChatActorEvents(
-			h.getRuntimeEventBus(),
-			sid,
-			run.TurnID,
-			projector.Project,
-		)
-		defer unsubscribeProjector()
-
-		liveTools := newLiveToolStreamTracker()
-		unsubscribeLiveTools := subscribeLiveToolStream(
-			h.getRuntimeEventBus(),
-			sid,
-			liveTools,
-			projector.EmitLive,
-		)
-		defer unsubscribeLiveTools()
-
-		// Close the paced writer before clearing active_turn, matching the
-		// direct path's final-frame/registry ordering contract.
-		defer func() {
-			stream.Close()
-			releaseActiveTurn()
-		}()
-
-		emitter.Emit("meta", map[string]interface{}{
-			"session_id": sid,
-			"agent_id":   agentName,
-			"source":     "agent_react",
-			"kind":       "agent",
-			"model":      strings.TrimSpace(run.Model),
-			"status":     "streaming",
-			"turn_id":    run.TurnID,
-			"orchestration": buildOrchestrationPayload(
-				"agent_react",
-				run.RouteAttempted,
-				run.RouteCandidates,
-				nil,
-				nil,
-				"",
-			),
-		})
-
-		result, submitErr := h.submitAgentChatActorPrompt(runCtx, hub, sid, run.Prompt, runMeta, opts...)
-		if submitErr != nil {
-			h.writeAgentChatExecutionError(
-				ctx,
-				w,
-				agentChatErrorStatus(submitErr, turnInterrupted.Load()),
-				submitErr,
-				run.Session,
-				run.TraceID,
-			)
-			return
+	}
+	defer func() {
+		if unsubscribe != nil {
+			unsubscribe()
 		}
+		if stream != nil {
+			stream.Close()
+		}
+		if releaseActiveTurn != nil {
+			releaseActiveTurn()
+		}
+	}()
+
+	// The actor can replace an already-used client ID. Bind every consumer
+	// before the first delta, including cancellation and the initial meta frame.
+	var binding sync.Once
+	bindTurn := func(selected string) {
+		binding.Do(func() {
+			run.TurnID = selected
+			releaseActiveTurn = h.getActiveTurnRegistry().beginCancelable(
+				sid,
+				selected,
+				agentChatActiveTurnSource,
+				run.Request.ResumeOnDisconnect,
+				func(string) bool {
+					state := actor.StateForInspection()
+					if state == nil || strings.TrimSpace(state.CurrentTurnID) != selected {
+						return false
+					}
+					turnInterrupted.Store(true)
+					_ = actor.Interrupt(context.Background())
+					return true
+				},
+			)
+			if stream == nil {
+				return
+			}
+			emitter = h.newTrajectoryEmitter(stream, run.Session, selected)
+			emitter.Emit("meta", map[string]interface{}{
+				"session_id": sid,
+				"agent_id":   agentName,
+				"source":     "agent_react",
+				"kind":       "agent",
+				"model":      strings.TrimSpace(run.Model),
+				"status":     "streaming",
+				"turn_id":    run.TurnID,
+				"orchestration": buildOrchestrationPayload(
+					"agent_react",
+					run.RouteAttempted,
+					run.RouteCandidates,
+					nil,
+					nil,
+					"",
+				),
+			})
+			projector := newAgentChatActorStreamProjector(emitter)
+			unsubscribeProjector := subscribeAgentChatActorEvents(
+				h.getRuntimeEventBus(),
+				sid,
+				run.TurnID,
+				projector.Project,
+			)
+
+			unsubscribeLiveTools := subscribeLiveToolStream(
+				h.getRuntimeEventBus(),
+				sid,
+				liveTools,
+				projector.EmitLive,
+			)
+
+			unsubscribe = func() {
+				unsubscribeLiveTools()
+				unsubscribeProjector()
+			}
+		})
+	}
+	result, submitErr := h.submitAgentChatActorPrompt(runCtx, hub, sid, run.Prompt, runMeta, chat.SubmitPromptOption{
+		RouteOverride:      routeOverride,
+		TurnSystemMessages: turnSystemMessages,
+		ReplaceHistory:     run.ReplaceHistory,
+		TurnIDSelected:     bindTurn,
+	})
+	// SubmitPrompt may return on cancellation while its command is still
+	// queued. Finish an in-progress binding or prevent a late one on this writer.
+	binding.Do(func() {})
+	if submitErr != nil {
+		h.writeAgentChatExecutionError(
+			ctx, w, agentChatErrorStatus(submitErr, turnInterrupted.Load()),
+			submitErr, run.Session, run.TraceID,
+		)
+		return
+	}
+	if run.Streaming {
 
 		resultPayload := h.agentChatActorResultPayload(run, result)
 		emitter.Emit("orchestration", resultPayload["orchestration"])
@@ -275,19 +294,6 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 		return
 	}
 
-	defer releaseActiveTurn()
-	result, submitErr := h.submitAgentChatActorPrompt(runCtx, hub, sid, run.Prompt, runMeta, opts...)
-	if submitErr != nil {
-		h.writeAgentChatExecutionError(
-			ctx,
-			w,
-			agentChatErrorStatus(submitErr, turnInterrupted.Load()),
-			submitErr,
-			run.Session,
-			run.TraceID,
-		)
-		return
-	}
 	resultPayload := h.agentChatActorResultPayload(run, result)
 	response := map[string]interface{}{
 		"session_id": sid,

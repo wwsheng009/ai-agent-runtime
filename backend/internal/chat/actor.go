@@ -1733,12 +1733,10 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		reply <- SubmitResult{Err: err}
 		return
 	}
+	prior, _ := a.StateSummary()
 	if cmd.TurnIDSelected != nil {
-		if requested := agent.TurnIDFromContext(ctx); requested != "" {
-			state, _ := a.StateSummary()
-			if requested != state.FinalizedTurnID && requested != state.CurrentTurnID {
-				turnID = requested
-			}
+		if requested := agent.TurnIDFromContext(ctx); requested != "" && !prior.IsCurrentOrFinalizedTurn(requested) {
+			turnID = requested
 		}
 		cmd.TurnIDSelected(turnID)
 	}
@@ -1802,30 +1800,24 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 			})
 		}
 	}
-	appendedPrompt := false
-	// Only the CLI eager-persistence path may have a provisional trailing user
-	// row. Other actor callers must retain the existing turn identity when they
-	// submit identical text after a failed/incomplete prior turn.
+	// An unanswered user row can already belong to a finalized turn. Re-keying
+	// it would change the projection but not its append-only canonical row.
+	last := session.LastMessage()
+	appendPrompt := shouldAppendUserPromptMessage(last, preparedPrompt)
+	resend := !appendPrompt && last != nil && prior.IsCurrentOrFinalizedTurn(runtimetypes.TurnID(*last))
 	promptIdentityRepaired := false
-	if cmd.TurnIDSelected != nil {
+	if cmd.TurnIDSelected != nil && !appendPrompt && !resend {
 		promptIdentityRepaired = repairTrailingUserPromptTurnID(session, preparedPrompt, turnID)
 	}
-	if shouldAppendUserPromptMessage(session.LastMessage(), preparedPrompt) {
+	if appendPrompt || resend {
 		// 回合身份对齐（2026-10-14）：user 消息落库前盖上本回合 turn_id，
 		// 让 durable 历史与 runtime 事件流共用同一身份空间（后续 assistant/tool
 		// 行经 EnsureMessageIdentity 继承它）。此前落库自造 turn_<uuid>，
 		// 与事件流的 id 空间分裂，前端按 turn 匹配实时占位与历史投影必然落空。
 		StampMessageTurnID(preparedPrompt, turnID)
 		session.AddMessage(*preparedPrompt)
-		if err := a.persistSession(runCtx, session); err != nil {
-			a.releaseSessionRun(run)
-			acceptanceErr = err
-			run.complete(SubmitResult{Err: err})
-			return
-		}
-		appendedPrompt = true
 	}
-	if (historyReplaced && !appendedPrompt) || promptIdentityRepaired || (cmd.mailboxInstruction != nil && !appendedPrompt) {
+	if appendPrompt || resend || historyReplaced || promptIdentityRepaired || cmd.mailboxInstruction != nil {
 		if err := a.persistSession(runCtx, session); err != nil {
 			a.releaseSessionRun(run)
 			acceptanceErr = err
@@ -1883,7 +1875,9 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	// Arm only; no request is made until the submit hooks and first main
 	// model call succeed. A continuation never enters this path.
 	runCtx = a.withSessionTitle(runCtx, session, cmd, turnID, prompt)
-	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendedPrompt, run)
+	// Keep a resend just like a CLI pre-write: even a step-one failure needs
+	// its own canonical row for the terminal capture receipt.
+	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendPrompt, run)
 }
 
 func (a *SessionActor) handleContinueSession(cmd ContinueSession) {
@@ -3228,9 +3222,8 @@ func shouldAppendUserPromptMessage(last *runtimetypes.Message, prepared *runtime
 }
 
 // repairTrailingUserPromptTurnID repairs the CLI's eager user-row write after
-// actor admission has selected the authoritative turn. It only mutates the
-// trailing same-content user row, preserving the actor's durable suspension
-// precedence without duplicating a prompt.
+// actor admission has selected the authoritative turn. The caller must first
+// exclude rows owned by an admitted turn.
 func repairTrailingUserPromptTurnID(session *Session, prepared *runtimetypes.Message, turnID string) bool {
 	if session == nil || prepared == nil || strings.TrimSpace(turnID) == "" {
 		return false

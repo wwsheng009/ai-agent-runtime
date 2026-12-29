@@ -2,9 +2,17 @@ package chat
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
 )
+
+// IsCurrentOrFinalizedTurn identifies actor-owned turns. A trailing user row
+// for either turn is not an unclaimed CLI pre-write, even without a reply.
+func (s RuntimeStateSummary) IsCurrentOrFinalizedTurn(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && (id == s.CurrentTurnID || id == s.FinalizedTurnID)
+}
 
 // nextTurnIDChecked allocates a new logical turn identity.
 func (a *SessionActor) nextTurnIDChecked(ctx context.Context) (string, error) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
@@ -37,6 +38,40 @@ func newLocalWorkspaceInheritanceHost(t *testing.T) (*localChatRuntimeHost, *run
 		LocalRuntimeHost: host,
 	}
 	return host, rootSession, userID
+}
+
+func TestLocalActorRegistrySpawn_ForkStartsIndependentThread(t *testing.T) {
+	ctx := context.Background()
+	host, parent, _ := newLocalWorkspaceInheritanceHost(t)
+	parent.SetContext(agent.PromptCacheEpochSessionContextKey, 5)
+	parent.SetContext(agentcontrol.SessionContextParentTurnID, "previous-turn")
+	parent.SetContext(agentcontrol.SessionContextParentEpisodeID, "previous-episode")
+	parent.SetContext(agentcontrol.SessionContextExecutionGeneration, int64(2))
+	parent.SetContext(agentcontrol.SessionContextBatchID, "previous-batch")
+	parent.SetContext(agentcontrol.SessionContextBatchTaskID, "previous-task")
+	parent.SetContext(agentcontrol.SessionContextBatchParentTurnID, "previous-parent-turn")
+	parent.SetContext(agentcontrol.SessionContextBatchRootTurnID, "previous-root-turn")
+	parent.SetContext(agentcontrol.SessionContextPendingSpawnRootTurnID, "pending-turn")
+	require.NoError(t, host.SessionStore.Save(ctx, parent))
+	_, err := host.ActorRegistry.Spawn(ctx, parent.ID, toolbroker.SpawnAgentArgs{ID: "fork-child", ForkTurns: "all"})
+	require.NoError(t, err)
+	child, err := host.SessionStore.Load(ctx, "fork-child")
+	require.NoError(t, err)
+	require.Equal(t, parent.ID, agentcontrol.ContextString(child, agentcontrol.SessionContextParentSessionID))
+	require.Zero(t, runtimechat.RequestSession(ctx, child).Epoch)
+	require.False(t, agentcontrol.IsBatchWorkerSession(child))
+	for _, key := range []string{
+		agentcontrol.SessionContextParentTurnID, agentcontrol.SessionContextParentEpisodeID,
+		agentcontrol.SessionContextExecutionGeneration, agentcontrol.SessionContextBatchTaskID,
+		agentcontrol.SessionContextBatchParentTurnID, agentcontrol.SessionContextBatchRootTurnID,
+		agentcontrol.SessionContextPendingSpawnRootTurnID,
+	} {
+		require.NotContains(t, child.Metadata.Context, key)
+	}
+	persisted, err := host.SessionStore.Load(ctx, parent.ID)
+	require.NoError(t, err)
+	require.Equal(t, 5, runtimechat.RequestSession(ctx, persisted).Epoch)
+	require.True(t, agentcontrol.IsBatchWorkerSession(persisted))
 }
 
 // TestLocalActorRegistrySpawn_InheritsParentWorkspacePath 是 CLI 侧与 API 侧对等的

@@ -20,9 +20,9 @@ type ToolResultPayload struct {
 type MessageBuilder struct {
 	history []types.Message
 	// identity 是 P1「创建时授予」（session-message-identity-protocol-20261017
-	// §3 INV-1）的可选身份源：非 nil 时，本 builder 新创建的 assistant/tool 消息
+	// §3 INV-1）的可选身份源：非 nil 时，本 builder 新追加的消息
 	// 在构造处一次性铸 message_id/turn_id，不再依赖 persist 时的 substance 反推。
-	// nil 时保持历史行为（由 ReplaceHistory 的继承层兜底），零行为变化。
+	// nil 时保持历史行为，不铸造身份。
 	identity *BuilderIdentity
 	// imageAttachmentTokenLimit bounds the estimated prompt cost of one
 	// passthrough image. Zero keeps the legacy unlimited behaviour.
@@ -100,9 +100,11 @@ func (b *MessageBuilder) Messages() []types.Message {
 	return messages
 }
 
-// Add 添加一条原始消息。
+// Add 在副本上授予身份，避免把 durable 的 id 写回共享的 prompt 元数据。
 func (b *MessageBuilder) Add(message types.Message) {
-	b.history = append(b.history, *message.Clone())
+	cloned := message.Clone()
+	b.identity.GrantMessage(cloned)
+	b.history = append(b.history, *cloned)
 }
 
 // AppendAssistantAction 追加 assistant 消息，并修复缺失的 tool ids。

@@ -65,3 +65,22 @@ func TestBuilderIdentityKeepsExistingIDs(t *testing.T) {
 	require.Equal(t, "msg_manual", types.MessageID(messages[0]))
 	require.Equal(t, "turn_manual", types.TurnID(messages[0]))
 }
+
+func TestBuilderAddGrantsStableContextSnapshotIdentity(t *testing.T) {
+	builder := NewMessageBuilderWithIdentity(nil, NewBuilderIdentity("turn_snapshot"))
+	snapshot := types.NewAssistantMessage("memory")
+	snapshot.Metadata.Set("context_stage", "warm_memory")
+	snapshot.Metadata.Set("context_snapshot", true)
+	managed := []types.Message{*snapshot}
+
+	require.True(t, appendMissingContextSnapshots(builder, managed))
+	first := builder.Messages()[0]
+	require.NotEmpty(t, types.MessageID(first))
+	require.Equal(t, "turn_snapshot", types.TurnID(first))
+	require.Empty(t, types.MessageID(managed[0]), "grant on the durable copy, not the prompt view")
+	require.Empty(t, types.TurnID(managed[0]))
+
+	builder.AppendAssistantAction("", []types.ToolCall{{ID: "question", Name: "ask_user_question"}}, nil, nil)
+	require.False(t, appendMissingContextSnapshots(builder, managed))
+	require.Equal(t, types.MessageID(first), types.MessageID(builder.Messages()[0]))
+}

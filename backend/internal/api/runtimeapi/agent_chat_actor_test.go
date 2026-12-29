@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,6 +85,78 @@ func TestAgentChat_ActorStreamingReplaysToolEventsAndPersistsOnce(t *testing.T) 
 	assert.Equal(t, "tool", messages[2].Role)
 	assert.Equal(t, "assistant", messages[3].Role)
 	assert.Equal(t, "actor tool finished", messages[3].Content)
+}
+
+func TestAgentChat_ActorStreamSharesSelectedTurnWithHistory(t *testing.T) {
+	mcp := &testMCPManager{}
+	h := NewHandler(skill.NewRegistry(mcp), nil, mcp)
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "stream-test"})
+	// The actor consumes incremental callbacks from Provider.Call. Exercise
+	// that path with two wire frames, including the leading space.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":"first"}}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":" second"},"finish_reason":"stop"}]}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Name: "stream-test", Type: "openai", BaseURL: upstream.URL, DefaultModel: "stream-test",
+	})
+	require.NoError(t, err)
+	require.NoError(t, rt.RegisterProvider("stream-test", provider))
+	h.SetLLMRuntime(rt)
+	manager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	t.Cleanup(manager.Stop)
+	h.SetSessionManager(manager)
+	t.Cleanup(h.CloseSessionHub)
+	session, err := manager.Create(t.Context(), "stream-user")
+	require.NoError(t, err)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	const requested = "web-stream-turn"
+	for i, prompt := range []string{"first", "next"} {
+		body, err := json.Marshal(map[string]any{
+			"messages": []map[string]string{{"role": "user", "content": prompt}},
+			"turn_id":  requested, "session_id": session.ID, "stream": true,
+			"enable_react": true, "resume_on_disconnect": true,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body))
+		req.Header.Set("Accept", "text/event-stream")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		frames := parseSSETestFrames(t, rec.Body.String())
+		require.NotEmpty(t, frames)
+		require.Equal(t, "meta", frames[0].event)
+		id, _ := frames[0].data["turn_id"].(string)
+		require.NotEmpty(t, id)
+		if i == 0 {
+			require.Equal(t, requested, id)
+		} else {
+			require.NotEqual(t, requested, id, "a finalized turn cannot be reused")
+		}
+		var chunks []string
+		for _, f := range frames {
+			if f.event == "chunk" {
+				chunks = append(chunks, f.data["content"].(string))
+			}
+			if f.event == "chunk" || f.event == "result" || f.event == "done" {
+				assert.Equal(t, id, f.data["turn_id"], f.event)
+			}
+		}
+		require.Equal(t, []string{"first", " second"}, chunks)
+		require.Equal(t, "done", frames[len(frames)-1].event)
+		saved, err := manager.GetSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		messages := saved.GetMessages()
+		require.Len(t, messages, 2*(i+1))
+		for _, msg := range messages[2*i:] {
+			require.Equal(t, id, types.TurnID(msg))
+		}
+	}
 }
 
 func TestAgentChatUsesSessionActorIsConservative(t *testing.T) {

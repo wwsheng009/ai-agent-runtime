@@ -13,6 +13,44 @@ import (
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func TestChatResendAfterFinalizedTurnAppendsNewCanonicalUser(t *testing.T) {
+	ctx := t.Context()
+	store, err := runtimechat.NewSQLiteSessionStorage(runtimechat.DefaultPersistentSessionStorageConfig(t.TempDir()))
+	require.NoError(t, err)
+	manager := runtimechat.NewSessionManager(store, &runtimechat.SessionManagerConfig{TTL: time.Hour})
+	defer manager.Stop()
+	created, err := manager.Create(ctx, "tester")
+	require.NoError(t, err)
+	states := runtimechat.NewInMemoryRuntimeStore(32)
+	cli := &ChatSession{SessionManager: manager, SessionUserID: "tester",
+		LocalRuntimeHost: &localChatRuntimeHost{RuntimeStore: states}}
+	require.NoError(t, restoreChatStateFromRuntimeSession(cli, created))
+
+	const prompt = "继续处理"
+	first := chatActorTurnIDForPrompt(cli, prompt)
+	appendChatTurnUserMessageWithTurnID(cli, prompt, first)
+	require.Equal(t, first, chatActorTurnIDForPrompt(cli, prompt), "still provisional")
+	require.True(t, chatTurnUserPromptIsPendingRetry(cli, prompt))
+	require.NoError(t, states.SaveState(ctx, &runtimechat.RuntimeState{
+		SessionID: created.ID, Status: runtimechat.SessionIdle,
+		FinalizedTurnID: first, TurnPhase: runtimechat.ParentTurnPhaseFinalized,
+	}))
+
+	second := chatActorTurnIDForPrompt(cli, prompt)
+	require.NotEqual(t, first, second)
+	require.False(t, chatTurnUserPromptIsPendingRetry(cli, prompt))
+	appendChatTurnUserMessageWithTurnID(cli, prompt, second)
+	appendChatTurnUserMessageWithTurnID(cli, prompt, second) // admission callback
+	page, err := store.GetCanonicalMessagePage(ctx, created.ID, 0, 10)
+	require.NoError(t, err)
+	for _, messages := range [][]runtimetypes.Message{page.Messages, cli.Messages} {
+		require.Len(t, messages, 2)
+		require.Equal(t, first, runtimetypes.TurnID(messages[0]))
+		require.Equal(t, second, runtimetypes.TurnID(messages[1]))
+		require.NotEqual(t, runtimetypes.MessageID(messages[0]), runtimetypes.MessageID(messages[1]))
+	}
+}
+
 func TestFailedActorPromptAfterMailboxCommit(t *testing.T) {
 	store, err := runtimechat.NewSQLiteSessionStorage(runtimechat.DefaultPersistentSessionStorageConfig(t.TempDir()))
 	require.NoError(t, err)

@@ -95,8 +95,7 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 	}
 	var requestedTurnID string
 	if chatExecutorArmsWaitingAfterBeginRun(executor) {
-		// 为 actor 请求一个 turn identity，随提交 context 传入；actor 若发现
-		// durable suspension 会选旧 turn 并通过回调覆盖此 provisional ID。
+		// 预写用户输入，actor 在准入时再次核对这个 turn identity。
 		requestedTurnID = chatActorTurnIDForPrompt(session, userMessage)
 		session.pendingActorTurnID = requestedTurnID
 		defer func() { session.pendingActorTurnID = "" }()
@@ -186,7 +185,7 @@ func sendMessage(session *ChatSession, userMessage string) (string, error) {
 func chatActorTurnIDForPrompt(session *ChatSession, userMessage string) string {
 	if session != nil && strings.TrimSpace(userMessage) != "" {
 		prepared := prepareChatTurnUserMessage(session, userMessage)
-		if chatTurnUserMessageMatchesLast(session, prepared) && len(session.Messages) > 0 {
+		if chatTurnUserMessageMatchesLast(session, prepared) {
 			// A resend of a still-pending trailing user prompt remains the same
 			// logical turn. This keeps an old durable prompt compatible with the
 			// actor's idempotent append path.
@@ -383,8 +382,7 @@ func beginChatUserTurn(session *ChatSession, userMessage string) {
 
 // appendChatTurnUserMessage 在用户输入 prompt 时立即把该 turn 的用户消息追加到
 // session.Messages 并同步到会话存储，保证退出时不丢失最后 turn 的会话信息。
-// 与 actor 内部 shouldAppendUserPromptMessage 的去重语义一致：若最后一条消息
-// 已是内容相同的用户消息（如 executor 已追加过），则跳过，避免重复。
+// 仅复用尚未被 actor 接受的同文预写行，不能覆盖已终结轮次的身份。
 func appendChatTurnUserMessage(session *ChatSession, userMessage string) {
 	appendChatTurnUserMessageWithTurnID(session, userMessage, "")
 }
@@ -410,9 +408,7 @@ func appendChatTurnUserMessageWithTurnID(session *ChatSession, userMessage, turn
 		if lastTurnID == turnID {
 			return
 		}
-		// Actor admission may replace this provisional ID with the durable
-		// suspended-turn ID. Re-key the already persisted trailing prompt rather
-		// than appending a duplicate user row.
+		// Only a provisional row can be reconciled with actor admission.
 		updated := *session.Messages[lastIndex].Clone()
 		if updated.Metadata == nil {
 			updated.Metadata = runtimetypes.NewMetadata()
@@ -457,10 +453,8 @@ func prepareChatTurnUserMessage(session *ChatSession, userMessage string) *runti
 	return runtimellm.NewUserPromptMessage(userMessage)
 }
 
-// chatTurnUserMessageMatchesLast reports whether prepared is already the trailing
-// canonical message. The CLI pre-persists the user prompt before executing the
-// turn; the executor/actor repeats the same check so a single turn is never
-// appended twice.
+// chatTurnUserMessageMatchesLast is shared by rendering, ID selection and
+// persistence. Identical text is not a retry once the actor owns the old ID.
 func chatTurnUserMessageMatchesLast(session *ChatSession, prepared *runtimetypes.Message) bool {
 	if session == nil || prepared == nil {
 		return false
@@ -469,7 +463,28 @@ func chatTurnUserMessageMatchesLast(session *ChatSession, prepared *runtimetypes
 	if count == 0 {
 		return false
 	}
-	return chatUserPromptMatches(&session.Messages[count-1], prepared)
+	last := &session.Messages[count-1]
+	if !chatUserPromptMatches(last, prepared) {
+		return false
+	}
+	id := runtimetypes.TurnID(*last)
+	host := session.LocalRuntimeHost
+	if id == "" || id == runtimetypes.TurnID(*prepared) || host == nil {
+		return true
+	}
+	sessionID := currentRuntimeSessionID(session)
+	if host.SessionHub != nil {
+		if actor, ok := host.SessionHub.Get(sessionID); ok {
+			if prior, ok := actor.StateSummary(); ok {
+				return !prior.IsCurrentOrFinalizedTurn(id)
+			}
+		}
+	}
+	// Resume or model switch: the actor may not have been rebuilt yet.
+	ctx, cancel := context.WithTimeout(context.Background(), chatRestoredPendingLoadTimeout)
+	defer cancel()
+	prior, err := host.loadRuntimeStatus(ctx, sessionID)
+	return err == nil && !prior.Summary().IsCurrentOrFinalizedTurn(id)
 }
 
 func chatUserPromptMatches(message, prepared *runtimetypes.Message) bool {
@@ -478,8 +493,7 @@ func chatUserPromptMatches(message, prepared *runtimetypes.Message) bool {
 }
 
 // chatTurnUserPromptIsPendingRetry reports whether userMessage is a resend of the
-// trailing canonical user message, i.e. the previous turn ended without
-// persisting any assistant/tool output. In that case canonical history keeps a
+// trailing provisional user message. In that case canonical history keeps a
 // single user message (appendChatTurnUserMessage / SessionActor dedupe), so the
 // renderer must not add a second user cell: the extra cell has no canonical
 // counterpart and is replayed as a duplicate prompt on the next resume.

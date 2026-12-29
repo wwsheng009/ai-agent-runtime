@@ -37,6 +37,7 @@ func (b *MessageBuilder) appendImagePassthroughMessages(results []ToolResultPayl
 			len(omitted),
 		)
 	}
+	b.identity.GrantMessage(message)
 	b.history = append(b.history, *message)
 }
 
