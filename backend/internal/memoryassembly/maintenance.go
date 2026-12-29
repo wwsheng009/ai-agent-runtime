@@ -46,7 +46,7 @@ const (
 // MaintenanceEnabled reports whether any ticker/maintenance feature is on.
 func MaintenanceEnabled(opts MaintenanceOptions) bool {
 	cfg := deriveMaintenanceSchedule(opts)
-	return cfg.idleEnabled || cfg.consolidationEnabled || cfg.retentionEnabled ||
+	return cfg.compactRefreshEnabled || cfg.idleEnabled || cfg.consolidationEnabled || cfg.retentionEnabled ||
 		cfg.lifecycleEnabled || cfg.turnDigestEnabled || cfg.captureEnabled ||
 		cfg.startupRecovery || cfg.freshnessEnabled || cfg.periodicCaptureExtraction ||
 		cfg.jobDeadlineRepairEnabled || cfg.coreRebuildEnabled || cfg.dreamingEnabled
@@ -80,6 +80,7 @@ func StartMaintenance(ctx context.Context, opts MaintenanceOptions) func() {
 }
 
 type maintenanceSchedule struct {
+	compactRefreshEnabled      bool
 	idleEnabled                bool
 	consolidationEnabled       bool
 	retentionEnabled           bool
@@ -117,6 +118,7 @@ func deriveMaintenanceSchedule(opts MaintenanceOptions) maintenanceSchedule {
 		return result
 	}
 	generation := cfg.Memory.Generation
+	_, result.compactRefreshEnabled = (CompactMemoryRefresher{Runtime: rt}).CompactRefreshProject()
 	trigger := strings.ToLower(strings.TrimSpace(generation.Trigger))
 	result.idleEnabled = generation.Enabled && (trigger == "idle" || trigger == "both")
 	result.consolidationEnabled = cfg.Memory.Consolidation.Enabled
@@ -335,6 +337,23 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 			return
 		}
 	}
+	// A compact commits the transcript before running project-memory effects.
+	// Recover the durable post-compact outbox before ordinary extraction so a
+	// process that died between those two boundaries does not leave the next
+	// prompt on the stale memory revision indefinitely.
+	recoverRefresh := func(stageCtx context.Context) error {
+		return maintenanceRunError(rt.RunPendingCompactionRefreshJobs(stageCtx, cfg.captureExtractionBatchSize))
+	}
+	var refreshTick <-chan time.Time
+	if cfg.compactRefreshEnabled {
+		if !runStage("compact_refresh_recovery", recoverRefresh) {
+			return
+		}
+		// A startup scan can precede the crashed process's lease expiry.
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		refreshTick = ticker.C
+	}
 	if cfg.jobDeadlineRepairEnabled {
 		if !runStage("job_deadline_repair", func(stageCtx context.Context) error {
 			_, err := rt.Store.RepairMissingJobDeadlines(stageCtx, memorystore.JobDeadlineRepairOptions{
@@ -436,6 +455,10 @@ func runMaintenanceOwned(ctx context.Context, opts MaintenanceOptions) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-refreshTick:
+			if !runStage("compact_refresh_recovery", recoverRefresh) {
+				return
+			}
 		case <-jobDeadlineRepairTick:
 			if !runStage("job_deadline_repair", func(stageCtx context.Context) error {
 				_, err := rt.Store.RepairMissingJobDeadlines(stageCtx, memorystore.JobDeadlineRepairOptions{

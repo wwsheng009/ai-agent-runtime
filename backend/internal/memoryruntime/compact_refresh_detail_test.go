@@ -1,18 +1,16 @@
-package memoryassembly
+package memoryruntime
 
 import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/wwsheng009/ai-agent-runtime/internal/memoryruntime"
 )
 
 func TestMemoryRefreshFailureDetailSurfacesExtractionCause(t *testing.T) {
 	detail := memoryRefreshFailureDetail(errors.New(
 		"memoryruntime: stage=extraction resolved_provider=axion "+
 			"resolved_model=gpt-6.1-terra error_class=authentication http_status=401",
-	), nil, memoryruntime.RunResult{})
+	), nil, RunResult{})
 
 	for _, want := range []string{
 		"extraction:",
@@ -29,7 +27,7 @@ func TestMemoryRefreshFailureDetailSurfacesExtractionCause(t *testing.T) {
 }
 
 func TestMemoryRefreshFailureDetailSurfacesDurableWorkCounts(t *testing.T) {
-	detail := memoryRefreshFailureDetail(nil, nil, memoryruntime.RunResult{
+	detail := memoryRefreshFailureDetail(nil, nil, RunResult{
 		Failed:       2,
 		RollupFailed: 1,
 	})
@@ -42,7 +40,7 @@ func TestMemoryRefreshFailureDetailJoinsBothStagesAndRedactsSecrets(t *testing.T
 	detail := memoryRefreshFailureDetail(
 		errors.New("provider rejected api_key=supersecret1234"),
 		errors.New("consolidation database is busy"),
-		memoryruntime.RunResult{},
+		RunResult{},
 	)
 	if !strings.Contains(detail, "extraction:") ||
 		!strings.Contains(detail, "consolidation: consolidation database is busy") {

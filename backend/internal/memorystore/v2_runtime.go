@@ -17,6 +17,10 @@ import (
 // running job. A lease cannot be revived after expiry or another claim.
 var ErrJobLeaseLost = errors.New("memorystore: job lease is no longer owned")
 
+// CompactRefreshJobKind is a committed session outbox delivery. Its deadline
+// limits each execution, not how long the application can stay offline.
+const CompactRefreshJobKind = "compact_refresh"
+
 // EnsureJob creates an idempotent memory job. If the unique
 // (kind, scope, project_key, job_key) already exists, the existing row is
 // returned so callers can skip succeeded/running work.
@@ -291,6 +295,8 @@ func (s *Store) ClaimJobs(ctx context.Context, opts ClaimJobOptions) ([]MemoryJo
 	if _, err := tx.ExecContext(ctx, `
 UPDATE memory_jobs
 SET status = CASE
+        WHEN kind = 'compact_refresh' AND attempt < max_attempts THEN 'pending'
+        WHEN kind = 'compact_refresh' AND attempt >= max_attempts THEN 'failed'
         WHEN deadline_at IS NOT NULL AND deadline_at != '' AND deadline_at <= ?
         THEN CASE WHEN attempt >= max_attempts THEN 'dead_letter' ELSE 'failed' END
         ELSE 'pending'
@@ -332,6 +338,10 @@ WHERE tenant_id = ? AND project_key = ? AND status = 'running'
 	if strings.TrimSpace(opts.Kind) != "" {
 		where = append(where, "kind = ?")
 		args = append(args, strings.TrimSpace(opts.Kind))
+	} else {
+		// A legacy untyped extraction worker cannot deliver compact barriers.
+		where = append(where, "kind != ?")
+		args = append(args, CompactRefreshJobKind)
 	}
 	if strings.TrimSpace(opts.JobKey) != "" {
 		where = append(where, "job_key = ?")
@@ -398,7 +408,7 @@ WHERE id = ? AND tenant_id = ? AND status = 'pending'
 		// of retroactively failing them from created_at. An already persisted
 		// expired deadline remains terminal below, and a retry of a legacy row
 		// receives a fresh bounded window with its new attempt.
-		if job.DeadlineAt.IsZero() {
+		if job.DeadlineAt.IsZero() || job.Kind == CompactRefreshJobKind {
 			job.DeadlineAt = now.Add(DefaultMemoryJobTimeout)
 		}
 		if !job.DeadlineAt.IsZero() && !job.DeadlineAt.After(now) {
@@ -434,7 +444,7 @@ WHERE id = ? AND tenant_id = ? AND project_key = ? AND status = 'pending'
 		leaseUntil := now.Add(lease).UTC().Format(time.RFC3339Nano)
 		res, err := tx.ExecContext(ctx, `
 UPDATE memory_jobs
-SET status = 'running', deadline_at = COALESCE(NULLIF(deadline_at, ''), ?),
+SET status = 'running', deadline_at = ?, finished_at = NULL,
     worker_id = ?, lease_until = ?, attempt = attempt + 1,
     started_at = COALESCE(started_at, ?), heartbeat_at = ?,
     updated_at = ?
