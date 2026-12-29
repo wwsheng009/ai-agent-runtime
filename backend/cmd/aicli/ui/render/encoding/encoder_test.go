@@ -15,6 +15,26 @@ func event(typ string, payload map[string]interface{}) runtimeevents.Event {
 	return runtimeevents.Event{Type: typ, Payload: payload}
 }
 
+func TestParentWaitingSummary(t *testing.T) {
+	ev := event("parent.turn.waiting", map[string]any{"phase": "waiting"})
+	if got := systemHead(ev); got != "parent.turn.waiting: phase=waiting" {
+		t.Fatalf("old event changed: %s", got)
+	}
+	ev.Payload = map[string]any{
+		"phase": "waiting", "reason": "background_job_pending", "job_id": "job_123",
+		"job_status": "running", "command_name": "du", "elapsed_ms": float64(65000),
+		"command": "du --private", "pending_count": 1,
+	}
+	if got := systemHead(ev); got != "parent.turn.waiting: background job du job_123 running elapsed=1m5s" {
+		t.Fatalf("unexpected job wait: %s", got)
+	}
+	ev.Payload["reason"] = "pending_tasks"
+	ev.Payload["pending_count"] = 3
+	if got := systemHead(ev); !strings.Contains(got, "job_123") || !strings.Contains(got, "3 tasks pending") {
+		t.Fatalf("unexpected mixed wait: %s", got)
+	}
+}
+
 func assistantDelta(text string, seq uint64) runtimeevents.Event {
 	return event(runtimechat.EventAssistantDelta, map[string]interface{}{
 		"turn_id":   "turn-1",

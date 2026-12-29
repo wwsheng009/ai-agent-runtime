@@ -105,3 +105,20 @@ func TestChatRuntimeEventBridge_ParentFinalizedInClosingTail(t *testing.T) {
 	require.Contains(t, joined, `"type":"parent.turn.finalized"`)
 	require.Contains(t, joined, `"turn_id":"turn-closed"`)
 }
+
+func TestChatRuntimeEventBridge_ParentWaitingInClosingTail(t *testing.T) {
+	bridge, _ := endRunTailTestBridge(t)
+	var lines []string
+	bridge.eventLogSinkOverride = func(line []byte) { lines = append(lines, string(line)) }
+	wait := endRunTailEvent("parent.turn.waiting", "turn-closed", map[string]any{
+		"phase": "waiting", "turn_phase": "waiting", "final": false,
+		"reason": "background_job_pending", "command_name": "du", "job_id": "job_1",
+	})
+	require.Equal(t, eventClassCritical, classifyChatRuntimeEvent(wait.Type))
+	require.False(t, bridge.shouldSuppressMismatchedPrimaryTurnEvent(wait))
+	bridge.handleEvent(wait)
+	require.Contains(t, strings.Join(lines, "\n"), `"job_id":"job_1"`)
+	require.True(t, bridge.shouldSuppressMismatchedPrimaryTurnEvent(endRunTailEvent(wait.Type, "foreign", nil)))
+	bridge.handleEvent(endRunTailEvent(runtimechat.EventSessionEnd, "turn-closed", map[string]any{"turn_phase": "waiting"}))
+	require.True(t, bridge.shouldSuppressMismatchedPrimaryTurnEvent(wait))
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolbroker"
@@ -87,7 +88,7 @@ func TestLocalChildCompletionReportsMultipleRoundsWithoutClosingChild(t *testing
 	require.NoError(t, err)
 	require.Len(t, mirrors, 2, "replacement must leave exactly one callback")
 	coordinator := agentcoord.NewParentCoordinator(mailbox)
-	coordinator.Required = localMailboxRequiredTasks(mailbox, nil, nil)
+	agentmailboxadapter.BindRequiredTasks(coordinator, nil, nil)
 	decision, err := coordinator.TurnDecision(ctx, localMirrorTestParent, "parent-turn")
 	require.NoError(t, err)
 	require.False(t, decision.Finalize, "terminal status alone does not consume results")

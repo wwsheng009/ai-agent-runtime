@@ -20,13 +20,15 @@ type Decision struct {
 	// ResolvedInteraction is evidence from the same turn and execution that
 	// every previously observed child interaction has cleared. A generic
 	// progress update, a missing task or a watchdog alarm is not a resolution.
-	ResolvedInteraction bool     `json:"-"`
-	WakeSeq             int64    `json:"-"`
-	Finalize            bool     `json:"finalize"`
-	Reason              string   `json:"reason,omitempty"`
-	Pending             []string `json:"pending_task_ids,omitempty"`
-	MissingResults      []string `json:"missing_result_task_ids,omitempty"`
-	Attention           []string `json:"attention_task_ids,omitempty"`
+	ResolvedInteraction bool          `json:"-"`
+	WakeSeq             int64         `json:"-"`
+	Finalize            bool          `json:"finalize"`
+	Reason              string        `json:"reason,omitempty"`
+	Pending             []string      `json:"pending_task_ids,omitempty"`
+	MissingResults      []string      `json:"missing_result_task_ids,omitempty"`
+	Attention           []string      `json:"attention_task_ids,omitempty"`
+	PendingJobs         []RequiredJob `json:"-"`
+	shellNotices        []agentmailbox.Message
 }
 
 // TurnInput is the snapshot used by the pure turn-finalization decision.
@@ -121,6 +123,10 @@ func (g *Gate) Decide(ctx context.Context, parentSessionID string, requiredTaskI
 }
 
 func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requiredTaskIDs []string, consumedSeq int64) (Decision, error) {
+	return g.decideWithJobs(ctx, parentSessionID, turnID, requiredTaskIDs, consumedSeq, nil)
+}
+
+func (g *Gate) decideWithJobs(ctx context.Context, parentSessionID, turnID string, requiredTaskIDs []string, consumedSeq int64, jobs []RequiredJob) (Decision, error) {
 	if g == nil || g.Mailbox == nil {
 		return Decision{}, ErrMailboxNotConfigured
 	}
@@ -129,6 +135,10 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 	latest, err := g.latestForTurn(ctx, parentSessionID, turnID, required, alerts)
 	if err != nil {
 		return Decision{}, err
+	}
+	var waits jobWaits
+	if len(jobs) > 0 {
+		required = waits.evaluate(parentSessionID, turnID, required, jobs, latest, consumedSeq, g.now())
 	}
 	terminal := terminalMessages(latest, required)
 	attention := attentionMessages(latest, required)
@@ -139,6 +149,7 @@ func (g *Gate) decide(ctx context.Context, parentSessionID, turnID string, requi
 		ConsumedSeq:     consumedSeq,
 	})
 	decision.ResolvedInteraction = len(decision.Attention) == 0 && interactionsCleared(turnID, alerts, latest)
+	waits.annotate(&decision, consumedSeq)
 	return decision, nil
 }
 

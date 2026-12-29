@@ -3,13 +3,16 @@ package agentmailboxadapter
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
 // DeliverBackgroundJobReport shares the exact read and projection policy
@@ -107,10 +110,36 @@ func BackgroundJobReport(job background.Job, output string) (agentmailbox.Messag
 	return normalized, true, nil
 }
 
-// RequiredJobIDs returns the required background job ids recorded for one
-// parent turn. The mailbox TaskID is the job id, so the TurnGate can evaluate
-// job and child reports through the same immutable-message contract.
-func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSessionID, turnID string) ([]string, error) {
+// BindRequiredTasks wires both hosts to the same turn-scoped ledgers.
+// Preserve job provenance in the original read, not another lookup per poll.
+func BindRequiredTasks(c *agentcoord.ParentCoordinator, batches subagentbatch.BatchStore, manager func() *background.Manager) {
+	c.Required = func(ctx context.Context, parent, turn string) ([]string, error) {
+		ids, err := subagentbatch.ListRequiredTaskIDsForTurn(ctx, batches, parent, turn)
+		if err != nil {
+			return nil, err
+		}
+		if required, ok := c.Mailbox.(agentmailbox.RequiredTaskStore); ok {
+			children, err := required.ListRequiredTasks(ctx, parent, turn)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, children...)
+		}
+		return ids, nil
+	}
+	c.RequiredJobs = func(ctx context.Context, parent, turn string) ([]agentcoord.RequiredJob, error) {
+		if manager == nil {
+			return nil, nil
+		}
+		return requiredJobs(ctx, manager(), parent, turn)
+	}
+}
+
+// Only a simple executable name may enter the durable wait event, never
+// command arguments, assignments, scripts, paths or terminal control codes.
+var simpleJobCommand = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,47}([ \t]|$)`)
+
+func requiredJobs(ctx context.Context, manager *background.Manager, parentSessionID, turnID string) ([]agentcoord.RequiredJob, error) {
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	turnID = strings.TrimSpace(turnID)
 	if manager == nil || parentSessionID == "" || turnID == "" {
@@ -123,7 +152,7 @@ func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSess
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0)
+	out := make([]agentcoord.RequiredJob, 0, len(jobs))
 	seen := make(map[string]bool)
 	for _, job := range jobs {
 		jobID := strings.TrimSpace(job.ID)
@@ -138,7 +167,18 @@ func RequiredJobIDs(ctx context.Context, manager *background.Manager, parentSess
 			continue
 		}
 		seen[jobID] = true
-		out = append(out, jobID)
+		item := agentcoord.RequiredJob{
+			ID: jobID, Status: string(job.Status), StartedAt: job.CreatedAt,
+			CommandName: strings.TrimSpace(simpleJobCommand.FindString(strings.TrimSpace(job.Command))),
+		}
+		if job.StartedAt != nil {
+			item.StartedAt = *job.StartedAt
+		}
+		if !background.IsTerminalStatus(job.Status) {
+			raw, _ := job.Metadata[background.JobMetadataShellWaitUntil].(string)
+			item.WaitUntil, _ = time.Parse(time.RFC3339Nano, raw)
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }

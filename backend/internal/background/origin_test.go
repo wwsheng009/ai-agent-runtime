@@ -50,6 +50,30 @@ func TestPromoteShellRejectsWrongOwnerAndPreservesTerminal(t *testing.T) {
 	require.Empty(t, jobs)
 }
 
+func TestPromoteShellSetsWaitBudgetOnlyOnFirstAutomaticPromotion(t *testing.T) {
+	origin := JobOrigin{ParentSessionID: "parent", ParentTurnID: "turn", ParentEpisodeID: "episode", FinalizationPolicy: "required"}
+	explicit := make(map[string]any)
+	ApplyJobOrigin(explicit, origin)
+	manager := &Manager{jobs: map[string]*managedJob{
+		"shell":    {info: Job{ID: "shell", SessionID: "parent", Status: StatusRunning}},
+		"explicit": {info: Job{ID: "explicit", SessionID: "parent", Status: StatusRunning, Metadata: explicit}},
+	}}
+	before := time.Now()
+	job, err := manager.PromoteShell(t.Context(), "shell", origin)
+	require.NoError(t, err)
+	until, err := time.Parse(time.RFC3339Nano, job.Metadata[JobMetadataShellWaitUntil].(string))
+	require.NoError(t, err)
+	require.False(t, until.Before(before.Add(5*time.Minute)))
+	require.False(t, until.After(time.Now().Add(5*time.Minute)))
+	retry, err := manager.PromoteShell(t.Context(), "shell", origin)
+	require.NoError(t, err)
+	require.Equal(t, job.Metadata, retry.Metadata)
+	require.Equal(t, StatusRunning, retry.Status)
+	required, err := manager.PromoteShell(t.Context(), "explicit", origin)
+	require.NoError(t, err)
+	require.NotContains(t, required.Metadata, JobMetadataShellWaitUntil)
+}
+
 func TestSubmitShellPersistsJobOrigin(t *testing.T) {
 	manager := NewManager(Config{})
 	t.Cleanup(func() { require.NoError(t, manager.Close()) })

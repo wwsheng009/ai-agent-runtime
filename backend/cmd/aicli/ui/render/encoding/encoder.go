@@ -3355,6 +3355,29 @@ func systemHead(ev runtimeevents.Event) string {
 // systemEventDetail 提取系统事件载荷中的诊断信息（阶段与错误原因），
 // 避免只带结构化载荷的事件在终端与历史文本里退化成一行裸事件名。
 func systemEventDetail(ev runtimeevents.Event) string {
+	if ev.Type == "parent.turn.waiting" {
+		switch payloadString(ev.Payload["reason"], "") {
+		case "background_job_pending", "pending_tasks":
+			parts := []string{"background job"}
+			for _, key := range []string{"command_name", "job_id", "job_status"} {
+				if value := payloadString(ev.Payload[key], ""); value != "" {
+					parts = append(parts, value)
+				}
+			}
+			if ms, ok := ev.Payload["elapsed_ms"]; ok {
+				elapsed := time.Duration(payloadInt64Value(ms)) * time.Millisecond
+				parts = append(parts, "elapsed="+elapsed.Round(time.Second).String())
+			}
+			if count := payloadInt64Value(ev.Payload["pending_count"]); count > 1 {
+				parts = append(parts, fmt.Sprintf("(%d tasks pending)", count))
+			}
+			return strings.Join(parts, " ")
+		case "pending_children":
+			return "waiting for child tasks"
+		case "unconsumed_results":
+			return "waiting to read task results"
+		}
+	}
 	parts := make([]string, 0, 3)
 	for _, key := range []string{"stage", "phase"} {
 		if v := payloadString(ev.Payload[key], ""); v != "" {

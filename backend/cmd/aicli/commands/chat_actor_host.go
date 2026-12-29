@@ -864,7 +864,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 			backgroundEvents.handle,
 		)
 	}
-	parentCoordinator.Required = localMailboxRequiredTasks(mailboxStore, batchStore, backgroundManager)
+	agentmailboxadapter.BindRequiredTasks(parentCoordinator, batchStore, func() *background.Manager { return backgroundManager })
 	// shell 默认 job-first：注入唯一的 background manager。
 	if toolManager != nil && backgroundManager != nil {
 		toolManager.SetShellJobRuntime(runtimetools.NewShellJobRuntime(backgroundManager))
@@ -3218,46 +3218,6 @@ func localMailboxTaskResolver(store subagentbatch.BatchStore) agentcoord.TaskRes
 		}
 		return out, nil
 	}
-}
-
-// localMailboxRequiredTasks reads the durable task ids recorded for one parent
-// turn. Batch tasks and required background jobs are both represented by their
-// mailbox TaskID, so one TurnGate evaluates the complete required set.
-func localMailboxRequiredTasks(mailbox agentmailbox.Store, store subagentbatch.BatchStore, jobs *background.Manager) agentcoord.RequiredTaskReader {
-	return func(ctx context.Context, parentSessionID, turnID string) ([]string, error) {
-		batchIDs, err := subagentbatch.ListRequiredTaskIDsForTurn(ctx, store, parentSessionID, turnID)
-		if err != nil {
-			return nil, err
-		}
-		jobIDs, err := agentmailboxadapter.RequiredJobIDs(ctx, jobs, parentSessionID, turnID)
-		if err != nil {
-			return nil, err
-		}
-		var childIDs []string
-		if required, ok := mailbox.(agentmailbox.RequiredTaskStore); ok && required != nil {
-			childIDs, err = required.ListRequiredTasks(ctx, parentSessionID, turnID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return localMergeRequiredTaskIDs(batchIDs, jobIDs, childIDs), nil
-	}
-}
-
-func localMergeRequiredTaskIDs(groups ...[]string) []string {
-	out := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, group := range groups {
-		for _, id := range group {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // resolveLocalChatSupervisionDataDir returns a per-session durable directory

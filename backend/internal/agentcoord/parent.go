@@ -27,21 +27,20 @@ type ParentSnapshot struct {
 // task identity lives in the execution ledger, not in the mailbox.
 type TaskResolver func(ctx context.Context, parentSessionID string, ledgerIDs []string) ([]string, error)
 
-// RequiredTaskReader returns the stable task ids recorded for one logical
-// parent turn. The host owns this lookup because the execution ledger records
-// parent_turn_id; the mailbox never does.
+// RequiredTaskReader returns the stable non-job task ids for a logical turn.
 type RequiredTaskReader func(ctx context.Context, parentSessionID, turnID string) ([]string, error)
 
 // ParentCoordinator is the single parent-facing entry point for mailbox
 // consumption. It replaces the legacy AgentWaitResult obligation ledger when
 // coordinationMode=mailbox.
 type ParentCoordinator struct {
-	Mailbox     agentmailbox.Store
-	Consumed    ConsumedReader
-	TaskIDs     TaskResolver
-	Required    RequiredTaskReader
-	Now         func() time.Time
-	MaxMessages int
+	Mailbox      agentmailbox.Store
+	Consumed     ConsumedReader
+	TaskIDs      TaskResolver
+	Required     RequiredTaskReader
+	RequiredJobs func(context.Context, string, string) ([]RequiredJob, error)
+	Now          func() time.Time
+	MaxMessages  int
 }
 
 func NewParentCoordinator(mailbox agentmailbox.Store) *ParentCoordinator {
@@ -105,9 +104,23 @@ func (c *ParentCoordinator) TurnDecision(ctx context.Context, parentSessionID, t
 	if c == nil || c.Mailbox == nil {
 		return Decision{}, ErrMailboxNotConfigured
 	}
-	required, err := c.requiredTaskIDs(ctx, parentSessionID, turnID)
-	if err != nil {
-		return Decision{}, err
+	var required []string
+	var jobs []RequiredJob
+	var err error
+	if turnID != "" && c.Required != nil {
+		required, err = c.Required(ctx, parentSessionID, turnID)
+		if err != nil {
+			return Decision{}, err
+		}
+	}
+	if turnID != "" && c.RequiredJobs != nil {
+		jobs, err = c.RequiredJobs(ctx, parentSessionID, turnID)
+		if err != nil {
+			return Decision{}, err
+		}
+		for _, job := range jobs {
+			required = append(required, job.ID)
+		}
 	}
 	if len(required) == 0 {
 		return Decision{Finalize: true, Reason: "no_required_tasks"}, nil
@@ -117,18 +130,7 @@ func (c *ParentCoordinator) TurnDecision(ctx context.Context, parentSessionID, t
 		return Decision{}, err
 	}
 	gate := &Gate{Mailbox: c.Mailbox, Now: c.Now, MaxMessages: c.MaxMessages}
-	return gate.decide(ctx, parentSessionID, turnID, required, consumedSeq)
-}
-
-func (c *ParentCoordinator) requiredTaskIDs(ctx context.Context, parentSessionID, turnID string) ([]string, error) {
-	if c == nil || c.Required == nil || turnID == "" {
-		return nil, nil
-	}
-	ids, err := c.Required(ctx, parentSessionID, turnID)
-	if err != nil {
-		return nil, err
-	}
-	return normalizeTaskIDs(ids), nil
+	return gate.decideWithJobs(ctx, parentSessionID, turnID, required, consumedSeq, jobs)
 }
 
 // ReadNew returns the next mailbox page for a parent. Reading does not advance

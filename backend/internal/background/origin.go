@@ -3,6 +3,7 @@ package background
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // JobOrigin captures the parent turn/episode that submitted a background job.
@@ -111,6 +112,11 @@ const (
 	JobMetadataSettlementID       = "settlement_id"
 	JobMetadataSettlementCohortID = "settlement_cohort_id"
 	JobMetadataFinalizationPolicy = "finalization_policy"
+
+	// Only automatic shell promotions have a bounded parent wait. This
+	// deadline neither cancels the command nor expires its terminal report.
+	JobMetadataShellWaitUntil = "shell_wait_until"
+	PromotedShellWaitBudget   = 5 * time.Minute
 )
 
 // Background job policies. Plain strings avoid a dependency from background to

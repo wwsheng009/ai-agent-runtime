@@ -56,6 +56,51 @@ func TestBackgroundJobReportSkipsNonTerminalJob(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestRequiredJobsOnlyExposeCommandNamesAndLivePromotionDeadlines(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "jobs.sqlite")
+	manager := background.NewManager(background.Config{StorePath: path})
+	t.Cleanup(func() { _ = manager.Close() })
+	store, err := background.NewSQLiteStore(&background.StoreConfig{Path: path})
+	require.NoError(t, err)
+	defer store.Close()
+	now := time.Now().UTC()
+	until := now.Add(background.PromotedShellWaitBudget)
+	save := func(id, command, turn string, status background.JobStatus, promoted bool) {
+		md := map[string]any{
+			background.JobMetadataParentSessionID: "parent", background.JobMetadataParentTurnID: turn,
+			background.JobMetadataFinalizationPolicy: "required",
+		}
+		if promoted {
+			md[background.JobMetadataShellWaitUntil] = until.Format(time.RFC3339Nano)
+		}
+		require.NoError(t, store.SaveJob(ctx, background.Job{
+			ID: id, SessionID: "parent", Status: status, Command: command, Metadata: md,
+			CreatedAt: now.Add(-time.Minute), StartedAt: &now,
+		}))
+	}
+	save("shell", "du -sh /private | sort -h", "turn", background.StatusRunning, true)
+	save("explicit", "TOKEN=private ./run", "turn", background.StatusRunning, false)
+	save("done", "/private/run", "turn", background.StatusCompleted, true)
+	save("different", "other", "previous", background.StatusRunning, true)
+	jobs, err := requiredJobs(ctx, manager, "parent", "turn")
+	require.NoError(t, err)
+	require.Len(t, jobs, 3)
+	for _, job := range jobs {
+		switch job.ID {
+		case "shell":
+			require.Equal(t, "du", job.CommandName)
+			require.True(t, job.StartedAt.Equal(now))
+			require.True(t, job.WaitUntil.Equal(until))
+		case "explicit", "done":
+			require.Empty(t, job.CommandName)
+			require.Zero(t, job.WaitUntil)
+		default:
+			t.Fatalf("foreign job: %s", job.ID)
+		}
+	}
+}
+
 func TestBackgroundJobReportSQLiteReplay(t *testing.T) {
 	ctx := toolctx.WithJobMailbox(toolctx.WithSessionID(context.Background(), "parent"), "parent", "turn", "episode")
 	dir := t.TempDir()
@@ -110,6 +155,7 @@ func TestBackgroundJobReportSQLiteReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.IsType(t, map[string]interface{}{}, rows[0].Metadata["output_drain"])
+	require.NotEmpty(t, rows[0].Metadata[background.JobMetadataShellWaitUntil])
 	recoveredTail, available, err := manager.ReadOutputTail(ctx, run.JobID, agentmailbox.DefaultMaxResultBodyBytes)
 	require.NoError(t, err)
 	require.True(t, available)

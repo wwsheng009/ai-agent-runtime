@@ -837,7 +837,8 @@ func (m *Manager) PromoteShell(ctx context.Context, jobID string, origin JobOrig
 		job.Metadata = cloneJobMetadata(job.Metadata)
 		return &job, nil
 	}
-	if existing := JobOriginFromMetadata(job.Metadata); existing != (JobOrigin{}) && existing != origin {
+	existing := JobOriginFromMetadata(job.Metadata)
+	if existing != (JobOrigin{}) && existing != origin {
 		return nil, fmt.Errorf("shell job %s already has a different parent or policy", jobID)
 	}
 	job.Metadata = cloneJobMetadata(job.Metadata)
@@ -845,6 +846,9 @@ func (m *Manager) PromoteShell(ctx context.Context, jobID string, origin JobOrig
 		job.Metadata = make(map[string]interface{})
 	}
 	ApplyJobOrigin(job.Metadata, origin)
+	if existing == (JobOrigin{}) {
+		job.Metadata[JobMetadataShellWaitUntil] = time.Now().UTC().Add(PromotedShellWaitBudget).Format(time.RFC3339Nano)
+	}
 	if m.store != nil {
 		for attempt := 0; ; attempt++ {
 			updated, err := m.updateStoredJobCAS(ctx, job, job.StateVersion)

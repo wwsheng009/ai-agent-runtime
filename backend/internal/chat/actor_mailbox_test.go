@@ -232,6 +232,68 @@ func TestMailboxPassiveWakeWithStaggeredReports(t *testing.T) {
 	require.Equal(t, []string{"waiting", "waiting", "finalized"}, phases)
 }
 
+func TestMailboxPromotedShellWakesWithDurableProgressWithoutTerminal(t *testing.T) {
+	ctx := t.Context()
+	store := newTestSQLiteSessionStorage(t, nil)
+	actor, mailbox, states := newMailboxTestActor(t, store)
+	now := time.Now().UTC()
+	deadline := now.Add(4 * time.Minute)
+	coordinator := actor.agent.ParentCoordinator()
+	coordinator.RequiredJobs = func(context.Context, string, string) ([]agentcoord.RequiredJob, error) {
+		return []agentcoord.RequiredJob{{
+			ID: "job_slow", Status: "running", CommandName: "du",
+			StartedAt: now.Add(-time.Minute), WaitUntil: deadline,
+		}}, nil
+	}
+	coordinator.Now = func() time.Time { return deadline }
+	result, err := actor.SubmitPrompt(ctx, "check disk", nil)
+	require.NoError(t, err)
+	require.True(t, result.WaitingForMailbox)
+	require.Eventually(t, func() bool {
+		return actor.State().FinalizedTurnID == result.TurnID && actor.activeRunTurnID() == ""
+	}, 5*time.Second, 10*time.Millisecond)
+
+	page, err := mailbox.ReadAfter(ctx, actor.id, agentmailbox.ConsumerParent, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, agentmailbox.KindProgress, page[0].Kind)
+	require.Equal(t, agentmailbox.StatusRunning, page[0].Status)
+	require.Equal(t, result.TurnID, page[0].OriginTurnID)
+	cursor, err := coordinator.Cursor(ctx, actor.id)
+	require.NoError(t, err)
+	require.Equal(t, page[0].Seq, cursor)
+	rows, err := store.transcriptTail(ctx, actor.id, 32)
+	require.NoError(t, err)
+	var reminders []string
+	for _, row := range rows {
+		if row.Metadata.GetString("mailbox_seq", "") != "" {
+			require.Equal(t, result.TurnID, types.TurnID(row))
+			reminders = append(reminders, row.Content)
+		}
+	}
+	require.Len(t, reminders, 1)
+	require.Contains(t, reminders[0], "task=job_slow kind=progress")
+	require.Contains(t, reminders[0], "not canceled")
+
+	events, err := states.ListEvents(ctx, actor.id, 0, 64)
+	require.NoError(t, err)
+	var phases []string
+	for _, event := range events {
+		switch event.Type {
+		case "parent.turn.waiting":
+			require.Equal(t, "background_job_pending", event.Payload["reason"])
+			require.Equal(t, "job_slow", event.Payload["job_id"])
+			require.Equal(t, "du", event.Payload["command_name"])
+			require.Equal(t, "running", event.Payload["job_status"])
+			require.Equal(t, deadline.Format(time.RFC3339Nano), event.Payload["shell_wait_until"])
+			require.GreaterOrEqual(t, event.Payload["elapsed_ms"].(int64), int64(60000))
+		case EventSessionEnd:
+			phases = append(phases, event.Payload["turn_phase"].(string))
+		}
+	}
+	require.Equal(t, []string{"waiting", "finalized"}, phases)
+}
+
 func TestMailboxWaitingWaitsForRequiredChildrenWithoutWallClockTimeout(t *testing.T) {
 	store := newTestSQLiteSessionStorage(t, nil)
 	actor, mailbox, _ := newMailboxTestActor(t, store)

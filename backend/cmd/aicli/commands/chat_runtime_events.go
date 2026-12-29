@@ -731,9 +731,9 @@ func classifyChatRuntimeEvent(eventType string) chatEventClass {
 	case runtimechat.EventAssistantMessage, // assistant_message
 		runtimechat.EventSessionEnd,
 		runtimechat.EventSessionInterrupted,
-		// The durable logical-turn terminal edge is part of the closing tail;
-		// never let backlog pressure drop it while the final message survives.
-		"parent.turn.finalized", "parent.turn.attention_required", "parent.turn.canceled",
+		// The wait edge explains why a finished request isn't a finished turn.
+		// Preserve it under the same backlog pressure as the terminal edges.
+		"parent.turn.waiting", "parent.turn.finalized", "parent.turn.attention_required", "parent.turn.canceled",
 		"run_end", "run.end",
 		runtimeevents.EventAssistantStreamReset,
 		// llm.request.finished 携带 assistant_snapshot（每次模型响应的权威
@@ -7448,11 +7448,9 @@ func (b *chatRuntimeEventBridge) shouldSuppressLatePrimaryRunEvent(event runtime
 func closingTailEventType(eventType string) bool {
 	switch eventType {
 	case runtimechat.EventAssistantMessage, runtimechat.EventSessionEnd, runtimechat.EventSessionInterrupted,
-		// parent.turn.finalized is the durable logical-turn terminal edge. It
-		// may be delivered after EndRun in the same closing tail as the final
-		// assistant_message; dropping it leaves the runtime event log without
-		// the evidence clients use to distinguish finalized from parked.
-		"parent.turn.finalized":
+		// A final or parked logical turn can arrive after EndRun, before
+		// session_end. Only the wait event carries the blocking job details.
+		"parent.turn.finalized", "parent.turn.waiting":
 		return true
 	default:
 		return false

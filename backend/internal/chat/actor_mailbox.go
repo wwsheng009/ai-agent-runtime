@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
@@ -16,9 +17,8 @@ import (
 )
 
 // mailboxWaitPollInterval is only the fallback poll for the durable mailbox
-// gate. Waiting is driven by mailbox state (required child reports), never by a
-// wall-clock deadline: a parent turn stays parked until every required child
-// task produces a terminal report or explicitly asks for attention.
+// gate. Required children have no wall-clock deadline. Only auto-promoted
+// shells can wake a parked turn with a non-terminal wait-budget notice.
 const mailboxWaitPollInterval = 250 * time.Millisecond
 const mailboxWakeLimit = 32
 
@@ -215,7 +215,8 @@ func (a *SessionActor) watchWaitingMailbox() {
 func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	decision, err := a.agent.ParentTurnDecision(ctx, a.id, state.CurrentTurnID)
+	coordinator := a.agent.ParentCoordinator()
+	decision, err := coordinator.TurnDecision(ctx, a.id, state.CurrentTurnID)
 	if err != nil {
 		return err
 	}
@@ -228,15 +229,15 @@ func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
 				return err
 			}
 		}
-		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseWaiting, "")
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseWaiting, "", &decision)
 	}
 	if len(decision.Attention) > 0 {
-		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, childAttentionReason)
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, childAttentionReason, nil)
 	}
 	if decision.Finalize {
-		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_no_pending_tasks")
+		return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_no_pending_tasks", nil)
 	}
-	if decision.WakeSeq == 0 {
+	if decision.WakeSeq == 0 && !decision.HasShellWaitNotices() {
 		return nil // No deadline for children that are still running.
 	}
 	if a.mailboxTurnGate != nil {
@@ -247,6 +248,23 @@ func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
 		defer release()
 	}
 	wake := &mailboxWake{turnID: state.CurrentTurnID, episodeID: state.CurrentEpisodeID, seq: decision.WakeSeq, reply: make(chan SubmitResult, 1)}
+	if decision.HasShellWaitNotices() {
+		if !wake.matches(a.stateWithoutToolSurfaces()) || a.activeRunTurnID() != "" || a.LeaseLost() || a.IsStopped() {
+			return errSessionRunSuperseded
+		}
+		if a.mailboxLease != nil {
+			if err := a.mailboxLease(ctx); err != nil {
+				return err
+			}
+		}
+		// Re-read on the next tick. Only the durable, unread message (or a
+		// concurrent terminal result) can authorize the normal continuation.
+		err := decision.PublishShellWaitNotices(ctx, coordinator.Mailbox)
+		if errors.Is(err, agentmailbox.ErrMailboxFull) {
+			return a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_full", nil)
+		}
+		return err
+	}
 	// The continuation has the same lifetime as a user run and must
 	// survive a long child execution.
 	if err := a.ContinueAsync(context.Background(), state.CurrentRunMeta, ContinueOption{mailbox: wake}); err != nil {
@@ -267,7 +285,7 @@ func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
 		}
 		attentionCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
-		return a.changeMailboxPhase(attentionCtx, state, ParentTurnPhaseAttention, reason)
+		return a.changeMailboxPhase(attentionCtx, state, ParentTurnPhaseAttention, reason, nil)
 	case <-a.stop:
 		return nil
 	}
@@ -276,11 +294,40 @@ func (a *SessionActor) checkWaitingMailbox(state *RuntimeState) error {
 func (a *SessionActor) mailboxAttention(ctx context.Context, turnID string) {
 	state := a.stateWithoutToolSurfaces()
 	if state != nil && state.CurrentTurnID == turnID && state.TurnPhase == ParentTurnPhaseWaiting {
-		_ = a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_resume_unavailable")
+		_ = a.changeMailboxPhase(ctx, state, ParentTurnPhaseAttention, "mailbox_resume_unavailable", nil)
 	}
 }
 
-func (a *SessionActor) changeMailboxPhase(ctx context.Context, before *RuntimeState, phase ParentTurnPhase, reason string) error {
+// Keep the event bounded even for a large fan-out. Identify the oldest
+// outstanding job, not the last job launched or one already consumed.
+func annotateMailboxWait(payload map[string]any, d agentcoord.Decision, now time.Time) {
+	payload["reason"] = d.Reason
+	payload["pending_count"] = len(d.Pending)
+	payload["unconsumed_count"] = len(d.MissingResults)
+	if len(d.PendingJobs) == 0 {
+		return
+	}
+	job := d.PendingJobs[0]
+	for _, other := range d.PendingJobs[1:] {
+		if !other.StartedAt.IsZero() && (job.StartedAt.IsZero() || other.StartedAt.Before(job.StartedAt)) {
+			job = other
+		}
+	}
+	payload["pending_job_count"] = len(d.PendingJobs)
+	payload["job_id"] = job.ID
+	payload["job_status"] = job.Status
+	if job.CommandName != "" {
+		payload["command_name"] = job.CommandName
+	}
+	if !job.StartedAt.IsZero() {
+		payload["elapsed_ms"] = max(0, now.Sub(job.StartedAt).Milliseconds())
+	}
+	if !job.WaitUntil.IsZero() {
+		payload["shell_wait_until"] = job.WaitUntil.UTC().Format(time.RFC3339Nano)
+	}
+}
+
+func (a *SessionActor) changeMailboxPhase(ctx context.Context, before *RuntimeState, phase ParentTurnPhase, reason string, wait *agentcoord.Decision) error {
 	var payload map[string]interface{}
 	err := a.updateState(ctx, func(state *RuntimeState) error {
 		if !state.WatchingMailbox() || state.Status != SessionIdle || state.HasPendingInteraction() ||
@@ -297,6 +344,9 @@ func (a *SessionActor) changeMailboxPhase(ctx context.Context, before *RuntimeSt
 			"reason":  reason,
 		}
 		annotateLogicalTurnPayload(payload, state.CurrentEpisodeID, state.TurnPhase)
+		if wait != nil {
+			annotateMailboxWait(payload, *wait, state.UpdatedAt)
+		}
 		return nil
 	})
 	if err == nil {

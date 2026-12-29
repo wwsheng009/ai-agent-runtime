@@ -125,7 +125,7 @@ func TestLocalMailboxPromotedShellGatesUntilReportConsumed(t *testing.T) {
 	host := &localChatRuntimeHost{AgentMailbox: mailbox, Background: manager}
 	relay.bind(host)
 	coordinator := agentcoord.NewParentCoordinator(mailbox)
-	coordinator.Required = localMailboxRequiredTasks(mailbox, nil, manager)
+	agentmailboxadapter.BindRequiredTasks(coordinator, nil, func() *background.Manager { return manager })
 	result, err := shelljob.Execute(ctx, shelljob.NewManagerRuntime(manager), shelljob.Request{
 		SessionID: "parent-1", Command: "echo promoted-shell", WaitTimeout: time.Nanosecond,
 	})
@@ -154,8 +154,9 @@ func TestLocalMailboxRequiredTasksIncludesRegisteredLightweightChild(t *testing.
 	mailbox := agentmailbox.NewMemoryStore()
 	require.NoError(t, mailbox.RegisterRequiredTask(ctx, "parent-1", "turn-1", "child-1"))
 
-	reader := localMailboxRequiredTasks(mailbox, nil, nil)
-	tasks, err := reader(ctx, "parent-1", "turn-1")
+	coordinator := agentcoord.NewParentCoordinator(mailbox)
+	agentmailboxadapter.BindRequiredTasks(coordinator, nil, nil)
+	tasks, err := coordinator.Required(ctx, "parent-1", "turn-1")
 	require.NoError(t, err)
 	require.Equal(t, []string{"child-1"}, tasks)
 }

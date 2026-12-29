@@ -33,7 +33,7 @@ func TestReportTerminalTeamMailboxFeedsParentMailboxAndTurnGate(t *testing.T) {
 	taskID := agentmailboxadapter.TeamTaskID(teamID)
 	require.NoError(t, mailbox.RegisterRequiredTask(ctx, parentID, "turn", taskID))
 	coordinator := agentcoord.NewParentCoordinator(mailbox)
-	coordinator.Required = localMailboxRequiredTasks(mailbox, nil, nil)
+	agentmailboxadapter.BindRequiredTasks(coordinator, nil, nil)
 
 	// Before the Team finishes, a required Team task keeps the parent turn open.
 	before, err := coordinator.TurnDecision(ctx, parentID, "turn")

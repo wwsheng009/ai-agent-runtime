@@ -11,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/subagentbatch"
 )
 
@@ -187,35 +188,15 @@ func (h *Handler) buildAPIParentCoordinator(mailbox agentmailbox.Store, store su
 	}
 	coordinator := agentcoord.NewParentCoordinator(mailbox)
 	coordinator.TaskIDs = apiMailboxTaskResolver(store)
-	coordinator.Required = func(ctx context.Context, parentSessionID, turnID string) ([]string, error) {
-		batchIDs, err := subagentbatch.ListRequiredTaskIDsForTurn(ctx, store, parentSessionID, turnID)
-		if err != nil {
-			return nil, err
+	agentmailboxadapter.BindRequiredTasks(coordinator, store, func() *background.Manager {
+		if h == nil {
+			return nil
 		}
-		jobIDs, err := h.requiredBackgroundJobIDs(ctx, parentSessionID, turnID)
-		if err != nil {
-			return nil, err
-		}
-		var childIDs []string
-		if required, ok := mailbox.(agentmailbox.RequiredTaskStore); ok && required != nil {
-			childIDs, err = required.ListRequiredTasks(ctx, parentSessionID, turnID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return mergeRequiredTaskIDs(batchIDs, jobIDs, childIDs), nil
-	}
+		h.backgroundMu.Lock()
+		defer h.backgroundMu.Unlock()
+		return h.backgroundManager
+	})
 	return coordinator
-}
-
-func (h *Handler) requiredBackgroundJobIDs(ctx context.Context, parentSessionID, turnID string) ([]string, error) {
-	if h == nil {
-		return nil, nil
-	}
-	h.backgroundMu.Lock()
-	manager := h.backgroundManager
-	h.backgroundMu.Unlock()
-	return agentmailboxadapter.RequiredJobIDs(ctx, manager, parentSessionID, turnID)
 }
 
 // purgeAgentMailboxSession removes one deleted parent session's mailbox only
@@ -308,22 +289,6 @@ func (h *Handler) purgeGenericAndChildReports(
 		}
 	}
 	return genericPurged, nil
-}
-
-func mergeRequiredTaskIDs(groups ...[]string) []string {
-	out := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, group := range groups {
-		for _, id := range group {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 func apiMailboxTaskResolver(store subagentbatch.BatchStore) agentcoord.TaskResolver {

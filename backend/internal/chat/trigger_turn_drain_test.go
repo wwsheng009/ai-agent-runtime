@@ -259,7 +259,8 @@ func TestExplicitSpawnDispatchRunsWithAutomaticDrainDisabled(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return historyContainsUserText(h.history(t), "run the original spawn prompt") &&
-			countEventType(h.events(t), EventTriggerTurnConsumed) == 1
+			countEventType(h.events(t), EventTriggerTurnConsumed) == 1 &&
+			findEventType(h.events(t), EventSessionEnd) != nil
 	}, 5*time.Second, 20*time.Millisecond)
 	require.False(t, historyContainsUserText(h.history(t), "[trigger_turn]"), "initial spawn prompt keeps its original body")
 	terminal := findEventType(h.events(t), EventSessionEnd)

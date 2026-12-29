@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/checkpoint"
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
@@ -4616,6 +4617,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			finalizedEpisodeID := ""
 			runEpisodeID := strings.TrimSpace(run.episodeID)
 			waiting, childAttention := false, false
+			var waitDecision agentcoord.Decision
 			if publishTerminal {
 				if !approvalDetached || terminalApproval {
 					// Persist FINALIZING before the tail check so a slow/retrying
@@ -4634,6 +4636,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 						logpkg.Warnf("parent turn gate unavailable: session=%s turn=%s error=%v", a.id, turnID, gateErr)
 					case !decision.Finalize && execErr == nil && result != nil && (result.WaitingForMailbox || result.Success):
 						waiting = true
+						waitDecision = decision
 						childAttention = len(decision.Attention) != 0
 						result.WaitingForMailbox = true
 						result.Output = ""
@@ -4769,6 +4772,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				eventType := "parent.turn.finalized"
 				if turnPhase == ParentTurnPhaseWaiting {
 					eventType = "parent.turn.waiting"
+					annotateMailboxWait(payload, waitDecision, time.Now())
 				} else if turnPhase == ParentTurnPhaseAttention {
 					eventType = "parent.turn.attention_required"
 					payload["reason"] = historyFailure

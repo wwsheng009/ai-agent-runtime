@@ -16,6 +16,7 @@ import (
 
 	stderrors "errors"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	runtimeexecution "github.com/wwsheng009/ai-agent-runtime/internal/execution"
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
@@ -490,7 +491,7 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 		delivery := " Read the result with job_output."
 		if execution.Required {
 			metadata["finalization_policy"] = "required"
-			delivery = " The parent turn requires this result. The mailbox will deliver it automatically."
+			delivery = fmt.Sprintf(" The mailbox will deliver the result automatically. After %s in background the turn may resume with a progress notice instead; the command is not killed. Do not restart it.", background.PromotedShellWaitBudget)
 		}
 		header := fmt.Sprintf("Command still running after %s; moved to background job %s.%s\n\n",
 			timeout, execution.JobID, delivery)
