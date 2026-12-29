@@ -2,7 +2,7 @@
 
 日期：2026-09-17  
 状态：**方案沉淀 / 现状基线**（采集、存储、列表、还原链路均已实现；本文档汇总设计决策、数据模型、配置与已知问题，作为后续演进（user-turn backtrack、统一 artifact 存储）的设计基线）  
-范围：`backend/internal/checkpoint`、`backend/internal/artifact`、`backend/internal/agent`（采集挂载）、`backend/internal/chat`（actor Rewind）、`backend/internal/api/skills`（HTTP API）、frontend checkpoint 面板
+范围：`backend/internal/checkpoint`、`backend/internal/artifact`、`backend/internal/agent`（采集挂载）、`backend/internal/chat`（actor Rewind）、`backend/internal/api/runtimeapi`（HTTP API）、frontend checkpoint 面板
 
 关联文档（docs/ 索引）：
 
@@ -69,7 +69,7 @@
 └──────────────────────────────┬─────────────────────────────────┘
                                ▼
 ┌────────────────────────────────────────────────────────────────┐
-│ HTTP API（api/skills/checkpoint_handlers.go）                   │
+│ HTTP API（api/runtimeapi/checkpoint_handlers.go）               │
 │   GET    /api/runtime/sessions/{id}/checkpoints                 │
 │   GET    /api/runtime/sessions/{id}/checkpoints/{id}/files      │
 │   POST   /api/runtime/sessions/{id}/checkpoints/{id}/preview    │
@@ -155,7 +155,7 @@
 
 ### 5.3 运行时注入
 
-- 服务端在创建 agent 时对每个 agent 执行 `a.ApplyCheckpointConfig(config.Checkpoint.Enabled, ...)`（`api/skills/handler.go:4876`）；
+- 服务端在创建 agent 时对每个 agent 执行 `a.ApplyCheckpointConfig(config.Checkpoint.Enabled, ...)`（`backend/internal/api/runtimeapi/handler.go`）；
 - `agent/checkpoint_manager.go` 中 `checkpointDisabled=true` → `GetCheckpointManager()` 返回 nil → 采集挂载点前置条件不成立；
 - `checkpoint.Manager.NewManager`（`checkpoint/manager.go:49`）带 lean 默认值：`MaxFileBytes=1MB`、`MaxDirectoryFiles=128`、`MaxDirectoryBytes=4MB`、`StoreMode=diff`、`ConversationSnapshot=false`、`MaxDiffBytes=64KB`、`MaxCheckpointsPerSession=50`。
 
@@ -202,7 +202,7 @@
 
 ## 8. 查询/列表链路
 
-- API：`GET /api/runtime/sessions/{id}/checkpoints?limit=&offset=`（`api/skills/checkpoint_handlers.go:109`）；
+- API：`GET /api/runtime/sessions/{id}/checkpoints?limit=&offset=`（`backend/internal/api/runtimeapi/checkpoint_handlers.go`）；
 - 活跃会话（在 session hub 中）→ `actor.ListCheckpoints`（`chat/actor.go:653`）→ `agent.GetArtifactStore().ListCheckpoints`；
 - 非活跃会话 → `openCheckpointReadService` 按 storePath 打开 artifact store 查询；
 - 列表 SQL（`artifact/store.go:753`）：`WHERE session_id=? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`，返回 summary（id/session_id/reason/message_count/created_at/metadata/provenance 等）；
@@ -219,7 +219,7 @@
 
 ### 9.2 确认还原
 
-`POST .../checkpoints/{id}/restore`（mode = `code` / `conversation` / `both`，`checkpoint_handlers.go:206-326`）：
+`POST .../checkpoints/{id}/restore`（mode = `code` / `conversation` / `both`，`backend/internal/api/runtimeapi/checkpoint_handlers.go`）：
 
 1. 要求会话在 hub 中，先 `acquireSessionLease` 拿会话租约（避免与正在运行的 web turn 冲突）；
 2. `actor.Rewind(checkpointID, mode)`（`chat/actor.go:1339 handleRewindTo`）：
@@ -263,7 +263,7 @@
 - `backend/internal/agent/checkpoint_manager.go` —— `GetCheckpointManager` / `GetCheckpointRestoreManager`
 - `backend/internal/artifact/store.go` —— SQLite store（schema v3-v5、ListCheckpoints:753、resolveLazyDSN:922）
 - `backend/internal/artifact/checkpoint_files.go` —— checkpoint_files 记录模型
-- `backend/internal/api/skills/checkpoint_handlers.go` —— HTTP API（list/files/preview/restore）
+- `backend/internal/api/runtimeapi/checkpoint_handlers.go` —— HTTP API（list/files/preview/restore）
 - `backend/internal/chat/actor.go:653-664, 1339-1433` —— ListCheckpoints / handleRewindTo / applyConversationRestore
 - `backend/internal/policy/tool_policy.go:410-475` —— 写工具判定（IsWriteLikeToolName / IsShellLikeToolName / HasMutationHints）
 - `backend/internal/config/manager.go:251-271, 448-455` —— ArtifactConfig / CheckpointConfig 默认值与校验

@@ -156,7 +156,7 @@ block”，由 `gapBeforeBlockLocked` 统一生成最多一个跨 cell 空行；
 数据流：`event → 更新/新增 cell（数据面）→ 标记 dirty → 合成 back buffer → diff → flush`。
 历史滚出：`cell finalize → insertHistoryLines(cell.DisplayLines(width)) → 从 viewport 顶部移除`。
 
-> **衔接（2026-08-02）**：上行的"数据面"指**渲染层内部**的 cell 状态（本页 P5 范围）；其**内容与身份来源**是上游统一编码器的 `RenderModel/ChangeSet`（`Item.ID` 即 cell 身份，`Item.Head` 即 cell 源内容，见 [unified-encoder-plan](./aicli-event-stream-rendering-order-unified-encoder-plan.md) 与 [render-model-spec](./aicli-event-stream-rendering-order-render-model-spec.md)）。事件不直接新增/更新 cell，先经编码器产出变更集，本页"更新/新增 cell"环节改为消费该变更集。
+> **衔接（2026-08-02）**：上行的"数据面"指**渲染层内部**的 cell 状态（本页 P5 范围）；其**内容与身份来源**是上游统一编码器的 `RenderModel/ChangeSet`（`Item.ID` 即 cell 身份，`Item.Head` 即 cell 源内容，见 [unified-encoder-plan](../../plan/aicli-event-stream-rendering-order-unified-encoder-plan.md) 与 [render-model-spec](../../plan/aicli-event-stream-rendering-order-render-model-spec.md)）。事件不直接新增/更新 cell，先经编码器产出变更集，本页"更新/新增 cell"环节改为消费该变更集。
 
 ---
 

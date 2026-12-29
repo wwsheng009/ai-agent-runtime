@@ -553,6 +553,8 @@ Go 特有注意点：
 
 ## 8. 落地清单（文件级）
 
+> **落地核对（2026-12-29）**：下述为设计阶段规划的理想子包布局；实际实现收敛在扁平包 `backend/internal/knowledge/`（含 `knowledge/lsp/` 子包）、`backend/internal/toolkit/tools/code_*.go`、`backend/internal/contextpack/knowledge_provider.go` 与 `backend/internal/api/runtimeapi/`，精确文件清单以 [`../06_implementation_index_and_guidance.md`](../06_implementation_index_and_guidance.md) §5 为准。
+
 **新增**
 
 - `backend/internal/knowledge/`（`doc.go`、`runtime.go`、`options.go`、`mode.go`）

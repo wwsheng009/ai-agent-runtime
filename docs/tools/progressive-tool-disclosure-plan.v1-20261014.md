@@ -1,5 +1,7 @@
 # 渐进式工具披露（Progressive Tool Disclosure）实施方案
 
+> **历史提案（v1，2026-10-14）**：本文保留为 v1 设计提案；后续工具面依赖暴露与现行实现请优先核对 `backend/internal/toolsurface/`、`backend/internal/toolschema/` 及 [`../plan/tool-surface-dependency-auto-exposure-design-20261029.md`](../plan/tool-surface-dependency-auto-exposure-design-20261029.md)。
+
 > 状态：设计提案（Draft）
 > 日期：2026-10-14
 > 参考项目：T-Auto/dsh-ops（Windows DSH 性能插件，其渐进式披露在自测 benchmark 中减少 97% token）

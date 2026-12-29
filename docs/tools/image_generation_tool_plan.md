@@ -1,10 +1,12 @@
 # Codex `image_generation` Tool 调研与落地方案
 
+> **历史调研方案（2026-04-25）**：图像生成工具及 Codex 原生能力已落地，本文保留为初始调研参考；现行用法与诊断口径请见 [`../aicli/tool_image_generate.md`](../aicli/tool_image_generate.md) 与 [`../codex/image-generation-capability-flow.md`](../codex/image-generation-capability-flow.md)。
+
 日期：2026-04-25
 
 ## 1. 目标
 
-目标是在 `ai-agent-runtime` 中补齐与参考项目 `E:\projects\ai\codex` 一致的 `image_generation` 能力，但范围限定为：
+目标是在 `ai-agent-runtime` 中补齐与参考项目 `codex` 一致的 `image_generation` 能力，但范围限定为：
 
 - 仅对 `codex` 协议启用。
 - 启用前必须通过 provider/model 能力约束。
@@ -14,7 +16,7 @@
 
 ## 2. 参考项目结论
 
-参考仓库：`E:\projects\ai\codex\codex-rs`
+参考仓库：`codex/codex-rs`（外部参考仓库）
 
 ### 2.1 `image_generation` 不是 function tool
 

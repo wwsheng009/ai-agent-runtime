@@ -357,7 +357,7 @@ DoD（完成判据）：① 零迁移即可读写三表；② 同 target 重复�
   3. LSP 进程管理：启动 / 崩溃 / 超时 / 内存上限 / 僵尸回收；Windows 优先验证。
   4. adapter / parser 版本参与 `stable_key` 与 `confidence`；版本变化触发 `full_rebuild_on_adapter_change`。
   5. 离线模式：无 LSP 时仍可 search / symbol / file / 基本图。
-- **文件落点**：新增 `knowledge/adapter.go`、`adapter_treesitter.go`、`adapter_lsp.go`、`indexer_deep.go`、`testdata/golden/`，以及 `knowledge/lsp/` 子包；`supplement/05` §8 给出集成点（`internal/acp/`、`cmd/runtime-server/main.go` 等）。
+- **文件落点**：新增 `knowledge/adapter.go`、`adapter_treesitter.go`、`adapter_lsp.go`、`golden_test.go`、`golden_lsp_live_test.go`（原规划 `indexer_deep.go` / `testdata/golden/` 收敛为按需语义通道与编译期真值测试），以及 `knowledge/lsp/` 子包；`supplement/05` §8 给出集成点（`internal/acp/`、`cmd/runtime-server/main.go` 等）。
 - **验收门槛**：Go 仓库 definition / references 精度 ≥ 90%、召回 ≥ 85%（golden set，人工标注 ≥ 200 条）；LSP 崩溃 100% 降级不阻断 agent；进程数 ≤ `lsp.max_processes`；内存 ≤ `lsp.memory_limit_mb`；关闭 adapter 后 builtin 仍可用。
 - **回滚**：关闭 adapter，退回 builtin。
 - **状态**：✅ **实现完成（2026-09-30）**。
@@ -383,7 +383,7 @@ DoD（完成判据）：① 零迁移即可读写三表；② 同 target 重复�
   4. GC：`deleted_at` 超过 30 天或 N 个版本的符号 / 文件清理；DB 超过 `max_db_size_mb` 时触发。
   5. 增量 vs 全量等价性测试：固定样本仓库，编辑 N 次后比较增量索引与全量重建结果。
   6. schema 迁移 + 版本拒绝（新 DB 不被旧代码打开）。
-- **文件落点**：新增 `knowledge/change.go`、`equivalence_test.go`；修改 `owner.go`、`migrate/*`、`events`。
+- **文件落点**：新增 `knowledge/change_{git,queue,scan,sync,watch}.go`、`index_paths_test.go`、`acceptance_phase5_test.go`（原规划 `change.go`、`equivalence_test.go` 按职责拆分）；修改 `owner.go`、`migrate/*`、`events`。
 - **验收门槛**：agent 连续编辑 100 次后，增量索引与全量重建 diff = 0；外部 `git checkout` 后 stale 判定正确率 100%（样本 ≥ 50 次）；锁等待 p95 < 50ms、锁重试失败率 < 0.1%；双实例同开同一 workspace，后到者正确降级只读，无锁死。
 - **回滚**：关闭 watcher，退回显式 `knowledge.reindex`。
 - **状态**：**实现侧收口 + 真实会话 E2E 完成（切片 1–8，2026-10-01）** —— 交付 1（**三类变更源**：edit hook 全链 + git/stat 外部校正 + fsnotify 可选源）、交付 2（debounce + 串行队列）、交付 3（**版本向量参与复用判定三处口径一致**：索引侧代次化缓存 + 判定点校正 + `#pending` 标记；判定侧与注入侧对未稳定 token 一律 fail-closed）、交付 4（GC）、交付 5（增量 vs 全量等价性）、交付 6（迁移版本拒绝，双向）、**R12 第三段**（库损坏留证重建 + 重建期降级）、**三项验收门槛的可复现化**与**真实会话远程 E2E**（见 [`reports/phase5_real_session_e2e_report.md`](reports/phase5_real_session_e2e_report.md)）全部落地；剩余仅 on-mode A/B（≥20 任务）与端到端 p95 统计门槛（测量轮）。
@@ -523,7 +523,7 @@ Phase 3 (Code API / 工具面)  ◄────────────  Phase 5
 | `backend/internal/knowledge/telemetry.go` | 指标埋点（写入 `usageledger`） | 0/1 |
 | [indexer_test.go](../../backend/internal/knowledge/indexer_test.go) | 索引测试 | 1 |
 | [index_paths_test.go](../../backend/internal/knowledge/index_paths_test.go)、[acceptance_phase5_test.go](../../backend/internal/knowledge/acceptance_phase5_test.go) | 增量与全量等价性测试 | 5 |
-| `backend/internal/knowledge/testdata/golden/` | golden set（符号 / 引用标注） | 4 |
+| [golden_test.go](../../backend/internal/knowledge/golden_test.go)、[golden_lsp_live_test.go](../../backend/internal/knowledge/golden_lsp_live_test.go) | golden set 验证（编译级真值 + LSP live；原规划 `testdata/golden/` 未单拆目录） | 4 |
 | `backend/internal/contextpack/knowledge_provider.go` | `knowledge.Provider` | 6 |
 | `backend/internal/toolkit/tools/code_search.go` | `code.search` | 3 |
 | `backend/internal/toolkit/tools/code_inspect.go` | `code.inspect` | 3 |
@@ -536,7 +536,7 @@ Phase 3 (Code API / 工具面)  ◄────────────  Phase 5
 | `docs/knowledge_Layer/adr/0001..0007-*.md` | 7 条初始决策 | 0 |
 | `docs/knowledge_Layer/06_implementation_index_and_guidance.md` | **本文** | 0 |
 
-> 2026-09-29 落盘核对：原预测的 `indexer_light.go` / `query.go` / `knowledge_test.go` 未单独成文件（功能分别在 `indexer.go`、`store_sqlite_read.go`、各 `*_test.go`）；Phase 1 实际新增 `store_sqlite_fts.go`、`activation.go`、`shadow.go`、`jobs.go`、`lockwait.go`、`status.go`、`migrations/0002_file_soft_delete.sql`。
+> 2026-09-29 / 2026-12-29 落盘核对：原预测的 `indexer_light.go` / `indexer_deep.go` / `query.go` / `change.go` / `knowledge_test.go` / `equivalence_test.go` / `testdata/golden/` 未单独成文件或已按职责拆分（功能分别在 `indexer.go`、`knowledge.go`、`store_sqlite_read.go`、`change_{git,queue,scan,sync,watch}.go`、`indexer_test.go`、`index_paths_test.go`、`acceptance_phase5_test.go`、`golden_test.go`、`golden_lsp_live_test.go`）；实际另新增 `store_sqlite_fts.go`、`store_sqlite_gc.go`、`activation.go`、`shadow.go`、`jobs.go`、`lockwait.go`、`status.go`、`gc.go`、`recovery.go` 及 `migrations/0001..0005_*.sql`。
 
 ### 5.2 修改
 

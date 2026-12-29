@@ -16,8 +16,8 @@
 - 渲染面长期终局：[aicli-tui-unified-render-architecture-refactor-plan.md](./aicli-tui-unified-render-architecture-refactor-plan.md)（§6 事件/事务/排序规则消费 `ChangeSet` 与 `Item.ID/Seq`）
 - 渲染引擎模块：[aicli-tui-render-engine-module-design.md](./aicli-tui-render-engine-module-design.md)（§3.1 数据流：状态生产者 → 编码器 → RenderEngine）
 - 内容渲染 IR：[aicli-ui-ux-rendering-codex-reference-plan.md](./aicli-ui-ux-rendering-codex-reference-plan.md)（§6 `Renderable` 消费 `Item.Head`）
-- 渲染面/数据面隔离历史：[aicli-tui-render-data-plane-codex-migration-plan.md](./aicli-tui-render-data-plane-codex-migration-plan.md)（数据面产生端收敛）
-- 早期 UI 组件化与交互阶段规划：[aicli-ui-refactor-codex-inspired-plan.md](./aicli-ui-refactor-codex-inspired-plan.md)（其"事件驱动与限频刷新"的事件源由本方案编码器供给，只负责何时重绘）
+- 渲染面/数据面隔离历史：[aicli-tui-render-data-plane-codex-migration-plan.md](../archive/plan/aicli-tui-render-data-plane-codex-migration-plan.md)（数据面产生端收敛）
+- 早期 UI 组件化与交互阶段规划：[aicli-ui-refactor-codex-inspired-plan.md](../archive/plan/aicli-ui-refactor-codex-inspired-plan.md)（其"事件驱动与限频刷新"的事件源由本方案编码器供给，只负责何时重绘）
 
 ## 1. 背景与问题
 

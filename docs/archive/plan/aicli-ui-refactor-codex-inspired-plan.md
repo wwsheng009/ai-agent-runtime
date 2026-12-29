@@ -10,7 +10,7 @@
 - owned viewport、ActiveBand、history handoff 与 P5.6 gap：`docs/plan/aicli-tui-p5-owned-viewport-design.md`；
 - Scene、single physical writer、CommandResult、fullscreen lease 与长期删除计划：`docs/plan/aicli-tui-unified-render-architecture-refactor-plan.md`；
 - 主界面/scrollback/`Ctrl+T` transcript pager 的渲染模式与后续实施：`docs/plan/aicli-tui-transcript-overlay-renderer-mode-plan.md`；
-- 数据面统一编码器（事件 → 有序带身份 RenderModel/ChangeSet）：`docs/plan/aicli-event-stream-rendering-order-unified-encoder-plan.md`（含配套 [渲染模型规格](./aicli-event-stream-rendering-order-render-model-spec.md)、[编码器接口设计](./aicli-event-stream-rendering-order-event-encoder-api-design.md)、[迁移路线图](./aicli-event-stream-rendering-order-migration-roadmap.md)）。本文中的"事件驱动与限频刷新"只负责**何时重绘**；内容**位置/身份/因果**由编码器决定。
+- 数据面统一编码器（事件 → 有序带身份 RenderModel/ChangeSet）：`docs/plan/aicli-event-stream-rendering-order-unified-encoder-plan.md`（含配套 [渲染模型规格](../../plan/aicli-event-stream-rendering-order-render-model-spec.md)、[编码器接口设计](../../plan/aicli-event-stream-rendering-order-event-encoder-api-design.md)、[迁移路线图](../../plan/aicli-event-stream-rendering-order-migration-roadmap.md)）。本文中的"事件驱动与限频刷新"只负责**何时重绘**；内容**位置/身份/因果**由编码器决定。
 
 > 本文保留 2026-05 阶段的组件、popup/composer/input 设计背景。下述“当前实施进度”是当时快照，其中关于 debug/direct output、legacy 菜单和 surface-aware 输出的描述不能替代 2026-07 的 direct-writer 审计与统一架构强不变量。
 
@@ -382,7 +382,7 @@ type Renderable interface {
 - 所有状态变更只修改内存 UI state，然后请求绘制。
 - 高频事件限频合并。
 
-> **衔接（2026-08-02）**：本小节管的是"事件 → 重绘请求"的**调度面**；内容在屏幕上的**位置与身份**不由本层决定。LLM/工具事件应先经统一编码器（`EventEncoder.Encode` → `ChangeSet`，见 [统一渲染编码器方案](./aicli-event-stream-rendering-order-unified-encoder-plan.md)），本层以编码器输出的有序模型/变更集为输入请求重绘——事件循环不直接消费原始 delta 决定渲染位置。
+> **衔接（2026-08-02）**：本小节管的是"事件 → 重绘请求"的**调度面**；内容在屏幕上的**位置与身份**不由本层决定。LLM/工具事件应先经统一编码器（`EventEncoder.Encode` → `ChangeSet`，见 [统一渲染编码器方案](../../plan/aicli-event-stream-rendering-order-unified-encoder-plan.md)），本层以编码器输出的有序模型/变更集为输入请求重绘——事件循环不直接消费原始 delta 决定渲染位置。
 
 建议文件：
 

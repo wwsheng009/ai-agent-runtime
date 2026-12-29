@@ -1,5 +1,7 @@
 # Team 产品闭环实施文档
 
+> **历史实施计划（2026-11-22）**：本文为阶段性工程拆解记录；Team 当前产品边界、真实交付状态矩阵与现行架构请以 [`../architecture/team-architecture.md`](../architecture/team-architecture.md) 为准。
+
 - **日期**：2026-11-22
 - **状态**：工程实施计划（未表示已实现）
 - **基线方案**：[`../plan/team-product-closure-and-usage-plan-20261122.md`](../plan/team-product-closure-and-usage-plan-20261122.md)

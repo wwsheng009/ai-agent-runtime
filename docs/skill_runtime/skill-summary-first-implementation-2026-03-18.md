@@ -1,5 +1,7 @@
 # Skill Summary-First 实现状态
 
+> **历史实现快照（2026-03-18）**：本文记录早期 summary-first / lazy-load 迁移阶段状态；当前 skill runtime 契约与用法请以 [`README.md`](./README.md) 与 [`aicli_skills_usage.md`](./aicli_skills_usage.md) 为准。
+
 Date: 2026-03-18
 Scope: 当前仓库 `skill runtime` 的 summary-first / lazy-load 实现状态
 

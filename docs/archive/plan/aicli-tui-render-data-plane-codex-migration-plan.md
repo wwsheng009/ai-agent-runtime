@@ -11,17 +11,17 @@
 并给出参考 Codex TUI 的分阶段迁移路径：
 
 - 上位计划：[aicli-ui-refactor-codex-inspired-plan.md](./aicli-ui-refactor-codex-inspired-plan.md)
-- 渲染专题：[aicli-ui-ux-rendering-codex-reference-plan.md](./aicli-ui-ux-rendering-codex-reference-plan.md)
-- 实施审查：[aicli-ui-rendering-implementation-review.md](./aicli-ui-rendering-implementation-review.md)
-- 数据解耦：[aicli-chat-session-messages-decouple-plan.md](./aicli-chat-session-messages-decouple-plan.md)
+- 渲染专题：[aicli-ui-ux-rendering-codex-reference-plan.md](../../plan/aicli-ui-ux-rendering-codex-reference-plan.md)
+- 实施审查：[aicli-ui-rendering-implementation-review.md](../../plan/aicli-ui-rendering-implementation-review.md)
+- 数据解耦：[aicli-chat-session-messages-decouple-plan.md](../../plan/aicli-chat-session-messages-decouple-plan.md)
 - P5 当前实施真相：[aicli-tui-p5-owned-viewport-design.md](./aicli-tui-p5-owned-viewport-design.md)
-- 长期架构基线：[aicli-tui-unified-render-architecture-refactor-plan.md](./aicli-tui-unified-render-architecture-refactor-plan.md)
-- transcript pager、渲染模式和 scrollback handoff 实施：[aicli-tui-transcript-overlay-renderer-mode-plan.md](./aicli-tui-transcript-overlay-renderer-mode-plan.md)
-- 数据面产生端收敛（事件 → 有序带身份模型，统一编码器）：[aicli-event-stream-rendering-order-unified-encoder-plan.md](./aicli-event-stream-rendering-order-unified-encoder-plan.md) 及配套 [render-model-spec](./aicli-event-stream-rendering-order-render-model-spec.md)、[event-encoder-api-design](./aicli-event-stream-rendering-order-event-encoder-api-design.md)、[migration-roadmap](./aicli-event-stream-rendering-order-migration-roadmap.md)
+- 长期架构基线：[aicli-tui-unified-render-architecture-refactor-plan.md](../../plan/aicli-tui-unified-render-architecture-refactor-plan.md)
+- transcript pager、渲染模式和 scrollback handoff 实施：[aicli-tui-transcript-overlay-renderer-mode-plan.md](../../plan/aicli-tui-transcript-overlay-renderer-mode-plan.md)
+- 数据面产生端收敛（事件 → 有序带身份模型，统一编码器）：[aicli-event-stream-rendering-order-unified-encoder-plan.md](../../plan/aicli-event-stream-rendering-order-unified-encoder-plan.md) 及配套 [render-model-spec](../../plan/aicli-event-stream-rendering-order-render-model-spec.md)、[event-encoder-api-design](../../plan/aicli-event-stream-rendering-order-event-encoder-api-design.md)、[migration-roadmap](../../plan/aicli-event-stream-rendering-order-migration-roadmap.md)
 
 > 本文保留 P1–P5 的迁移动机、Codex 对照与阶段历史。当前 owned viewport、ActiveBand、history handoff 和 P5.6 gap 行为以 P5 专项文档为准；跨模块的 Scene/Presenter、single physical writer、CommandResult、fullscreen lease 和删除计划以统一长期架构文档为准。
 
-参考实现：`E:\projects\ai\codex\codex-rs\tui`（Rust + ratatui + crossterm）。
+参考实现：外部参考仓库 `codex/codex-rs/tui`（Rust + ratatui + crossterm）。
 
 本文不重复上述文档已覆盖的颜色/主题/Markdown/事件建模等内容，只处理
 “已定稿历史被终端布局补偿污染”“块间空行由脆弱状态机推断”“回放复用实时写入路径”
@@ -73,7 +73,7 @@ Codex 用“保留式 viewport 差分 + 原生 scrollback 不可变提交 + cell
    而是 `ThreadHistoryBuilder.handle_event`（`thread_history.rs:321-385`）把全部
    EventMsg 编码为带 `id` 的 `ThreadItem`（append/upsert 幂等），`transcript`
    只消费编码后的有序模型。本项目对应机制见
-   [unified-encoder-plan](./aicli-event-stream-rendering-order-unified-encoder-plan.md)：
+   [unified-encoder-plan](../../plan/aicli-event-stream-rendering-order-unified-encoder-plan.md)：
    数据面（transcript/历史）的产生端应收敛为统一编码器输出，事件不得旁路直写。
 
 ## 3. 当前架构差距映射

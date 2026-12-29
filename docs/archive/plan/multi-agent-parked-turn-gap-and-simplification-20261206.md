@@ -1,10 +1,10 @@
 # 多 Agent 托管 Turn：缺口清单与简化方案
 
-> **已冻结（2026-12-07）**：状态与恢复机制的后续设计以 [agent-turn-state-architecture-20261207.md](agent-turn-state-architecture-20261207.md) 和 [agent-turn-state-implementation-20261207.md](agent-turn-state-implementation-20261207.md) 为准。本文的 §12 迁移步骤不再执行；保留为缺口记录。
+> **已冻结（2026-12-07）**：状态与恢复机制的后续设计以 [agent-turn-state-architecture-20261207.md](../../plan/agent-turn-state-architecture-20261207.md) 和 [agent-turn-state-implementation-20261207.md](../../plan/agent-turn-state-implementation-20261207.md) 为准。本文的 §12 迁移步骤不再执行；保留为缺口记录。
 
 - 日期：2026-12-06
 - 状态：已被新架构文档取代
-- 关联：[多 Agent 架构与 parked 根因分析](../analysis/multi-agent-parked-turn-architecture-20261206.md)
+- 关联：[多 Agent 架构与 parked 根因分析](../../analysis/multi-agent-parked-turn-architecture-20261206.md)
 
 ---
 

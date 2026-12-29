@@ -1128,6 +1128,8 @@ docs/knowledge_Layer/
 
 ### C.1 新增（v1 范围）
 
+> **落地核对（2026-12-29）**：下表保留立项时的规划落点；实际落地时 `indexer_light.go`/`indexer_deep.go`/`query.go`/`change.go`/`knowledge_test.go`/`equivalence_test.go`/`testdata/golden/` 分别收敛为 `indexer.go`、`knowledge.go`、`store_sqlite_read.go`、`change_{git,queue,scan,sync,watch}.go`、`indexer_test.go`、`index_paths_test.go`、`acceptance_phase5_test.go`、`golden_test.go`、`golden_lsp_live_test.go`，实际索引见 [`06_implementation_index_and_guidance.md`](./06_implementation_index_and_guidance.md) §5。
+
 | 路径 | 用途 | Phase |
 |---|---|---|
 | `backend/internal/knowledge/models.go` | `FileRecord`/`SymbolRecord`/`RefRecord`/`IndexStatus`/`Plan` 等 | 0 |

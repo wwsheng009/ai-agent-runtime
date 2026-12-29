@@ -10,7 +10,7 @@
 
 - owned 渲染状态/effect 收敛：[aicli-tui-owned-render-simplification-plan.md](./aicli-tui-owned-render-simplification-plan.md)；
 - 施工顺序和门禁：[aicli-tui-owned-render-simplification-implementation-guide.md](./aicli-tui-owned-render-simplification-implementation-guide.md)；
-- transcript/Scene 数据面：[aicli-tui-render-data-plane-codex-migration-plan.md](./aicli-tui-render-data-plane-codex-migration-plan.md)；
+- transcript/Scene 数据面：[aicli-tui-render-data-plane-codex-migration-plan.md](../archive/plan/aicli-tui-render-data-plane-codex-migration-plan.md)；
 - 内容 `Document -> Block -> Line -> Span` 渲染：[aicli-ui-ux-rendering-codex-reference-plan.md](./aicli-ui-ux-rendering-codex-reference-plan.md)。
 
 ---

@@ -7,7 +7,7 @@
 关联文档：
 
 - 实施审查与内容渲染剩余风险：[aicli-ui-rendering-implementation-review.md](./aicli-ui-rendering-implementation-review.md)；
-- owned viewport 当前实现：[aicli-tui-p5-owned-viewport-design.md](./aicli-tui-p5-owned-viewport-design.md)；
+- owned viewport 当前实现：[aicli-tui-p5-owned-viewport-design.md](../archive/plan/aicli-tui-p5-owned-viewport-design.md)；
 - Scene、single screen owner、事务式 frame 与长期验收：[aicli-tui-unified-render-architecture-refactor-plan.md](./aicli-tui-unified-render-architecture-refactor-plan.md)。
 - 主界面/scrollback/`Ctrl+T` transcript pager 的 RendererMode 与实施顺序：[aicli-tui-transcript-overlay-renderer-mode-plan.md](./aicli-tui-transcript-overlay-renderer-mode-plan.md)。
 
@@ -27,7 +27,7 @@
 
 ## 1. 文档定位
 
-本文是 [aicli-ui-refactor-codex-inspired-plan.md](./aicli-ui-refactor-codex-inspired-plan.md) 的渲染专题方案。
+本文是 [aicli-ui-refactor-codex-inspired-plan.md](../archive/plan/aicli-ui-refactor-codex-inspired-plan.md) 的渲染专题方案。
 
 已有计划主要解决终端输出所有权、fixed-bottom surface、composer、popup、输入事件和帧渲染演进；本文聚焦另一条相互独立但必须协同的主线：
 

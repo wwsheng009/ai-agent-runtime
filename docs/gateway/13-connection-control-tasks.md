@@ -2,7 +2,7 @@
 
 > 上游：[12-connection-control.md](./12-connection-control.md)（设计）、[02-architecture.md](./02-architecture.md)、[06-implementation-plan.md](./06-implementation-plan.md)
 > 本文把 [12](./12-connection-control.md) 拆成**文件级、可勾选**的实现任务：改动点 + 测试点 + 验收。
-> 路径均基于当前仓库真实结构。
+> **2026-12-29 落地路径核对**：本清单编写于实施前，实际落地文件名已收敛为 `backend/internal/gateway/agent/{agent,config,control,protocol,state,status,tunnel}.go`、`backend/cmd/aicli/commands/{chat_gateway_command,chat_gateway_config,chat_gateway_host}.go`、`backend/internal/api/runtimeapi/gateway_handlers.go` 等（下表保留原任务拆解并在对应项注明实际落点）。
 
 ---
 
@@ -38,7 +38,7 @@
 
 | # | 文件 | 改动 | 测试 |
 |---|------|------|------|
-| 2.1 | `backend/cmd/aicli/commands/chat_gateway.go`（新） | `/gateway` 命令实现：`status/connect/disconnect/reconnect/url/enable/disable/help`；输出见 [12](./12-connection-control.md) §4.2 | `chat_gateway_test.go`：各子命令、缺配置报错、错误态文案 |
+| 2.1 | `backend/cmd/aicli/commands/chat_gateway_command.go`（原计划 `chat_gateway.go`；配套 `chat_gateway_config.go`、`chat_gateway_host.go`） | `/gateway` 命令实现：`status/connect/disconnect/reconnect/url/enable/disable/help`；输出见 [12](./12-connection-control.md) §4.2 | `chat_gateway_command_test.go` / `chat_gateway_config_test.go`：各子命令、缺配置报错、错误态文案 |
 | 2.2 | `backend/cmd/aicli/commands/chat_slash_command_catalog.go` | 注册 `/gateway` 条目（帮助/别名/参数说明） | 既有 catalog 测试回归（补全列表含 `/gateway`） |
 | 2.3 | `backend/cmd/aicli/commands/chat_slash_argument_completion.go` | `/gateway` 子命令补全（`status/connect/...`） | 补全测试：子命令候选正确 |
 | 2.4 | `backend/cmd/aicli/commands/chat_busy_command_policy.go` | 忙时策略：`/gateway status|url` 允许忙时（只读）；`connect|disconnect|enable|disable|reconnect` 非忙时 | 忙时策略测试（I/S 档） |
@@ -58,7 +58,7 @@
 |---|------|------|------|
 | 3.1 | `backend/internal/api/runtimeapi/gateway_handlers.go`（新） | `GetGatewayStatus` / `ConnectGateway` / `DisconnectGateway` / `ReconnectGateway` / `GetGatewayConfig` / `UpdateGatewayConfig`；错误统一信封；`token` 不回传 | `gateway_handlers_test.go`：状态/连断/配置、令牌脱敏、非本机写被拒 |
 | 3.2 | `backend/internal/api/runtimeapi/handler.go` | `registerGatewayRoutes(runtimeRouter)`，注册 `/gateway/*`（对齐 `/config/agent/max-steps` 风格，`handler.go:980`） | 路由注册测试（路径+方法） |
-| 3.3 | `backend/internal/runtimeserver/gateway_config.go`（新） | 配置段 `gateway` 的读写与持久化（复用现有配置文档服务/写入锁）；`auto_connect` 语义 | 配置读写/分层合并测试 |
+| 3.3 | 配置段 `gateway` 持久化（原计划 `backend/internal/runtimeserver/gateway_config.go`，实际随 `runtimeapi/gateway_handlers.go` 与配置层收口） | 配置段 `gateway` 的读写与持久化（复用现有配置文档服务/写入锁）；`auto_connect` 语义 | 配置读写/分层合并测试 |
 | 3.4 | `backend/internal/runtimeserver/service_api.go`（或 app 装配） | 启动时按配置创建并 `Connect` `agent.Controller`；`shutdown` 时 `Disconnect` | 启动/停止装配测试 |
 | 3.5 | `backend/cmd/runtime-server/main.go` | 注入 `agent.Controller` 到 handler；`--gateway*` flag 透传 | 启动测试（配置启用→自动连接；未配置→disabled） |
 

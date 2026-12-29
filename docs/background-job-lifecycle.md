@@ -1,7 +1,7 @@
 # 后台作业生命周期优化方案（历史提案）
 
 > 本文保留 2026-09-28 的排障证据和当时的方案。下文缺口按原始调查时点理解。
-> 当前 [作业模型](../backend/internal/background/types.go)和[存储实现](../backend/internal/background/store.go)已支持所有权、排队截止时间、状态版本及 `expired`、`interrupted`、`abandoned` 等状态。详见 [P0 实施记录](plan/background-jobs-p0-plan-20260928.md)和[运行 API](skill_runtime/runtime_operations_api.md#background-jobs)。其他提案目标仍需逐项核对。
+> 当前 [作业模型](../backend/internal/background/types.go)和[存储实现](../backend/internal/background/store.go)已支持所有权、排队截止时间、状态版本及 `expired`、`interrupted`、`abandoned` 等状态。详见 [P0 实施记录](archive/plan/background-jobs-p0-plan-20260928.md)和[运行 API](skill_runtime/runtime_operations_api.md#background-jobs)。其他提案目标仍需逐项核对。
 > 背景：多个 aicli 实例共享同一个 `background.sqlite`，出现「任务排队数天不执行」「aicli 一启动就全量恢复」「取消后自动复活」「孤儿进程占端口」等问题。
 
 ---

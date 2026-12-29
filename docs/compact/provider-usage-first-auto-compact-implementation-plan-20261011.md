@@ -1,5 +1,7 @@
 # Provider 用量优先的上下文计量与自动压缩触发 实施方案
 
+> **历史专项实施方案（2026-10-11）**：相关改动已并入主线，本文保留作为设计依据与事故溯源记录；现行上下文压缩总览与配置口径见 [`README.md`](./README.md) 与 [`../plan/aicli-request-progress-20261229.md`](../plan/aicli-request-progress-20261229.md)。
+
 - 日期：2026-10-11
 - 事故样本：`session_20261011081831_m6tv296u`（runtime-server，262K 窗口，146 步长回合最终被 provider 以 400 拒绝）
 - 关联文档：`docs/compact/README.md`（Auto Compact 实施方案，其中已声明"ctx used 由 provider usage 确认"的设计口径）

@@ -22,6 +22,10 @@ Recommended entry points:
   - aicli 权限手册：一分钟快速版（五种模式 + 最常用 5 条规则）→ 规则语法参考（命令/路径/域名/参数/工具名 specifier 与锚点）→ 决策阶梯（11 级流水线、规则管不到的根/主目录断路器、敏感写、外部目录门）→ 常用 recipes（只读 git、推送前确认、lockfile、`.git/`、CI `dont_ask`、`--add-dir`、三层分层写法）→ 审批与记忆（remember 作用域/grants/拒绝反馈/按需解释）→ 已知限制；项目文件 schema 与合并语义互链 `docs/product/project-permissions.md`。
 - [exec.md](./exec.md)
   - Headless `aicli exec` usage, JSON/JSONL output contracts, session resume, code review, schema validation, config overrides, exit codes, and CI examples.
+- [interactive-mode.md](./interactive-mode.md)
+  - 交互模式使用指南：启动入口、快捷键、输入区编辑、审批/问答卡片与日常操作。
+- [plan-mode.md](./plan-mode.md)
+  - Plan 模式手册：只读规划、计划审阅与切回执行模式的工作流。
 - [session-export-import.md](./session-export-import.md)
   - Session export/import manual: `aicli export` formats (`--full` JSON vs `--body` / `--tools` / `--trace` Markdown), the full-JSON envelope (`version` / `stats` / `session`), and `aicli import` semantics — original ID and user by default, never-overwrite on ID conflict (`--new-id` keeps both), unaddressable-ID rejection, write normalization (createdAt kept, updatedAt refreshed, expiresAt dropped, duplicate message identities reminted), read-back verification, exit codes, JSON summary contract, and troubleshooting.
 - [cross-agent-session-transfer.md](./cross-agent-session-transfer.md)
@@ -55,6 +59,10 @@ Recommended entry points:
   - Windows 7 end-user installation, shared user config and session database, Win7 runtime settings, console/IME modes, and troubleshooting.
 - [windows7-build.md](./windows7-build.md)
   - Developer build and verification recipe for the Go 1.21.4 `win7compat` binaries and release bundle.
+- [windows7-compat-internals.md](./windows7-compat-internals.md)
+  - Windows 7 兼容层实现细节与构建约束参考。
+- [envd-selfhost-deploy.md](./envd-selfhost-deploy.md)
+  - `envd` 自托管部署与配置指南。
 
 Related runtime docs:
 

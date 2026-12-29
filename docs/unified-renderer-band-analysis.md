@@ -1,5 +1,7 @@
 # aicli chat 统一渲染器：Active Band 丢失问题分析
 
+> **历史排障快照（已收录至 [历史索引](./archive/README.md)）**：本文记录某轮渲染器 Active Band 丢失问题的根因排查；现行渲染架构与诊断入口请以 [`architecture/aicli-tui-renderer-architecture-design.md`](./architecture/aicli-tui-renderer-architecture-design.md) 与 [`aicli/debug-chat-status.md`](./aicli/debug-chat-status.md) 为准。
+
 > 目标：梳理「统一界面渲染器」的完整处理逻辑，定位「active band 内容有时不进入统一渲染器、重启后恢复」这一间歇性 bug 的根因候选，并对照最近变更提交。
 > 范围：`backend/cmd/aicli`（`chat_ui_actor.go` / `chat_runtime_events.go` / `chat_interaction.go` / `ui/controller*.go` / `ui/app_layout.go` / `ui/app_screen_layout.go` / `ui/controller_state.go`）。
 

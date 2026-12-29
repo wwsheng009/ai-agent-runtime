@@ -1,11 +1,11 @@
 # 09 · 公网边缘防护设计（参考 ai-gateway Edge 安全）
 
 > 上游：[04-security.md](./04-security.md)、[02-architecture.md](./02-architecture.md)
-> 参考来源：外部项目 `E:\projects\ai\ai-gateway` 的安全设计——
-> `docs/plan/gateway-edge-traffic-attack-protection-analysis-plan-20260521.md`、
-> `docs/plan/gateway-edge-security-protection-implementation-tracking-20260521.md`、
-> `docs/plan/auth-security-hardening-plan-20260612.md`、
-> `docs/plan/gateway-edge-security-attack-runbook-20260521.md`。
+> 参考来源：外部仓库 `ai-gateway`（非本仓库文件）的安全设计文档——
+> `ai-gateway:docs/plan/gateway-edge-traffic-attack-protection-analysis-plan-20260521.md`、
+> `ai-gateway:docs/plan/gateway-edge-security-protection-implementation-tracking-20260521.md`、
+> `ai-gateway:docs/plan/auth-security-hardening-plan-20260612.md`、
+> `ai-gateway:docs/plan/gateway-edge-security-attack-runbook-20260521.md`。
 > 本文把这些经验落到 **aicli-gateway（外网会话网关）** 的公网入口层，并明确**借用/不借用**。
 
 ---

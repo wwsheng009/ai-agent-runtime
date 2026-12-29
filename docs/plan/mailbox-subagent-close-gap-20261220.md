@@ -6,7 +6,7 @@
 > 关联文档：
 > - [Agent 邮箱协作架构 v2](../architecture/agent-mailbox-coordination-v2.md)
 > - [Agent 邮箱协作实施方案](agent-mailbox-coordination-implementation-20261213.md)
-> - [多 Agent 托管 Turn：缺口清单与简化方案](multi-agent-parked-turn-gap-and-simplification-20261206.md)
+> - [多 Agent 托管 Turn：缺口清单与简化方案](../archive/plan/multi-agent-parked-turn-gap-and-simplification-20261206.md)
 
 ## 0. 结论（TL;DR）
 

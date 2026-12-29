@@ -56,7 +56,7 @@ aicli --profile solo       # 启动聊天，记住本工作区的选择
    - [../multi-agents/profile/aicli_profile_loading_flow.md](../multi-agents/profile/aicli_profile_loading_flow.md)（早期加载流程）
    - [../aicli/profiles.md](../aicli/profiles.md)（面向用户的快速指南，字段与命令的最短路径）
    - [../plan/profile-scenario-implementation-plan-20260924.md](../plan/profile-scenario-implementation-plan-20260924.md)（FR/批次/验收口径）
-   - [../plan/profile-scenario-context-pruning-plan-20260924.md](../plan/profile-scenario-context-pruning-plan-20260924.md)（设计基线，含 D29 分级门控表）
+   - [../archive/plan/profile-scenario-context-pruning-plan-20260924.md](../archive/plan/profile-scenario-context-pruning-plan-20260924.md)（设计基线，含 D29 分级门控表）
    - [../plan/fr14-profile-binding-implementation-plan-20260925.md](../plan/fr14-profile-binding-implementation-plan-20260925.md)（项目绑定第一阶段）
 
 ---

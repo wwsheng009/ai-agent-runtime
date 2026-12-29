@@ -1,5 +1,7 @@
 # Skill Runtime Sandbox Execution Plan
 
+> **历史规划（Historical Plan）**：本文为早期增量沙箱规划草案；当前运行时契约与隔离能力请以 [`README.md`](./README.md)、[`runtime_operations_api.md`](./runtime_operations_api.md) 及 [`../aicli/permissions.md`](../aicli/permissions.md) 为准。
+
 ## Why This Document Exists
 
 The sandbox design for `skill_runtime` was previously scattered across:

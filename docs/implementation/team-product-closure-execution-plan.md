@@ -1,5 +1,7 @@
 # Team Product Closure execution plan
 
+> **历史执行清单（2026-11）**：本文为配套 `team-product-closure-implementation-plan-20261122.md` 的阶段执行记录；当前 Team 真实能力状态请以 [`../architecture/team-architecture.md`](../architecture/team-architecture.md) 与当前代码为准。
+
 ## Goal
 按 `docs/implementation/team-product-closure-implementation-plan-20261122.md` 对当前仓库完成可真实验证的 P0/P1 Team product closure；不把未具备后端契约的 Definition/Run、pause/cancel、budget hard stop、streaming、artifact download 或完整历史伪装成已实现。
 

@@ -9,9 +9,9 @@
 关联方案:
 
 - [aicli-ui-ux-rendering-codex-reference-plan.md](./aicli-ui-ux-rendering-codex-reference-plan.md)
-- [aicli-ui-refactor-codex-inspired-plan.md](./aicli-ui-refactor-codex-inspired-plan.md)
+- [aicli-ui-refactor-codex-inspired-plan.md](../archive/plan/aicli-ui-refactor-codex-inspired-plan.md)
 - [aicli-ui-rendering-phase0-inventory.md](./aicli-ui-rendering-phase0-inventory.md)
-- [aicli-tui-p5-owned-viewport-design.md](./aicli-tui-p5-owned-viewport-design.md)
+- [aicli-tui-p5-owned-viewport-design.md](../archive/plan/aicli-tui-p5-owned-viewport-design.md)
 - [aicli-tui-unified-render-architecture-refactor-plan.md](./aicli-tui-unified-render-architecture-refactor-plan.md)
 - [aicli-tui-transcript-overlay-renderer-mode-plan.md](./aicli-tui-transcript-overlay-renderer-mode-plan.md)
 

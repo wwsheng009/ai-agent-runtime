@@ -1,5 +1,7 @@
 # SQLite 锁问题深入分析
 
+> **历史排障快照（2026-08-30，已收录至 [历史索引](./archive/README.md)）**：本文记录当时多进程共享 SQLite 锁冲突的现场调查；复现或排查前请核对当前代码、`docs/aicli/storage-databases.md` 与 `docs/aicli/storage-maintenance.md`。
+
 ## 0. 问题背景
 
 `/api/runtime/health` 端点挂起（>35s 无响应），`/healthz` 和 events 端点正常。而我们刚刚把 `defaultPersistence: file` 改为 `memory` 后 health 恢复正常（38ms）。这篇分析探讨**为什么 file 模式会导致 health 死锁**，以及背后的 sqlite 多进程锁机制。

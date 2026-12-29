@@ -1,11 +1,11 @@
 # Codex Skills 加载与解析机制对照分析
 
-状态: **analysis**
+状态: **historical analysis（2026-03 调研快照；本仓库后续已完成 Codex `SKILL.md` 兼容层与 `api/skills` → `api/runtimeapi` 迁移）**
 
 范围:
 
-- `E:\projects\ai\codex\codex-rs`
-- `E:\projects\ai\ai-agent-runtime`
+- 外部参考仓库 `codex/codex-rs`
+- 当前仓库（`backend/`）
 
 ## 结论先行
 
@@ -28,8 +28,8 @@ Codex 的 skill 目录结构是明确的 progressive disclosure：
 
 参考:
 
-- [`E:\projects\ai\codex\codex-rs\skills\src\assets\samples\skill-creator\SKILL.md`](E:\projects\ai\codex\codex-rs\skills\src\assets\samples\skill-creator\SKILL.md)
-- [`E:\projects\ai\codex\codex-rs\skills\src\assets\samples\openai-docs\agents\openai.yaml`](E:\projects\ai\codex\codex-rs\skills\src\assets\samples\openai-docs\agents\openai.yaml)
+- `codex-rs/skills/src/assets/samples/skill-creator/SKILL.md`
+- `codex-rs/skills/src/assets/samples/openai-docs/agents/openai.yaml`
 
 ### 1.2 解析模型
 
@@ -43,8 +43,8 @@ Codex 的 skill 目录结构是明确的 progressive disclosure：
 
 关键文件:
 
-- [`loader.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\loader.rs)
-- [`model.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\model.rs)
+- `codex-rs/core-skills/src/loader.rs`
+- `codex-rs/core-skills/src/model.rs`
 
 ### 1.3 发现机制
 
@@ -57,8 +57,8 @@ Codex 的 root discovery 不是“给一组目录就扫一组目录”，而是�
 
 对应逻辑位于：
 
-- [`loader.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\loader.rs)
-- [`manager.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\manager.rs)
+- `codex-rs/core-skills/src/loader.rs`
+- `codex-rs/core-skills/src/manager.rs`
 
 ### 1.4 注入与 invocation
 
@@ -76,8 +76,8 @@ Codex 把 skills 分成两类使用方式：
 
 相关实现：
 
-- [`injection.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\injection.rs)
-- [`invocation_utils.rs`](E:\projects\ai\codex\codex-rs\core-skills\src\invocation_utils.rs)
+- `codex-rs/core-skills/src/injection.rs`
+- `codex-rs/core-skills/src/invocation_utils.rs`
 
 ### 1.5 API 语义
 
@@ -91,7 +91,7 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 
 协议定义位于：
 
-- [`v2.rs`](E:\projects\ai\codex\codex-rs\app-server-protocol\src\protocol\v2.rs)
+- `codex-rs/app-server-protocol/src/protocol/v2.rs`
 
 ## 2. 当前仓库的 skills 机制
 
@@ -106,9 +106,9 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 
 关键文件：
 
-- [`backend/internal/skill/skill.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\skill.go)
-- [`backend/internal/skill/manifest.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\manifest.go)
-- [`backend/internal/skill/loader.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\loader.go)
+- [`backend/internal/skill/skill.go`](../../../backend/internal/skill/skill.go)
+- [`backend/internal/skill/manifest.go`](../../../backend/internal/skill/manifest.go)
+- [`backend/internal/skill/loader.go`](../../../backend/internal/skill/loader.go)
 
 ### 2.2 解析与摘要
 
@@ -128,8 +128,8 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 
 参考:
 
-- [`manifest.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\manifest.go)
-- [`loader.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\loader.go)
+- [`manifest.go`](../../../backend/internal/skill/manifest.go)
+- [`loader.go`](../../../backend/internal/skill/loader.go)
 
 ### 2.3 registry / hydrate / hot reload
 
@@ -151,9 +151,9 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 
 参考:
 
-- [`registry.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\registry.go)
-- [`hydrate.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\hydrate.go)
-- [`hot_reload.go`](E:\projects\ai\ai-agent-runtime\backend\internal\skill\hot_reload.go)
+- [`registry.go`](../../../backend/internal/skill/registry.go)
+- [`hydrate.go`](../../../backend/internal/skill/hydrate.go)
+- [`hot_reload.go`](../../../backend/internal/skill/hot_reload.go)
 
 ### 2.4 bootstrap 与 API
 
@@ -163,7 +163,7 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 - 否则加载完整 skill 并注册
 - `skillDirs` 是外部传入的配置结果，而不是 Codex 那种从配置层和工作目录推导出的 root 集合
 
-`api/skills/handler.go` 暴露的是偏管理后台风格的接口：
+`api/skills/handler.go`（后已重构迁入 `backend/internal/api/runtimeapi/handler.go`）暴露的是偏管理后台风格的接口：
 
 - `ListSkills` 返回全局 skills 列表
 - `ReloadSkills` 手动重载
@@ -178,9 +178,9 @@ Codex 的协议侧不是单一“列出所有 skills”的平面列表，而是�
 
 参考:
 
-- [`backend/internal/bootstrap/manager.go`](E:\projects\ai\ai-agent-runtime\backend\internal\bootstrap\manager.go)
-- [`backend/internal/api/skills/handler.go`](E:\projects\ai\ai-agent-runtime\backend\internal\api\skills\handler.go)
-- [`backend/cmd/aicli/commands/skills_integration.go`](E:\projects\ai\ai-agent-runtime\backend\cmd\aicli\commands\skills_integration.go)
+- [`backend/internal/bootstrap/manager.go`](../../../backend/internal/bootstrap/manager.go)
+- [`backend/internal/api/runtimeapi/handler.go`](../../../backend/internal/api/runtimeapi/handler.go)（分析写作时位于 `backend/internal/api/skills/handler.go`）
+- [`backend/cmd/aicli/commands/skills_integration.go`](../../../backend/cmd/aicli/commands/skills_integration.go)
 
 ## 3. 关键差异对照
 
