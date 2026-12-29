@@ -69,6 +69,7 @@ func TestAICLIExecBuildArgv_ExplicitConfigIsRootFlagBeforeExec(t *testing.T) {
 		"--output", "json",
 		"--skills-mode", "prefer",
 		"--skills-dir", `E:\projects\ai\ai-agent-runtime\.agents\skills`,
+		"--enable-tools",
 		"--debug-http",
 		"--fail-fast",
 		"--timeout", "5m0s",

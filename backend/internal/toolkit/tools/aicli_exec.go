@@ -448,6 +448,11 @@ func buildAICLIExecArgv(req aicliExecRequest) []string {
 	}
 	if req.DisableTools {
 		args = append(args, "--disable-tools")
+	} else {
+		// aicli exec independently defaults to disabling tools/skills in
+		// headless mode.  Omitting --disable-tools is therefore not enough
+		// when the bridge caller explicitly requested the skill surface.
+		args = append(args, "--enable-tools")
 	}
 	if req.Yolo {
 		args = append(args, "--yolo")
