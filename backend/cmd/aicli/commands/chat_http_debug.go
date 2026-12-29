@@ -180,6 +180,9 @@ func formatRuntimeHTTPDebugEvent(event runtimellm.HTTPDebugEvent) string {
 		if line := formatRuntimeHTTPShapeLine(debug); line != "" {
 			lines = append(lines, "[http-debug/runtime] "+line)
 		}
+		if event.Phase == "request" && runtimeHTTPDebugString(debug, "prefix_reason") != "" {
+			lines = append(lines, "[http-debug/runtime] "+formatRuntimeHTTPPrefixLine(event, debug))
+		}
 	}
 	if line := formatRuntimeHTTPPromptLayoutLine(event.RequestMetadata); line != "" {
 		lines = append(lines, "[http-debug/runtime] "+line)
@@ -250,8 +253,9 @@ func compactRuntimeHTTPDebugMetadata(metadata map[string]interface{}) string {
 }
 
 func formatRuntimeHTTPFingerprintLine(debug map[string]interface{}) string {
-	parts := make([]string, 0, 5)
-	for _, key := range []string{"request_sha256", "cache_surface_sha256", "input_sha256", "tools_sha256", "prompt_layout_sha256"} {
+	parts := make([]string, 0, 7)
+	for _, key := range []string{"request_sha256", "cache_surface_sha256", "input_sha256", "contents_sha256",
+		"systemInstruction_sha256", "tools_sha256", "prompt_layout_sha256"} {
 		if value := strings.TrimSpace(runtimeHTTPDebugString(debug, key)); value != "" {
 			parts = append(parts, key+"="+value)
 		}
@@ -261,13 +265,29 @@ func formatRuntimeHTTPFingerprintLine(debug map[string]interface{}) string {
 
 func formatRuntimeHTTPShapeLine(debug map[string]interface{}) string {
 	parts := make([]string, 0, 5)
-	for _, key := range []string{"message_count", "input_count", "tool_count", "instructions_length", "prompt_layout_length"} {
+	for _, key := range []string{"message_count", "input_count", "contents_count", "tool_count", "instructions_length", "prompt_layout_length"} {
 		if value := runtimeHTTPDebugInt(debug, key); value > 0 {
 			parts = append(parts, fmt.Sprintf("%s=%d", key, value))
 		}
 	}
 	if value := strings.TrimSpace(runtimeHTTPDebugString(debug, "prompt_cache_key")); value != "" {
 		parts = append(parts, "prompt_cache_key="+value)
+	}
+	return strings.Join(parts, " ")
+}
+
+// Keep the comparison searchable even when the metadata preview is truncated.
+// Unlike shape counts, a zero match or a change at index zero is significant.
+func formatRuntimeHTTPPrefixLine(event runtimellm.HTTPDebugEvent, debug map[string]any) string {
+	parts := make([]string, 0, 7)
+	if id := firstNonEmptyChatValue(event.LLMRequestID, runtimeHTTPDebugString(event.RequestMetadata, "llm_request_id")); id != "" {
+		parts = append(parts, "llm_request_id="+id)
+	}
+	for _, key := range []string{"prefix_previous_request_id", "prefix_reason", "prefix_items", "previous_items",
+		"prefix_first_changed_index", "prefix_first_changed_part"} {
+		if value := runtimeHTTPDebugString(debug, key); value != "" {
+			parts = append(parts, key+"="+value)
+		}
 	}
 	return strings.Join(parts, " ")
 }

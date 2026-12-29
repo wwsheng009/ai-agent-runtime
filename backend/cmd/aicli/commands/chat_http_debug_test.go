@@ -46,6 +46,34 @@ func TestFormatRuntimeHTTPDebugEvent_SurfacesPromptLayoutSeparately(t *testing.T
 	}
 }
 
+func TestFormatRuntimeHTTPDebugEvent_GeminiAdjacentPrefix(t *testing.T) {
+	event := runtimellm.HTTPDebugEvent{
+		Phase: "request", Protocol: "gemini", LLMRequestID: "req-2",
+		RequestMetadata: map[string]any{
+			// Force the compact metadata preview to end before _request_debug.
+			"_large": strings.Repeat("x", 5000),
+			"_request_debug": map[string]any{
+				"contents_count": 5, "contents_sha256": "content-sha", "systemInstruction_sha256": "system-sha",
+				"prefix_reason": "input_changed", "prefix_previous_request_id": "req-1",
+				"prefix_items": 0, "previous_items": 3,
+				"prefix_first_changed_index": 0, "prefix_first_changed_part": 4,
+			},
+		},
+	}
+	output := formatRuntimeHTTPDebugEvent(event)
+	require.Contains(t, output, "contents_sha256=content-sha")
+	require.Contains(t, output, "systemInstruction_sha256=system-sha")
+	require.Contains(t, output, "contents_count=5")
+	require.Contains(t, output, "llm_request_id=req-2 prefix_previous_request_id=req-1 prefix_reason=input_changed "+
+		"prefix_items=0 previous_items=3 prefix_first_changed_index=0 prefix_first_changed_part=4")
+
+	event.RequestMetadata["_request_debug"] = map[string]any{"prefix_reason": "cold", "prefix_items": 0, "previous_items": 0}
+	output = formatRuntimeHTTPDebugEvent(event)
+	require.Contains(t, output, "prefix_reason=cold prefix_items=0 previous_items=0")
+	require.NotContains(t, output, "prefix_previous_request_id")
+	require.NotContains(t, output, "prefix_first_changed")
+}
+
 func TestFormatRuntimeHTTPDebugEvent_IncludesRetryAttemptAndDelay(t *testing.T) {
 	output := formatRuntimeHTTPDebugEvent(runtimellm.HTTPDebugEvent{
 		Source:       "provider_wrapper",

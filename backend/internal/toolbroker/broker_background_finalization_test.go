@@ -48,6 +48,7 @@ func TestBrokerJobStartRequiredPolicyCapturesParentIdentity(t *testing.T) {
 	require.Equal(t, string(background.JobPolicyRequired), origin.FinalizationPolicy)
 	require.Equal(t, "turn-required-job", origin.ParentTurnID)
 	require.Equal(t, "episode-required-job", origin.ParentEpisodeID)
+	requireFinishedTestJob(t, broker, result.JobID)
 }
 
 func TestBrokerJobStartDefaultPolicyStaysDetached(t *testing.T) {
@@ -63,6 +64,7 @@ func TestBrokerJobStartDefaultPolicyStaysDetached(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, background.JobPolicyDetached, result.FinalizationPolicy)
 	require.Equal(t, string(background.JobPolicyDetached), metadata["finalization_policy"])
+	requireFinishedTestJob(t, broker, result.JobID)
 }
 
 func TestBrokerJobStartMailboxDefaultsAndOverrides(t *testing.T) {
@@ -70,6 +72,7 @@ func TestBrokerJobStartMailboxDefaultsAndOverrides(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	broker := &Broker{Background: manager}
 	ctx := toolctx.WithJobMailbox(requiredJobTestContext(), "session-required-job", "turn-required-job", "episode-required-job")
+	var jobs []string
 	for _, test := range []struct {
 		ctx    context.Context
 		policy string
@@ -87,8 +90,14 @@ func TestBrokerJobStartMailboxDefaultsAndOverrides(t *testing.T) {
 		}
 		raw, metadata, err := broker.Execute(test.ctx, "session-required-job", ToolJobStart, args)
 		require.NoError(t, err)
-		require.Equal(t, test.want, raw.(BackgroundTaskResult).FinalizationPolicy)
+		result := raw.(BackgroundTaskResult)
+		jobs = append(jobs, result.JobID)
+		require.Equal(t, test.want, result.FinalizationPolicy)
 		require.Equal(t, string(test.want), metadata["finalization_policy"])
+	}
+	// Detached runners can still own Windows log handles after manager.Close.
+	for _, id := range jobs {
+		requireFinishedTestJob(t, broker, id)
 	}
 }
 
