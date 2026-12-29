@@ -66,3 +66,23 @@ func TestHandleMemoryCommand_AddListSearch(t *testing.T) {
 		t.Fatalf("expected total=1 in status, got %q", statusOut)
 	}
 }
+
+func TestHandleMemoryCommand_StatusDiagnostics(t *testing.T) {
+	for _, mode := range []string{"on", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			config := filepath.Join(root, "runtime.yaml")
+			if err := os.WriteFile(config, []byte("memory:\n  mode: "+mode+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			session := &ChatSession{WorkspaceAnchor: root, RuntimeConfigPath: config}
+			out := captureStdout(t, func() { handleMemoryCommand(session, "/memory status") })
+			if strings.Count(out, "memory_tools: config=") != 1 || !strings.Contains(out, "last_request=unknown") {
+				t.Fatalf("expected one complete tool status block, got %q", out)
+			}
+			if strings.Contains(out, "回执数据不可用") != (mode == "on") {
+				t.Fatalf("unexpected capture diagnostics for mode=%s: %q", mode, out)
+			}
+		})
+	}
+}

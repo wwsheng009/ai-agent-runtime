@@ -38,13 +38,12 @@ func handleMemoryCommand(session *ChatSession, command string) bool {
 
 	if arg == "" || strings.EqualFold(firstToken(arg), "status") {
 		printProjectMemoryStatus(store)
-		for _, line := range chatMemoryToolStatusLines(session) {
-			fmt.Println(line)
-		}
+		lines := chatMemoryToolStatusLines(session)
 		if store.Mode() != "off" {
 			report, _ := chatMemoryDiagnosticRuntime(session, store).PreviewJobBacklog(context.Background(), 100)
-			fmt.Println(strings.Join(memoryCaptureLines(report), "\n"))
+			lines = append(lines, memoryCaptureLines(report)...)
 		}
+		renderLegacyMemoryResult(session, commandTextResult(strings.Join(lines, "\n")))
 		return false
 	}
 
@@ -187,9 +186,7 @@ func handleMemoryCommand(session *ChatSession, command string) bool {
 	}
 }
 
-// renderLegacyMemoryResult keeps history/rollback compatibility calls on the
-// same structured output adapter as the primary /memory path. These new
-// commands must not grow the chat package's direct-terminal-writer inventory.
+// renderLegacyMemoryResult projects structured /memory results for legacy callers.
 func renderLegacyMemoryResult(session *ChatSession, result CommandResult) {
 	_ = renderChatCommandResult(session, result, true)
 }
