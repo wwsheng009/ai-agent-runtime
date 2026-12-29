@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -30,6 +28,9 @@ const (
 type Theme struct {
 	Type ThemeType
 	Name string
+	// Type stays concrete for legacy callers. An auto selection must still
+	// follow the actual driver's background when the document is rendered.
+	auto bool
 
 	UserIcon      string
 	AssistantIcon string
@@ -78,9 +79,9 @@ func themeMatchesRequest(theme *Theme, requested ThemeType) bool {
 	}
 	if requested == ThemeAuto {
 		// For Auto, cache is valid only when it matches the currently preferred/resolved mode.
-		return theme.Type == resolvePreferredThemeType()
+		return theme.auto == (currentThemeMode == ThemeAuto) && theme.Type == resolvePreferredThemeType()
 	}
-	return theme.Type == requested
+	return !theme.auto && theme.Type == requested
 }
 
 // resolvePreferredThemeType returns the effective light/dark under the current mode preference.
@@ -96,25 +97,24 @@ func resolvePreferredThemeType() ThemeType {
 	}
 }
 
-// createTheme builds a theme using the current global palette selection.
+// createTheme builds a theme using the current preferences under themeMutex.
 func createTheme(themeType ThemeType) *Theme {
+	if themeType == ThemeAuto {
+		themeType = currentThemeMode
+	}
 	return createThemeWithPalette(themeType, currentThemeName)
 }
 
-// createThemeWithPalette builds a theme for an explicit palette without relying
-// on currentTheme beyond themeType resolution for ThemeAuto.
-// Caller must hold themeMutex when reading currentThemeMode/currentThemeName races matter;
-// this helper only reads currentThemeMode via resolvePreferredThemeType for ThemeAuto.
+// createThemeWithPalette takes an independent selection, including preview auto
+// even when the active mode is explicitly light or dark.
 func createThemeWithPalette(themeType ThemeType, palette string) *Theme {
 	actualType := themeType
 	if themeType == ThemeAuto {
-		actualType = resolvePreferredThemeType()
-	}
-	if actualType == ThemeAuto {
-		actualType = ThemeDark
+		actualType = detectTerminalThemeType()
 	}
 
 	theme := baseTheme(actualType)
+	theme.auto = themeType == ThemeAuto
 	theme.Name = normalizeThemePresetName(palette)
 	if theme.Name == "" {
 		theme.Name = ThemePresetFocus
@@ -143,25 +143,12 @@ func baseTheme(actualType ThemeType) *Theme {
 	}
 }
 
-// detectTerminalThemeType roughly detects light vs dark terminal background.
-// Prefer COLORFGBG (common on Unix terminals); default to dark when unknown.
+// May run under themeMutex. Reuse the driver's environment/OSC precedence
+// without constructing a Terminal (which calls GetTheme) or reading stdin.
 func detectTerminalThemeType() ThemeType {
-	if v := strings.TrimSpace(os.Getenv("COLORFGBG")); v != "" {
-		parts := strings.Split(v, ";")
-		if len(parts) > 0 {
-			bgRaw := strings.TrimSpace(parts[len(parts)-1])
-			if bg, err := strconv.Atoi(bgRaw); err == nil {
-				// ANSI palette: 7/15 are light backgrounds; 0/8 are dark.
-				if bg == 7 || bg == 15 {
-					return ThemeLight
-				}
-				return ThemeDark
-			}
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM"))) {
-	case "vscode", "iterm.app", "apple_terminal", "windows_terminal":
-		return ThemeDark
+	profile := style.DetectColorProfile(style.DetectOptions{OSCProbe: cachedOSCDefaults})
+	if profile.Background == style.BackgroundLight {
+		return ThemeLight
 	}
 	return ThemeDark
 }

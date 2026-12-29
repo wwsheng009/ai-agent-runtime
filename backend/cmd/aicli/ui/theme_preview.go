@@ -43,28 +43,13 @@ func buildThemePreviewDocument(opts ThemePreviewOptions) (render.Document, style
 	if opts.SyntaxTheme == "" {
 		opts.SyntaxTheme = CurrentSyntaxThemeName()
 	}
-	legacy := BuildThemePreview(opts.Palette, opts.Mode)
 	var profile style.ColorProfile
 	if opts.Profile != nil {
 		profile = *opts.Profile
 	} else {
 		profile = CurrentColorProfile()
 	}
-	paletteName := ThemePresetFocus
-	mode := style.ThemeModeDark
-	if legacy != nil {
-		paletteName = legacy.Name
-		mode = themeModeFromType(legacy.Type)
-	}
-
-	themeCtx := style.BuildThemeContext(style.ThemeSelection{
-		PaletteName: paletteName,
-		SyntaxName:  opts.SyntaxTheme,
-		Mode:        mode,
-	}, profile)
-	if themeCtx.Palette.Name == "" {
-		themeCtx.Palette = style.NewPalette(style.PaletteFocus, style.VariantDark)
-	}
+	themeCtx := BuildThemePreview(opts.Palette, opts.Mode).contextForProfile(profile, opts.SyntaxTheme)
 	// BuildThemeContext resolves syntax=auto against the preview mode.
 	opts.SyntaxTheme = themeCtx.SyntaxName
 
@@ -113,6 +98,23 @@ func buildThemePreviewDocument(opts ThemePreviewOptions) (render.Document, style
 		maxRows = 6
 	}
 	return constrainThemePreview(render.Document{Blocks: blocks}, opts.Width, maxRows), themeCtx
+}
+
+// ThemeSampleLine leaves the active sample semantic (nil theme). Comparison
+// rows instead pin the requested palette's styles, not ANSI bytes: the output
+// backend still controls color depth and NO_COLOR.
+func ThemeSampleLine(prefix string, theme *Theme) render.Line {
+	spans := themePreviewSampleSpans()
+	if theme != nil {
+		palette := theme.contextForProfile(style.ColorProfile{}, "auto").Palette
+		for i, span := range spans {
+			if span.Style.Role != "" {
+				spans[i].Style = palette.StyleFor(style.Role(span.Style.Role))
+				spans[i].Style.Role = ""
+			}
+		}
+	}
+	return render.Line{Spans: append([]render.Span{render.TextSpan(prefix)}, spans...)}
 }
 
 func themePreviewSampleSpans() []render.Span {

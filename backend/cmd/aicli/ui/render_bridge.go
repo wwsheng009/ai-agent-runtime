@@ -45,10 +45,18 @@ func ThemeContextForTheme(theme *Theme, profile style.ColorProfile) style.ThemeC
 	if theme == nil {
 		theme = GetTheme(ThemeAuto)
 	}
+	return theme.contextForProfile(profile, CurrentSyntaxThemeName())
+}
+
+func (theme *Theme) contextForProfile(profile style.ColorProfile, syntax string) style.ThemeContext {
+	mode := themeModeFromType(theme.Type)
+	if theme.auto && profile.Background != style.BackgroundUnknown {
+		mode = style.ThemeModeAuto
+	}
 	sel := style.ThemeSelection{
 		PaletteName: theme.Name,
-		SyntaxName:  CurrentSyntaxThemeName(),
-		Mode:        themeModeFromType(theme.Type),
+		SyntaxName:  syntax,
+		Mode:        mode,
 	}
 	return style.BuildThemeContext(sel, profile)
 }

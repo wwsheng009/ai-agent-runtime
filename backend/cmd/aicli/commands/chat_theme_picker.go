@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -10,10 +9,7 @@ import (
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 )
 
-// canOpenChatThemePicker mirrors the other lease-bound picker gates: the live
-// theme preview mutates global theme state while browsing, so it may only begin
-// while the unified primary presenter is idle, owns its viewport, and no
-// competing popup or alternate screen owns input.
+// canOpenChatThemePicker mirrors the other lease-bound picker gates.
 func canOpenChatThemePicker(session *ChatSession) bool {
 	if session == nil || session.NoInteractive || session.JSONOutput ||
 		session.Interaction == nil || session.Surface == nil {
@@ -54,14 +50,7 @@ func openChatThemePicker(session *ChatSession, request ThemePickerRequest) {
 // 交互体在框架租约内运行；选择/取消结果在 AfterClose（close 序列完成、主屏
 // 恢复之后）应用，正文与批次 5 之前的 openChatThemePicker 逐行同源。
 func chatThemePickerScreenSpec(_ *ChatSession, _ ThemePickerRequest) chatScreenSpec {
-	snapPalette := ui.CurrentThemeName()
-	snapMode := ui.CurrentThemeModeName()
-	snapSyntax := ui.CurrentSyntaxThemeName()
-
-	items, picks := buildThemePickerFullScreenItems(snapPalette, snapMode, snapSyntax)
-	workPalette, workMode, workSyntax := snapPalette, snapMode, snapSyntax
-	confirmed := false
-	var picked ui.FullScreenListResult
+	var selection themeCommandRequest
 
 	// 批次 5：租约/屏障/close 序列由统一框架承担（chatPickerScreenAsSpec）；
 	// 键位导航与实时预览仍留在全屏列表原语内，选择/取消结果在闭包中捕获。
@@ -71,53 +60,7 @@ func chatThemePickerScreenSpec(_ *ChatSession, _ ThemePickerRequest) chatScreenS
 		Hooks: chatThemePickerLeaseHooks,
 		Run: func(s *ChatSession, lease ui.ScreenLease) error {
 			var err error
-			picked, err = ui.SelectFullScreenListWithLease(context.Background(), resumeFullScreenTerminal(s), ui.FullScreenListOptions{
-				Title:        "选择主题",
-				Subtitle:     "上下移动实时预览 · Esc 取消恢复 · Enter 确认并保存",
-				ConfirmLabel: "应用主题",
-				EmptyMessage: "没有匹配的主题",
-				Items:        items,
-				OnSelectionChanged: func(index int) {
-					if index < 0 || index >= len(picks) {
-						return
-					}
-					p := picks[index]
-					switch p.kind {
-					case pickMode:
-						workMode = p.value
-						_ = ui.ApplyThemeSelection("", workMode)
-					case pickPalette:
-						workPalette = p.value
-						_ = ui.ApplyThemeSelection(workPalette, "")
-					case pickSyntax:
-						workSyntax = p.value
-						_ = ui.SetSyntaxTheme(workSyntax)
-					}
-					if s != nil && s.Interaction != nil {
-						s.Interaction.RefreshStatus("")
-					}
-				},
-				OnCancel: func() {
-					_ = ui.ApplyThemeSelection(snapPalette, snapMode)
-					_ = ui.SetSyntaxTheme(snapSyntax)
-				},
-				OnConfirm: func(index int) error {
-					if index < 0 || index >= len(picks) {
-						return fmt.Errorf("无效选择")
-					}
-					confirmed = true
-					return nil
-				},
-				PreviewForItem: func(index int) string {
-					return ui.FormatThemePreviewRich(ui.ThemePreviewOptions{
-						Width:       72,
-						Palette:     workPalette,
-						Mode:        workMode,
-						SyntaxTheme: workSyntax,
-						Compact:     true,
-					})
-				},
-			}, lease)
+			selection, err = runThemePicker(s, lease)
 			return err
 		},
 	}, func(session *ChatSession, res chatPickerScreenResult) {
@@ -127,31 +70,17 @@ func chatThemePickerScreenSpec(_ *ChatSession, _ ThemePickerRequest) chatScreenS
 			return
 		}
 		if res.Err != nil {
-			if res.Phase != chatPickerPhaseOpen {
-				// 浏览已经开始：先恢复进入前的主题快照。
-				_ = ui.ApplyThemeSelection(snapPalette, snapMode)
-				_ = ui.SetSyntaxTheme(snapSyntax)
-			}
 			_ = renderChatCommandResult(session, commandErrorResult(chatPickerScreenErrorText("主题选择器", res)), false)
 			return
 		}
 		// LeaseReleased 是主屏恢复屏障：租约释放与 actor idle 之后才允许应用
 		// 主题或改动会话状态。
-		if picked.Cancelled || !confirmed {
-			_ = ui.ApplyThemeSelection(snapPalette, snapMode)
-			_ = ui.SetSyntaxTheme(snapSyntax)
+		if selection.Action != themeCommandSet {
 			_ = renderChatCommandResult(session, commandTextResult("已取消，主题未变更"), false)
 			return
 		}
 
-		warnings, notice := applyUnifiedThemeCommandSelection(session, workPalette, workMode, workSyntax)
-		doc := buildChatThemeStatusDocument(session)
-		if notice != "" {
-			lines := []string{notice}
-			lines = append(lines, strings.Split(strings.TrimRight(ui.RenderDocumentPlain(doc), "\n"), "\n")...)
-			doc = textLinesDocument(lines)
-		}
-		_ = renderChatCommandResult(session, commandResultWithWarnings(doc, warnings...), false)
+		_ = renderChatCommandResult(session, applyThemeSelectionResult(session, selection), false)
 	})
 }
 
@@ -197,17 +126,19 @@ func executeStructuredThemeCommand(session *ChatSession, command string) (Comman
 			}),
 		}, true
 	case themeCommandSet:
-		warnings, notice := applyUnifiedThemeCommandSelection(session, request.Palette, request.Mode, request.Syntax)
-		doc := buildChatThemeStatusDocument(session)
-		if notice != "" {
-			lines := []string{notice}
-			lines = append(lines, strings.Split(strings.TrimRight(ui.RenderDocumentPlain(doc), "\n"), "\n")...)
-			doc = textLinesDocument(lines)
-		}
-		return commandResultWithWarnings(doc, warnings...), true
+		return applyThemeSelectionResult(session, request), true
 	default:
 		return CommandResult{}, false
 	}
+}
+
+func applyThemeSelectionResult(session *ChatSession, request themeCommandRequest) CommandResult {
+	warnings, notice := applyUnifiedThemeCommandSelection(session, request.Palette, request.Mode, request.Syntax)
+	doc := buildChatThemeStatusDocument(session)
+	if notice != "" {
+		doc.Blocks = append(render.SingleLineDoc(render.TextSpan(notice)).Blocks, doc.Blocks...)
+	}
+	return commandResultWithWarnings(doc, warnings...)
 }
 
 // applyUnifiedThemeCommandSelection applies a resolved /theme mutation without

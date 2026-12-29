@@ -4,7 +4,38 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 )
+
+func TestDebugOverlayThemeColorsSurviveWrappingAndScroll(t *testing.T) {
+	doc := render.SingleLineDoc(
+		render.RoleSpan("123456789用户", string(style.RoleUser)),
+		render.StyledSpan("Token", render.Style{Foreground: render.RGB(11, 22, 33)}),
+		render.TextSpan("xyz"),
+	)
+	if !hasOverlayStyles(doc) {
+		t.Fatal("styled snapshot would degrade to plain text")
+	}
+	layout := render.BufferBackend{Width: 9}
+	rows := layout.Layout(doc)
+	theme := style.BuildThemeContext(style.ThemeSelection{PaletteName: "focus"}, style.ColorProfile{ColorProfile: render.TrueColorProfile()})
+	frame := renderOverlayRows("主题", rows, 1, 12, 3, "", theme)
+	row := strings.Split(frame, "\r\n")[1]
+	if !strings.Contains(row, "\x1b[38;2;11;22;33mToken") || !strings.Contains(row, "用户\x1b[0m") {
+		t.Fatalf("lost role or token style: %q", row)
+	}
+	plain := render.ANSIToPlain(row)
+	if DisplayWidth(plain) != 12 || !strings.HasPrefix(plain, "  用户Token") {
+		t.Fatalf("incorrect alignment or scrollbar: %q", plain)
+	}
+	theme.Terminal.ColorProfile = render.NoColorProfile()
+	frame = renderOverlayRows("主题", rows, 1, 12, 3, "", theme)
+	if got := strings.TrimPrefix(strings.Split(frame, "\r\n")[1], "\x1b[2K"); got != plain {
+		t.Fatalf("no-color changed layout or retained SGR: %q vs %q", got, plain)
+	}
+}
 
 func TestDebugOverlayWrapBody(t *testing.T) {
 	lines := wrapDebugOverlayBody([]string{

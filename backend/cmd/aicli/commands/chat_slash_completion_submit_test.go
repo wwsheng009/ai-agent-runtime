@@ -4,6 +4,22 @@ import (
 	"testing"
 )
 
+func TestThemeSyntaxCompletionReplacesOnlyThemeName(t *testing.T) {
+	controller := newChatSlashCompletionController(&ChatSession{})
+	partial := "/theme syntax gith"
+	got, cursor, ok := controller.ApplyCompletion(partial, len(partial))
+	if !ok || got != "/theme syntax github" || cursor != len(got) {
+		t.Fatalf("Tab: got %q cursor=%d completed=%v", got, cursor, ok)
+	}
+	for _, text := range []string{got, "/theme syntax auto", "/theme syntax github-dark", "/theme github", "/theme mono dark"} {
+		controller.UpdateAt(text, len(text))
+		next, pos, consumed := controller.ApplySubmission(text, len(text))
+		if consumed || next != text || pos != len(text) {
+			t.Fatalf("Enter on %q: got %q cursor=%d consumed=%v", text, next, pos, consumed)
+		}
+	}
+}
+
 // TestChatSlashCompletionMemorySubcommandsSubmitOnEnter reproduces the TUI
 // report: a fully typed /memory subcommand must execute, not be extended with
 // another copy of the same token by the completion controller.

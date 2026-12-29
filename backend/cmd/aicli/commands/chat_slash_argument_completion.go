@@ -86,7 +86,11 @@ func (p *chatSlashArgumentCompletionProvider) CompleteSlashArgs(session *ChatSes
 			{Command: "status", Summary: "查看当前状态", Group: string(chatSlashCommandGroupModel)},
 		})
 	case "/theme":
-		return completeStaticSlashArgs(argsText, cursor, themeSlashArgumentCandidates())
+		ctx := parseSlashArgumentContext(argsText, cursor)
+		if strings.EqualFold(slashArgumentTokenText(ctx, 0), "syntax") && !slashArgumentCursorInToken(ctx, 0) {
+			return matchSlashArgumentCandidates(themeSyntaxCandidates(true), activeSlashArgumentQuery(ctx))
+		}
+		return matchSlashArgumentCandidates(themeSlashArgumentCandidates(), activeSlashArgumentQuery(ctx))
 	case "/reasoning":
 		return completeStaticSlashArgs(argsText, cursor, []chatSlashCompletionCandidate{
 			{Command: "on", Summary: "输出 reasoning 内容", Group: string(chatSlashCommandGroupModel)},

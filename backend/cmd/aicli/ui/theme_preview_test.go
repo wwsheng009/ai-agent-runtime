@@ -8,6 +8,67 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 )
 
+func TestAutoThemeFollowsOSCAndDriverWithoutOverridingExplicitMode(t *testing.T) {
+	mode, syntax := CurrentThemeModeName(), CurrentSyntaxThemeName()
+	t.Cleanup(func() {
+		_ = SetThemeMode(mode)
+		_ = SetSyntaxTheme(syntax)
+	})
+	t.Setenv("COLORFGBG", "15;0")
+	t.Setenv("AICLI_DISABLE_OSC_PROBE", "")
+	t.Setenv("AICLI_OSC_BG", "rgb:ff/ff/ff")
+	if err := SetThemeMode("auto"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSyntaxTheme("auto"); err != nil {
+		t.Fatal(err)
+	}
+	if CurrentThemeResolvedModeName() != "light" || CurrentResolvedSyntaxThemeName() != "github" {
+		t.Fatal("offline OSC light background did not override COLORFGBG")
+	}
+	t.Setenv("AICLI_DISABLE_OSC_PROBE", "1")
+	if CurrentThemeResolvedModeName() != "dark" {
+		t.Fatal("disabled probe should fall back to COLORFGBG")
+	}
+	profile := style.ColorProfile{Background: style.BackgroundLight}
+	// A concrete lookup before auto must not pin the cached theme to dark.
+	if ctx := ThemeContextForTheme(GetTheme(ThemeDark), profile); ctx.Palette.Variant != style.VariantDark {
+		t.Fatal("driver background overrode explicit dark")
+	}
+	if ctx := ThemeContextForProfile(profile); ctx.Palette.Variant != style.VariantLight || ctx.SyntaxName != "github" {
+		t.Fatal("auto did not follow the negotiated driver background")
+	}
+	if err := SetThemeMode("dark"); err != nil {
+		t.Fatal(err)
+	}
+	if ctx := ThemeContextForProfile(profile); ctx.Palette.Variant != style.VariantDark || ctx.SyntaxName != "monokai" {
+		t.Fatal("explicit dark preference did not override driver background")
+	}
+	_, preview := buildThemePreviewDocument(ThemePreviewOptions{Mode: "auto", Profile: &profile})
+	if preview.Palette.Variant != style.VariantLight || preview.SyntaxName != "github" || CurrentThemeModeName() != "dark" {
+		t.Fatal("auto preview must follow the profile independently of active mode")
+	}
+}
+
+func TestThemeUsesLiveOSCResultAfterInitialLookup(t *testing.T) {
+	t.Setenv("COLORFGBG", "15;0")
+	t.Setenv("AICLI_DISABLE_OSC_PROBE", "")
+	t.Setenv("AICLI_OSC_BG", "")
+	previous := liveOSCColors.Swap(nil)
+	t.Cleanup(func() { liveOSCColors.Store(previous) })
+	if BuildThemePreview("", "auto").Type != ThemeDark {
+		t.Fatal("expected environment fallback before probe")
+	}
+	liveOSCColors.Store(&oscDefaults{bg: &style.RGB{R: 255, G: 255, B: 255}})
+	if BuildThemePreview("", "auto").Type != ThemeLight {
+		t.Fatal("cached OSC reply was ignored")
+	}
+	t.Setenv("AICLI_OSC_BG", "rgb:00/00/00")
+	if BuildThemePreview("", "auto").Type != ThemeDark {
+		t.Fatal("offline OSC default should override the live result")
+	}
+}
+
 func TestFormatThemePreviewRichContainsDiffSigns(t *testing.T) {
 	out := FormatThemePreviewRich(ThemePreviewOptions{
 		Width:       80,

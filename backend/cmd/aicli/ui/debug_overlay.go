@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 	"golang.org/x/term"
 )
 
@@ -39,6 +41,9 @@ type DebugOverlayOptions struct {
 	Title string
 	// Body is the plain-text body (ANSI-free) shown on the alternate screen.
 	Body string
+	// Document preserves styles for static snapshots. Plain and refreshing
+	// overlays retain their existing text layout and separator clipping.
+	Document render.Document
 	// Refresh, when non-nil, makes the overlay live: it is invoked for the
 	// refresh key (`r`/`R`) and on every idle poll tick, and a changed=true
 	// answer repaints the frame with the returned title and body. The callback
@@ -134,6 +139,12 @@ func runDebugOverlayLoop(ctx context.Context, terminal *Terminal, options DebugO
 	}
 	title := options.Title
 	bodyLines := splitDebugOverlayBody(options.Body)
+	var theme style.ThemeContext
+	var wrapped []render.Line
+	styled := options.Refresh == nil && hasOverlayStyles(options.Document)
+	if styled && terminal.driver != nil {
+		theme = ThemeContextForProfile(terminal.driver.ColorProfile())
+	}
 	refreshHint := ""
 	if options.Refresh != nil {
 		refreshHint = debugOverlayRefreshHint(options.RefreshHint)
@@ -161,13 +172,22 @@ func runDebugOverlayLoop(ctx context.Context, terminal *Terminal, options DebugO
 				refreshHint = ""
 			} else if changed {
 				title, bodyLines = nextTitle, splitDebugOverlayBody(nextBody)
+				wrapped = nil
 				dirty = true
 			}
 		}
 		if dirty || width != lastWidth || height != lastHeight {
-			state.offset = clampDebugOverlayOffset(state.offset, len(wrapDebugOverlayBody(bodyLines, width)), height)
+			if wrapped == nil || width != lastWidth {
+				if styled {
+					layout := render.BufferBackend{Width: max(1, width-3)}
+					wrapped = layout.Layout(options.Document)
+				} else {
+					wrapped = plainOverlayRows(bodyLines, width)
+				}
+			}
+			state.offset = clampDebugOverlayOffset(state.offset, len(wrapped), height)
 			if err := writeLeaseManagedFullScreenText(lease,
-				renderDebugOverlayFrame(title, bodyLines, state.offset, width, height, refreshHint)); err != nil {
+				renderOverlayRows(title, wrapped, state.offset, width, height, refreshHint, theme)); err != nil {
 				return fullScreenUnavailable("write debug overlay frame", err)
 			}
 			lastWidth, lastHeight = width, height
@@ -194,10 +214,11 @@ func runDebugOverlayLoop(ctx context.Context, terminal *Terminal, options DebugO
 				continue
 			}
 			title, bodyLines = nextTitle, splitDebugOverlayBody(nextBody)
+			wrapped = nil
 			dirty = true
 			continue
 		}
-		next := applyDebugOverlayKey(state.offset, len(wrapDebugOverlayBody(bodyLines, width)), height, key)
+		next := applyDebugOverlayKey(state.offset, len(wrapped), height, key)
 		if next != state.offset {
 			state.offset = next
 			dirty = true
@@ -407,19 +428,47 @@ func debugOverlayScrollbarCells(totalRows, viewportRows, offset int) []string {
 	return cells
 }
 
-// renderDebugOverlayFrame renders one complete alternate-screen frame: a
+func hasOverlayStyles(doc render.Document) bool {
+	for _, block := range doc.Blocks {
+		for _, line := range block.Lines {
+			if line.Style != (render.Style{}) {
+				return true
+			}
+			for _, span := range line.Spans {
+				if span.Style != (render.Style{}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func plainOverlayRows(bodyLines []string, width int) []render.Line {
+	wrapped := wrapDebugOverlayBody(bodyLines, width)
+	rows := make([]render.Line, len(wrapped))
+	for i, text := range wrapped {
+		rows[i].Spans = []render.Span{render.TextSpan(text)}
+	}
+	return rows
+}
+
+func renderDebugOverlayFrame(title string, bodyLines []string, offset, width, height int, refreshHint string) string {
+	return renderOverlayRows(title, plainOverlayRows(bodyLines, width), offset, width, height, refreshHint, style.ThemeContext{})
+}
+
+// renderOverlayRows renders one complete alternate-screen frame: a
 // header line, the visible slice of the wrapped body with a right-edge
 // scrollbar, and a footer with dismiss/scroll hints and the cursor position.
 // refreshHint, when non-empty, advertises the refresh key in that footer (it is
 // empty for static overlays).
-func renderDebugOverlayFrame(title string, bodyLines []string, offset, width, height int, refreshHint string) string {
+func renderOverlayRows(title string, wrapped []render.Line, offset, width, height int, refreshHint string, theme style.ThemeContext) string {
 	if width < 1 {
 		width = 1
 	}
 	if height < 1 {
 		height = 1
 	}
-	wrapped := wrapDebugOverlayBody(bodyLines, width)
 	viewportRows := debugOverlayViewportRows(height)
 	offset = clampDebugOverlayOffset(offset, len(wrapped), height)
 	scrollbar := debugOverlayScrollbarCells(len(wrapped), viewportRows, offset)
@@ -431,39 +480,38 @@ func renderDebugOverlayFrame(title string, bodyLines []string, offset, width, he
 	if strings.TrimSpace(title) != "" {
 		label += "  " + title
 	}
-	lines[0] = label
+	lines[0] = fitFullScreenText(label, width)
+	bodyWidth := width
+	if scrollbar != nil {
+		bodyWidth--
+	}
 	for index := start; index < end && index-start+1 < height; index++ {
-		text := wrapped[index]
-		if strings.TrimSpace(text) != "" {
-			text = "  " + text
+		// Measure and clip terminal cells before encoding any SGR. Neither
+		// the indent nor the scrollbar should inherit the content's style.
+		line := wrapped[index]
+		indent := min(2, max(0, bodyWidth-1))
+		if render.LineWidth(line) > bodyWidth-indent {
+			line = render.Truncate(line, bodyWidth-indent, "…")
+		}
+		text := ""
+		used := render.LineWidth(line)
+		if used > 0 {
+			text = strings.Repeat(" ", indent) + style.RenderDocument(render.LinesDoc(line), theme)
+			used += indent
+		}
+		if scrollbar != nil {
+			text += strings.Repeat(" ", max(0, bodyWidth-used)) + scrollbar[index-start]
 		}
 		lines[index-start+1] = text
 	}
 	if height > 1 {
-		lines[height-1] = debugOverlayFooter(offset, len(wrapped), refreshHint)
+		lines[height-1] = fitFullScreenText(debugOverlayFooter(offset, len(wrapped), refreshHint), width)
 	}
 	var builder strings.Builder
 	builder.WriteString("\x1b[H")
 	for row, line := range lines {
 		builder.WriteString("\x1b[2K")
-		if row > 0 && row < height-1 {
-			// Body rows are already pre-wrapped; keep their alignment spaces
-			// instead of running them through fitFullScreenText (which collapses
-			// whitespace and would flatten aligned key/value columns). When
-			// scrolling is active the body text is padded to width-1 so the
-			// scrollbar always sits in the terminal's rightmost column, never
-			// directly after the text.
-			text := line
-			if scrollbar != nil {
-				bodyWidth := max(1, width-1)
-				text = padFullScreenText(truncateFullScreenText(line, bodyWidth), bodyWidth) + scrollbar[row-1]
-			} else {
-				text = truncateFullScreenText(line, width)
-			}
-			builder.WriteString(text)
-		} else {
-			builder.WriteString(fitFullScreenText(line, width))
-		}
+		builder.WriteString(line)
 		if row < len(lines)-1 {
 			builder.WriteString("\r\n")
 		}

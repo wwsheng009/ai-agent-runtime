@@ -495,6 +495,7 @@ func chatScreenRun(session *ChatSession, lease ui.ScreenLease, spec chatScreenSp
 			err = chatScreenDocumentRunner(session, lease, ui.DebugOverlayOptions{
 				Title:       spec.screenTitle(),
 				Body:        ui.RenderDocumentPlain(spec.Doc),
+				Document:    spec.Doc,
 				Refresh:     spec.Refresh,
 				RefreshHint: spec.RefreshHint,
 			})

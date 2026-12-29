@@ -2,7 +2,6 @@ package commands
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -147,9 +146,7 @@ func themeCommandUsageText(err error) string {
 }
 
 // buildChatThemeStatusDocument is the structured projection of the legacy
-// status report. Sample swatches are intentionally represented by plain
-// semantic labels here: preserving a pre-encoded ANSI sample would let an
-// obsolete theme leak through the presenter after a later theme change.
+// status report. Its role spans follow later theme changes on repaint.
 func buildChatThemeStatusDocument(session *ChatSession) render.Document {
 	mode := ui.CurrentThemeModeName()
 	palette := ui.CurrentThemeName()
@@ -174,10 +171,13 @@ func buildChatThemeStatusDocument(session *ChatSession) render.Document {
 		"可选明暗: "+strings.Join(ui.SupportedThemeModeNames(), ", "),
 		"可选配色: "+strings.Join(ui.SupportedThemePresetNames(), ", "),
 		"可选语法: "+strings.Join(ui.CuratedSyntaxThemeNames(), ", "),
-		"预览: user asst system tool think err ok dim",
-		themeConfigDefaultsText(session),
 	)
-	return textLinesDocument(lines)
+	doc := textLinesDocument(lines)
+	doc.Blocks[0].Lines = append(doc.Blocks[0].Lines,
+		ui.ThemeSampleLine("预览: ", nil),
+		render.Line{Spans: []render.Span{render.TextSpan(themeConfigDefaultsText(session))}},
+	)
+	return doc
 }
 
 // buildChatThemeListDocument is the terminal-neutral projection of the legacy
@@ -200,6 +200,7 @@ func buildChatThemeListDocument(session *ChatSession) render.Document {
 	}
 
 	lines = append(lines, "配色方案:")
+	doc := textLinesDocument(lines)
 	for _, name := range ui.SupportedThemePresetNames() {
 		marker := ""
 		if name == currentPalette {
@@ -209,10 +210,13 @@ func buildChatThemeListDocument(session *ChatSession) render.Document {
 		if description := ui.ThemePresetDescription(name); description != "" {
 			line += " — " + description
 		}
-		lines = append(lines, line, "      user asst system tool think err ok dim")
+		doc.Blocks[0].Lines = append(doc.Blocks[0].Lines,
+			render.Line{Spans: []render.Span{render.TextSpan(line)}},
+			ui.ThemeSampleLine("      ", ui.BuildThemePreview(name, currentMode)),
+		)
 	}
-	lines = append(lines, themeConfigDefaultsText(session))
-	return textLinesDocument(lines)
+	doc.Blocks[0].Lines = append(doc.Blocks[0].Lines, render.Line{Spans: []render.Span{render.TextSpan(themeConfigDefaultsText(session))}})
+	return doc
 }
 
 // buildChatThemePreviewDocument retains syntax and diff spans in the command
@@ -239,15 +243,15 @@ func buildChatThemePreviewDocument() render.Document {
 	})
 	doc.Blocks = append(doc.Blocks, preview.Blocks...)
 
-	lines := []string{"各配色（按当前有效明暗）:"}
+	lines := []render.Line{{Spans: []render.Span{render.TextSpan("各配色（按当前有效明暗）:")}}}
 	for _, name := range ui.SupportedThemePresetNames() {
 		marker := ""
 		if name == palette {
 			marker = " *"
 		}
-		lines = append(lines, "  "+name+marker+": user asst system tool think err ok dim")
+		lines = append(lines, ui.ThemeSampleLine("  "+name+marker+": ", ui.BuildThemePreview(name, resolved)))
 	}
-	doc.Blocks = append(doc.Blocks, textLinesDocument(lines).Blocks...)
+	doc.Blocks = append(doc.Blocks, render.LinesDoc(lines...).Blocks...)
 	return doc
 }
 
@@ -556,91 +560,28 @@ func selectThemeFullScreen(session *ChatSession) (palette, mode, syntax string, 
 		return "", "", "", false, ui.ErrFullScreenUnavailable
 	}
 
-	snapPalette := ui.CurrentThemeName()
-	snapMode := ui.CurrentThemeModeName()
-	snapSyntax := ui.CurrentSyntaxThemeName()
-
-	items, picks := buildThemePickerFullScreenItems(snapPalette, snapMode, snapSyntax)
-
-	// Working selection accumulates axes during browsing; cancel restores snap.
-	workPalette, workMode, workSyntax := snapPalette, snapMode, snapSyntax
-	confirmed := false
-
-	// 批次 5（D-E）：内联租约收编到统一框架（A2/I1/I3）。实时预览仍在租约内
-	// 由 OnSelectionChanged 应用；取消/错误的回滚与提示状态复位移到 AfterClose
-	// （close 序列完成后），不再在租约存续期 mutate 主题。
+	var selection themeCommandRequest
 	outcome := openChatScreen(session, chatScreenSpec{
 		ID:            "theme.pick",
 		Title:         "选择主题",
 		Kind:          chatScreenList,
 		Trigger:       "command",
 		SilentDegrade: true,
-		AfterClose: func(s *ChatSession, out chatScreenOutcome) {
-			if out.Result != chatScreenClosedConfirm || !confirmed {
-				_ = ui.ApplyThemeSelection(snapPalette, snapMode)
-				_ = ui.SetSyntaxTheme(snapSyntax)
-			}
+		AfterClose: func(s *ChatSession, _ chatScreenOutcome) {
 			if s != nil && s.Interaction != nil {
 				s.Interaction.ResetPromptState()
 				s.Interaction.RefreshStatus("")
 			}
 		},
 		RunScreen: func(s *ChatSession, lease ui.ScreenLease, _ chatScreenSpec) chatScreenOutcome {
-			result, err := ui.SelectFullScreenListWithLease(context.Background(), terminal, ui.FullScreenListOptions{
-				Title:        "选择主题",
-				Subtitle:     "上下移动实时预览 · Esc 取消恢复 · Enter 确认并保存",
-				ConfirmLabel: "应用主题",
-				EmptyMessage: "没有匹配的主题",
-				Items:        items,
-				OnSelectionChanged: func(index int) {
-					if index < 0 || index >= len(picks) {
-						return
-					}
-					p := picks[index]
-					switch p.kind {
-					case pickMode:
-						workMode = p.value
-						_ = ui.ApplyThemeSelection("", workMode)
-					case pickPalette:
-						workPalette = p.value
-						_ = ui.ApplyThemeSelection(workPalette, "")
-					case pickSyntax:
-						workSyntax = p.value
-						_ = ui.SetSyntaxTheme(workSyntax)
-					}
-					if s != nil && s.Interaction != nil {
-						s.Interaction.RefreshStatus("")
-					}
-				},
-				OnCancel: func() {
-					_ = ui.ApplyThemeSelection(snapPalette, snapMode)
-					_ = ui.SetSyntaxTheme(snapSyntax)
-				},
-				OnConfirm: func(index int) error {
-					if index < 0 || index >= len(picks) {
-						return fmt.Errorf("无效选择")
-					}
-					// Commit working axes (already applied by selection hooks).
-					confirmed = true
-					return nil
-				},
-				PreviewForItem: func(index int) string {
-					return ui.FormatThemePreviewRich(ui.ThemePreviewOptions{
-						Width:       72,
-						Palette:     workPalette,
-						Mode:        workMode,
-						SyntaxTheme: workSyntax,
-						Compact:     true,
-					})
-				},
-			}, lease)
+			selection, err = runThemePicker(s, lease)
 			if err != nil {
 				return chatScreenOutcome{Result: chatScreenClosedError, Index: -1, Err: err}
 			}
-			if result.Cancelled || !confirmed {
+			if selection.Action != themeCommandSet {
 				return chatScreenOutcome{Result: chatScreenClosedEsc, Index: -1}
 			}
-			return chatScreenOutcome{Result: chatScreenClosedConfirm, Index: result.Index}
+			return chatScreenOutcome{Result: chatScreenClosedConfirm, Index: -1}
 		},
 	})
 	if outcome.Degraded {
@@ -649,10 +590,10 @@ func selectThemeFullScreen(session *ChatSession) (palette, mode, syntax string, 
 	if outcome.Err != nil {
 		return "", "", "", false, outcome.Err
 	}
-	if outcome.Result != chatScreenClosedConfirm || !confirmed {
+	if outcome.Result != chatScreenClosedConfirm || selection.Action != themeCommandSet {
 		return "", "", "", false, nil
 	}
-	return workPalette, workMode, workSyntax, true, nil
+	return selection.Palette, selection.Mode, selection.Syntax, true, nil
 }
 
 type themePickKind int
@@ -666,6 +607,54 @@ const (
 type themePick struct {
 	kind  themePickKind
 	value string
+}
+
+// Preview from the opening snapshot, never from previously highlighted rows.
+// Only the caller may apply the confirmed choice, after releasing the lease.
+func runThemePicker(session *ChatSession, lease ui.ScreenLease) (themeCommandRequest, error) {
+	base := themeCommandRequest{
+		Action: themeCommandSet, Palette: ui.CurrentThemeName(),
+		Mode: ui.CurrentThemeModeName(), Syntax: ui.CurrentSyntaxThemeName(),
+	}
+	items, picks := buildThemePickerFullScreenItems(base.Palette, base.Mode, base.Syntax)
+	choice := func(index int) themeCommandRequest {
+		next := base
+		p := picks[index]
+		switch p.kind {
+		case pickMode:
+			next.Mode = p.value
+		case pickPalette:
+			next.Palette = p.value
+		case pickSyntax:
+			next.Syntax = p.value
+		}
+		return next
+	}
+	profile := ui.CurrentColorProfile()
+	result, err := chatScreenListRunner(session, lease, ui.FullScreenListOptions{
+		Title:        "选择主题",
+		Subtitle:     "上下移动实时预览 · Esc 取消 · Enter 确认并保存",
+		ConfirmLabel: "应用主题",
+		EmptyMessage: "没有匹配的主题",
+		Items:        items,
+		PreviewForItem: func(index int) string {
+			if index < 0 || index >= len(picks) {
+				return ""
+			}
+			next := choice(index)
+			return ui.FormatThemePreviewRich(ui.ThemePreviewOptions{
+				Width: 72, Compact: true, Profile: &profile,
+				Palette: next.Palette, Mode: next.Mode, SyntaxTheme: next.Syntax,
+			})
+		},
+	})
+	if err != nil || result.Cancelled {
+		return themeCommandRequest{}, err
+	}
+	if result.Index < 0 || result.Index >= len(picks) {
+		return themeCommandRequest{}, fmt.Errorf("无效的主题选择")
+	}
+	return choice(result.Index), nil
 }
 
 // buildThemePickerFullScreenItems builds the mode/palette/syntax rows shared by
@@ -687,7 +676,6 @@ func buildThemePickerFullScreenItems(snapPalette, snapMode, snapSyntax string) (
 			Title:      title,
 			Detail:     "mode",
 			SearchText: "mode " + name + " " + desc,
-			Preview:    ui.FormatThemePreviewSample(ui.BuildThemePreview(snapPalette, name)),
 		})
 		picks = append(picks, themePick{kind: pickMode, value: name})
 	}
@@ -704,7 +692,6 @@ func buildThemePickerFullScreenItems(snapPalette, snapMode, snapSyntax string) (
 			Title:      title,
 			Detail:     "palette · light/dark compatible",
 			SearchText: "palette " + name + " " + desc,
-			Preview:    ui.FormatThemePreviewSample(ui.BuildThemePreview(name, snapMode)),
 		})
 		picks = append(picks, themePick{kind: pickPalette, value: name})
 	}
@@ -911,11 +898,19 @@ func themeSlashArgumentCandidates() []chatSlashCompletionCandidate {
 		chatSlashCompletionCandidate{Command: "status", Summary: "查看当前主题", Group: string(chatSlashCommandGroupBasics)},
 		chatSlashCompletionCandidate{Command: "preview", Summary: "预览当前与各配色样例", Group: string(chatSlashCommandGroupBasics)},
 		chatSlashCompletionCandidate{Command: "select", Summary: "交互选择主题（全屏实时预览）", Group: string(chatSlashCommandGroupBasics)},
-		chatSlashCompletionCandidate{Command: "syntax", Summary: "设置语法高亮主题", Group: string(chatSlashCommandGroupBasics)},
+		chatSlashCompletionCandidate{Command: "syntax", Summary: "设置语法高亮主题", Group: string(chatSlashCommandGroupBasics), AcceptsArgs: true},
 	)
+	return append(candidates, themeSyntaxCandidates(false)...)
+}
+
+func themeSyntaxCandidates(includeAuto bool) []chatSlashCompletionCandidate {
+	var candidates []chatSlashCompletionCandidate
 	for _, name := range ui.CuratedSyntaxThemeNames() {
+		if name == "auto" && !includeAuto {
+			continue // bare "auto" selects mode, not syntax
+		}
 		candidates = append(candidates, chatSlashCompletionCandidate{
-			Command: "syntax " + name,
+			Command: name,
 			Summary: "语法高亮 " + name,
 			Group:   string(chatSlashCommandGroupBasics),
 		})

@@ -5,7 +5,93 @@ import (
 	"testing"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 )
+
+func TestThemePickerCommitsOnlyConfirmedAxisAfterClose(t *testing.T) {
+	chatScreenTestSeamsInstall(t, true)
+	prevPalette, prevMode, prevSyntax := ui.CurrentThemeName(), ui.CurrentThemeModeName(), ui.CurrentSyntaxThemeName()
+	t.Cleanup(func() {
+		_ = ui.ApplyThemeSelection(prevPalette, prevMode)
+		_ = ui.SetSyntaxTheme(prevSyntax)
+	})
+	configured, path := newThemeCommandSession(t)
+	session := newChatScreenTestSession(t)
+	session.Config = configured.Config
+	if err := ui.SetSyntaxTheme("github"); err != nil {
+		t.Fatal(err)
+	}
+	cancel := true
+	chatScreenListRunner = func(_ *ChatSession, lease ui.ScreenLease, opts ui.FullScreenListOptions) (ui.FullScreenListResult, error) {
+		if !lease.Active() || opts.PreviewForItem == nil {
+			t.Fatal("picker must preview within an active lease")
+		}
+		target := -1
+		for i, item := range opts.Items {
+			if opts.OnSelectionChanged != nil {
+				opts.OnSelectionChanged(i)
+			}
+			if opts.PreviewForItem(i) == "" {
+				t.Fatalf("empty preview for %q", item.Title)
+			}
+			if strings.HasPrefix(item.Title, "mono ") {
+				target = i
+			}
+			if ui.CurrentThemeName() != "focus" || ui.CurrentThemeModeName() != "auto" || ui.CurrentSyntaxThemeName() != "github" {
+				t.Fatalf("browsing %q changed the active theme", item.Title)
+			}
+		}
+		if target < 0 {
+			t.Fatal("mono missing")
+		}
+		return ui.FullScreenListResult{Index: target, Cancelled: cancel}, nil
+	}
+	for _, cancelled := range []bool{true, false} {
+		cancel = cancelled
+		spec := chatThemePickerScreenSpec(session, ThemePickerRequest{})
+		out := chatScreenOpenAndApply(session, spec)
+		if out.Err != nil || out.Degraded || session.Surface.LeaseActive() {
+			t.Fatalf("picker failed to close: %+v", out)
+		}
+		name, mode := loadThemePreference(t, path)
+		if cancel {
+			if name != "" || mode != "" || ui.CurrentThemeName() != "focus" {
+				t.Fatalf("cancel persisted %s/%s or changed the theme", name, mode)
+			}
+		} else if name != "mono" || mode != "auto" || ui.CurrentThemeName() != name || ui.CurrentSyntaxThemeName() != "github" {
+			t.Fatalf("wrong theme after confirm: %s/%s syntax=%s", name, mode, ui.CurrentSyntaxThemeName())
+		}
+	}
+}
+
+func TestThemeScreenKeepsStructuredPaletteSamples(t *testing.T) {
+	chatScreenTestSeamsInstall(t, true)
+	session := newChatScreenTestSession(t)
+	profile := style.ColorProfile{ColorProfile: render.TrueColorProfile()}
+	theme := ui.ThemeContextForTheme(ui.BuildThemePreview("focus", "dark"), profile)
+	chatScreenDocumentRunner = func(_ *ChatSession, _ ui.ScreenLease, opts ui.DebugOverlayOptions) error {
+		if strings.Contains(opts.Body, "\x1b") || opts.Body != opts.Document.PlainText() {
+			t.Fatal("plain fallback must have the same content without ANSI")
+		}
+		colored := style.RenderDocument(opts.Document, theme)
+		if !strings.Contains(colored, "\x1b[38;2;") || !strings.Contains(colored, "Hello") {
+			t.Fatal("preview lost syntax colors")
+		}
+		for _, name := range ui.SupportedThemePresetNames() {
+			sample := render.LinesDoc(ui.ThemeSampleLine("", nil))
+			ctx := ui.ThemeContextForTheme(ui.BuildThemePreview(name, ""), profile)
+			if !strings.Contains(colored, style.RenderDocument(sample, ctx)) {
+				t.Fatalf("missing %s sample colors", name)
+			}
+		}
+		return nil
+	}
+	out := openChatScreen(session, chatScreenThemeReadOnlySpec("preview", buildChatThemePreviewDocument()))
+	if out.Err != nil || out.Degraded {
+		t.Fatalf("preview unavailable: %+v", out)
+	}
+}
 
 func TestExecuteStructuredThemeCommandStatusListPreviewStayReadOnly(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")

@@ -3,15 +3,26 @@ package ui
 import (
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 )
 
-var (
-	liveOSCOnce sync.Once
-	liveOSCFG   *style.RGB
-	liveOSCBG   *style.RGB
-)
+type oscDefaults struct {
+	fg, bg *style.RGB
+}
+
+var liveOSCOnce sync.Once
+var liveOSCColors atomic.Pointer[oscDefaults]
+
+// Theme lookup may run before (or during) terminal initialization. Never
+// start a probe, consume input or wait for a terminal reply from that path.
+func cachedOSCDefaults() (fg, bg *style.RGB) {
+	if colors := liveOSCColors.Load(); colors != nil {
+		return colors.fg, colors.bg
+	}
+	return nil, nil
+}
 
 // LiveOSCProbe returns a process-once OSC 10/11 probe against stdin/stdout.
 //
@@ -25,13 +36,18 @@ var (
 func LiveOSCProbe() style.OSCProbeFunc {
 	return func() (fg, bg *style.RGB) {
 		liveOSCOnce.Do(func() {
-			liveOSCFG, liveOSCBG = style.ProbeOSCDefaultColors(style.OSCProbeOptions{
+			fg, bg := style.ProbeOSCDefaultColors(style.OSCProbeOptions{
 				Writer:  os.Stdout,
 				Reader:  os.Stdin,
 				Timeout: style.DefaultOSCProbeTimeout,
 			})
+			liveOSCColors.Store(&oscDefaults{fg: fg, bg: bg})
+			if bg != nil {
+				// Some formatters use the syntax default set before the TTY probe.
+				refreshAutoSyntaxTheme()
+			}
 		})
-		return liveOSCFG, liveOSCBG
+		return cachedOSCDefaults()
 	}
 }
 
@@ -39,5 +55,5 @@ func LiveOSCProbe() style.OSCProbeFunc {
 // Production code must not call this.
 func ResetLiveOSCProbeForTest() {
 	liveOSCOnce = sync.Once{}
-	liveOSCFG, liveOSCBG = nil, nil
+	liveOSCColors.Store(nil)
 }

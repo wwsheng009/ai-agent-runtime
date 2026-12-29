@@ -269,19 +269,7 @@ func BuildThemePreview(palette string, mode string) *Theme {
 		}
 	}
 
-	// Resolve to concrete light/dark so createThemeWithPalette does not read globals.
-	actualType := modePref
-	switch modePref {
-	case ThemeLight, ThemeDark:
-		// keep
-	default:
-		actualType = detectTerminalThemeType()
-		if actualType != ThemeLight && actualType != ThemeDark {
-			actualType = ThemeDark
-		}
-	}
-
-	return createThemeWithPalette(actualType, resolvedPalette)
+	return createThemeWithPalette(modePref, resolvedPalette)
 }
 
 // FormatThemePreviewSample returns a short colored sample line for a theme.
