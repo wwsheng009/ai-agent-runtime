@@ -1583,6 +1583,43 @@ func TestGrepTool_RgArgsCompatibilityBuiltin(t *testing.T) {
 	}
 }
 
+func TestGrepTool_GlobRespectsGitignoreWhenRipgrepAvailable(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root) // Keep the developer's global ignore rules out of this fixture.
+	for name, content := range map[string]string{
+		".gitignore": "ignored.GO\n",
+		"kept.GO":    "needle\n",
+		"ignored.GO": "needle\n",
+		"other.txt":  "needle\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool := NewGrepTool()
+	tool.lookPath = func(string) (string, error) { return "rg", nil }
+	tool.runCommand = func(context.Context, string, string, []string) ([]byte, error) {
+		t.Fatal("rg --glob can re-include ignored files; expected the walker")
+		return nil, nil
+	}
+	result, err := tool.Execute(context.Background(), map[string]interface{}{
+		"path":                  root,
+		"pattern":               "needle",
+		"glob":                  []interface{}{"*.go"},
+		"glob_case_insensitive": true,
+		"mode":                  "files",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result == nil || !result.Success || result.Metadata["engine"] != "walker" {
+		t.Fatalf("expected successful walker search, got %+v", result)
+	}
+	if !strings.Contains(result.Content, "kept.GO") || strings.Contains(result.Content, "ignored.GO") || strings.Contains(result.Content, "other.txt") {
+		t.Fatalf("expected only the non-ignored glob match, got %q", result.Content)
+	}
+}
+
 func TestGrepTool_RgAliasesTranslateToRipgrepArgs(t *testing.T) {
 	tool := NewGrepTool()
 	var gotArgs []string
@@ -1592,17 +1629,25 @@ func TestGrepTool_RgAliasesTranslateToRipgrepArgs(t *testing.T) {
 	}
 	tool.runCommand = func(ctx context.Context, binaryPath, workingDir string, args []string) ([]byte, error) {
 		gotArgs = append([]string(nil), args...)
-		return []byte("main.go:1:hello\n"), nil
+		return nil, nil
 	}
 
-	_, _ = tool.Execute(context.Background(), map[string]interface{}{
+	// With default ignores, explicit globs intentionally use the walker.
+	result, err := tool.Execute(context.Background(), map[string]interface{}{
 		"pattern":            "hello",
 		"path":               t.TempDir(),
 		"glob":               []interface{}{"*.go", "!*.test.go"},
+		"no_ignore":          true,
 		"type_not":           "py",
 		"files_with_matches": true,
 		"fixed_strings":      true,
 	})
+	if err != nil || result == nil || !result.Success || result.Metadata["engine"] != "ripgrep" {
+		t.Fatalf("expected ripgrep, got %+v, err=%v", result, err)
+	}
+	if !containsString(gotArgs, "--no-ignore") {
+		t.Fatalf("expected --no-ignore in rg args, got %v", gotArgs)
+	}
 	argsStr := strings.Join(gotArgs, " ")
 
 	if !strings.Contains(argsStr, "--glob *.go") {
@@ -2626,18 +2671,22 @@ func TestGrepTool_GlobCaseInsensitiveTranslatesToRipgrep(t *testing.T) {
 	}
 	tool.runCommand = func(ctx context.Context, binaryPath, workingDir string, args []string) ([]byte, error) {
 		gotArgs = append([]string(nil), args...)
-		return []byte("sample.GO\n"), nil
+		return nil, nil
 	}
 
-	_, _ = tool.Execute(context.Background(), map[string]interface{}{
+	result, err := tool.Execute(context.Background(), map[string]interface{}{
 		"pattern":               "needle",
 		"path":                  t.TempDir(),
 		"mode":                  "files",
 		"glob":                  []interface{}{"*.go"},
 		"glob_case_insensitive": true,
+		"no_ignore":             true,
 	})
+	if err != nil || result == nil || !result.Success || result.Metadata["engine"] != "ripgrep" {
+		t.Fatalf("expected ripgrep, got %+v, err=%v", result, err)
+	}
 	argsStr := strings.Join(gotArgs, " ")
-	if !strings.Contains(argsStr, "--glob-case-insensitive") {
+	if !containsString(gotArgs, "--glob-case-insensitive") {
 		t.Fatalf("expected --glob-case-insensitive in rg args, got %v", gotArgs)
 	}
 	if !strings.Contains(argsStr, "--glob *.go") {
