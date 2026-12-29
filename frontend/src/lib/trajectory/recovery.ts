@@ -104,18 +104,22 @@ export const ASSISTANT_RUNTIME_EVENT_TYPES: ReadonlySet<string> = new Set([
   ...LEGACY_ASSISTANT_RUNTIME_EVENT_TYPES,
 ]);
 
+// 仅通知工作区刷新会话列表；实时流和历史回放都要推进 seq，但不建轨迹行。
+export const SESSION_TITLE_UPDATED_EVENT_TYPE = "session.title.updated";
+
 /**
  * 可映射进轨迹的 runtime 生命周期事件白名单（Q4）。
  *
  * Batch 2：不再手写清单，由事件契约生成物派生——落盘（session_store）事件减去
  * 助手增量（专门路径）、工具帧桥（chat_bridge；工具生命周期已由
- * chat.sse.tool_start/tool_end 呈现，避免重复行）与 provenance 承载类型（不建行）。
+ * chat.sse.tool_start/tool_end 呈现，避免重复行）、会话标题更新与 provenance 承载类型。
  * 注册表新增落盘生命周期事件会自动进入本集合，经 `runtimeEventToTrajectoryPush`
  * 的通用 runtime 行渲染——把类型漂移从「静默丢弃」升级为可见行（P0-1）。
  */
 export const RUNTIME_EVENT_TYPES: ReadonlySet<string> = new Set([
   ...RUNTIME_EVENT_PERSISTED_TYPES.filter(
     (type) =>
+      type !== SESSION_TITLE_UPDATED_EVENT_TYPE &&
       !ASSISTANT_RUNTIME_EVENT_TYPES.has(type) &&
       !RUNTIME_EVENT_CHAT_BRIDGE_TYPES.includes(type) &&
       !RUNTIME_EVENT_PROVENANCE_TYPES.includes(type),

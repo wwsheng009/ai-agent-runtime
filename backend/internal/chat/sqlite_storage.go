@@ -2083,10 +2083,6 @@ func (s *SQLiteSessionStorage) upsertSessionMetadataTx(ctx context.Context, tx *
 	// 使 checkpoint 边界在 canonical 层（metadata context）持久存在；元数据壳
 	// 写入（HistoryLoaded=false）不动该键，避免壳快照覆盖/误删最新边界。
 	syncCompactBoundaryContext(session)
-	metadataJSON, err := json.Marshal(session.Metadata)
-	if err != nil {
-		return fmt.Errorf("encode session metadata: %w", err)
-	}
 	tagsJSON, err := json.Marshal(session.Metadata.Tags)
 	if err != nil {
 		return fmt.Errorf("encode session tags: %w", err)
@@ -2097,13 +2093,15 @@ func (s *SQLiteSessionStorage) upsertSessionMetadataTx(ctx context.Context, tx *
 	}
 	var sessionGeneration, purgeGeneration int64
 	var purgeState string
+	var stored SessionMetadata
 	err = tx.QueryRowContext(ctx, `
 		SELECT COALESCE(session_generation, 0), COALESCE(purge_generation, 0),
-		       COALESCE(purge_state, 'active')
+		       COALESCE(purge_state, 'active'), title, title_source
 		FROM sessions WHERE id = ?
-	`, session.ID).Scan(&sessionGeneration, &purgeGeneration, &purgeState)
+	`, session.ID).Scan(&sessionGeneration, &purgeGeneration, &purgeState, &stored.Title, &stored.TitleSource)
 	switch {
 	case err == nil:
+		preserveStoredTitle(&session.Metadata, stored)
 		if purgeState != "active" {
 			return fmt.Errorf("%w: session=%s state=%s", ErrSessionPurgeInProgress, session.ID, purgeState)
 		}
@@ -2132,6 +2130,10 @@ func (s *SQLiteSessionStorage) upsertSessionMetadataTx(ctx context.Context, tx *
 		purgeGeneration = 0
 	default:
 		return fmt.Errorf("read session generation: %w", err)
+	}
+	metadataJSON, err := json.Marshal(session.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode session metadata: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sessions (

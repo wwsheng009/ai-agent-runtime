@@ -1272,6 +1272,7 @@ func TestChatWebSSEEventName(t *testing.T) {
 		mapped   bool
 	}{
 		{runtimechat.EventLLMRequestStarted, "turn_start", true},
+		{runtimechat.EventSessionTitleUpdated, "session_title_updated", true},
 		{"llm.request.started", "turn_start", true},
 		{runtimechat.EventAssistantReasoningDelta, "reasoning_delta", true},
 		{runtimechat.EventAssistantReasoning, "reasoning_delta", true},

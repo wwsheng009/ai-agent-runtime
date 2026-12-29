@@ -28,6 +28,7 @@ export type ProviderDraftInput = {
   headersJson: string;
   /** 每模型能力草稿（model_capabilities.<model> 的编辑态），保存时按非空字段序列化。 */
   modelCapabilityDrafts: Record<string, ProviderModelDraft>;
+  sessionTitle: { enabled: boolean; model: string };
   modelMappingsJson: string;
   name: string;
   protocol: string;
@@ -109,6 +110,12 @@ export function buildProviderRecordFromDraft(
     record: {
       ...extraFields.record,
       enabled: draft.enabled,
+      ...(!draft.sessionTitle.enabled || draft.sessionTitle.model.trim()
+        ? { session_title: {
+            enabled: draft.sessionTitle.enabled,
+            ...(draft.sessionTitle.model.trim() ? { model: draft.sessionTitle.model.trim() } : {}),
+          } }
+        : {}),
       protocol: draft.protocol.trim(),
       base_url: draft.baseUrl.trim(),
       api_path: draft.apiPath.trim(),

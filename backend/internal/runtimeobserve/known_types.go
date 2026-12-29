@@ -126,8 +126,9 @@ func buildKnownEventTypes() map[string]bool {
 		"parent.turn.finalized",
 		"parent.turn.canceled",
 		"session_interrupted",       // :7
-		"assistant_delta",           // :8
-		"assistant_reasoning",       // :9
+		"session.title.updated",     // chat.EventSessionTitleUpdated
+		"assistant_delta",           // :9
+		"assistant_reasoning",       // :10
 		"assistant.reasoning",       // :13（canonical 别名）
 		"assistant.image_progress",  // :14
 		"assistant_stream_reset",    // events.EventAssistantStreamReset（重试 attempt 边界）

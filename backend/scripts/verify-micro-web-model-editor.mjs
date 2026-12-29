@@ -44,6 +44,7 @@ globalThis.document = window.document;
 // Node 24 的 globalThis.navigator 只有 getter，用 defineProperty 覆盖。
 Object.defineProperty(globalThis, "navigator", { value: window.navigator, configurable: true });
 globalThis.HTMLElement = window.HTMLElement;
+globalThis.Option = window.Option;
 globalThis.Node = window.Node;
 globalThis.Event = window.Event;
 window.HTMLElement.prototype.scrollIntoView = function () {};
@@ -537,6 +538,36 @@ addInput().value = "leftover-id";
 mod.openProviderEditor("beta");
 check("reopen clears pending add input", addInput().value === "", JSON.stringify(addInput().value));
 check("reopen clears notice", notice() === "", notice());
+
+async function submitProvider() {
+  lastSaveBody = null;
+  $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+  await flush(30);
+  if (!lastSaveBody) throw new Error("provider submit failed");
+  return lastSaveBody;
+}
+snapshot.providers[0].protocol = "codex";
+// A listed Codex model is a suggestion only. Clearing an override must
+// explicitly remove it from the provider on the next save.
+const luna = "gpt-5.6-luna";
+snapshot.providers[0].supported_models.push(luna);
+cfgAdmin.loadConfigAdmin();
+await flush();
+mod.openProviderEditor("alpha");
+const titleModel = $("cfg-title-model");
+titleModel.focus();
+check("Codex lists Luna without selecting it", titleModel.value === "" &&
+  Array.from($("cfg-title-models").options).some(option => option.value === luna));
+const titleDefault = (await submitProvider()).session_title;
+check("default title follows the session", titleDefault?.enabled && titleDefault.model === "", titleDefault);
+snapshot.providers[0].session_title = { enabled: true, model: luna };
+cfgAdmin.loadConfigAdmin();
+await flush();
+mod.openProviderEditor("alpha");
+check("explicit title model restored", titleModel.value === luna, titleModel.value);
+titleModel.value = "";
+const titleReset = (await submitProvider()).session_title;
+check("clearing title model restores session default", titleReset?.enabled && titleReset.model === "", titleReset);
 
 if (failed) { console.log("\n" + failed + " FAILED"); process.exit(1); }
 console.log("\nALL PASS");

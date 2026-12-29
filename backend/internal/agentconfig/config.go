@@ -308,6 +308,7 @@ func (s ModelCapabilitySpec) EffectiveNativeWebSearch() NativeWebSearchCapabilit
 
 // Provider holds provider configuration.
 type Provider struct {
+	SessionTitle       SessionTitleConfig             `yaml:"session_title,omitempty" mapstructure:"session_title" json:"session_title,omitzero"`
 	Enabled            bool                           `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
 	Type               string                         `yaml:"type" mapstructure:"type" json:"type"`
 	Protocol           string                         `yaml:"protocol" mapstructure:"protocol" json:"protocol"`
@@ -351,6 +352,13 @@ type Provider struct {
 	SiteTypeScores     map[string]int           `yaml:"site_type_scores,omitempty" mapstructure:"site_type_scores" json:"site_type_scores,omitempty"`
 	AccountAuthRef     string                   `yaml:"account_auth_ref,omitempty" mapstructure:"account_auth_ref" json:"account_auth_ref,omitempty"`
 	Account            *ProviderAccountSnapshot `yaml:"account,omitempty" mapstructure:"account" json:"account,omitempty"`
+}
+
+// SessionTitleConfig applies only to the first user prompt. An omitted switch
+// enables automatic titles. An empty model follows the session model.
+type SessionTitleConfig struct {
+	Enabled *bool  `yaml:"enabled,omitempty" mapstructure:"enabled" json:"enabled,omitempty"`
+	Model   string `yaml:"model,omitempty" mapstructure:"model" json:"model,omitempty"`
 }
 
 // ResponseMarkerRule describes one response marker strip rule: Models are

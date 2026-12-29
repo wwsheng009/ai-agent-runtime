@@ -562,7 +562,7 @@ func (s *Session) ApplyCompactTitleLineage(parentSessionID, rootTitleHint string
 	// Compaction never rewrites the user-visible title. Repair legacy titles
 	// that still embed the old " · compact #N" marker (manual titles are left
 	// untouched so a user-typed marker survives).
-	if s.Metadata.TitleSource != sessionTitleSourceManual {
+	if !protectedSessionTitle(s.Metadata.TitleSource) {
 		if cleaned, changed := repairCompactTitleMarker(strings.TrimSpace(s.Metadata.Title)); changed {
 			s.Metadata.Title = cleaned
 			if s.Metadata.TitleSource == sessionTitleSourceCompact {
@@ -872,7 +872,7 @@ func (s *Session) PreviewNeedsHistory() bool {
 	titleSource := strings.TrimSpace(s.Metadata.TitleSource)
 	// manual 标题恒返回存储值；compact 标题恒返回（修复标记后的）存储值：
 	// 两条路径都不会回退到 derivedTitle()。
-	if titleSource == sessionTitleSourceManual || titleSource == sessionTitleSourceCompact {
+	if protectedSessionTitle(titleSource) || titleSource == sessionTitleSourceCompact {
 		return false
 	}
 	if cleaned, changed := repairCompactTitleMarker(title); changed {
@@ -989,8 +989,8 @@ func (s *Session) refreshDerivedTitle() {
 	currentTitle := strings.TrimSpace(s.Metadata.Title)
 	titleSource := strings.TrimSpace(s.Metadata.TitleSource)
 
-	// Manual titles are always sticky across history rewrites.
-	if titleSource == sessionTitleSourceManual {
+	// Manual and generated titles are independent of history rewrites.
+	if protectedSessionTitle(titleSource) {
 		return
 	}
 
@@ -1037,8 +1037,7 @@ func (s *Session) effectiveTitle() string {
 	derivedTitle := s.derivedTitle()
 	titleSource := strings.TrimSpace(s.Metadata.TitleSource)
 
-	// Manual titles are always sticky.
-	if titleSource == sessionTitleSourceManual {
+	if protectedSessionTitle(titleSource) {
 		return currentTitle
 	}
 
@@ -1151,7 +1150,7 @@ func isContextManagementArtifact(msg types.Message) bool {
 // derived from compaction summaries, or instruction-pollution titles that
 // survived older writes. Manual titles are always left untouched.
 func needsLegacyTitleRepair(source, title string) bool {
-	if strings.TrimSpace(source) == sessionTitleSourceManual {
+	if protectedSessionTitle(strings.TrimSpace(source)) {
 		return false
 	}
 	title = strings.TrimSpace(title)

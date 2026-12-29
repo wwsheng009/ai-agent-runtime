@@ -84,6 +84,22 @@
 
 `configs/runtime.yaml` / `backend/configs/runtime.yaml` 是**开发目录布局，不再是隐式配置层**：CLI 解析顺序为「显式非约定覆盖 → `./.aicli/runtime.yaml` → `~/.aicli/runtime.yaml` → 空」，空表示使用内置默认值且不告警。只有调用方显式传入该文件时才读取（例如 runtime-server 的 `--config`）；旧模板里遗留的这两个约定值会被识别并忽略，不会报"未找到配置文件"。
 
+### 自动生成会话标题（Provider 级）
+
+默认开启。可在工作区或 `aicli micro web` 的 Provider 编辑器中修改，也可以在对应的 `providers.items.<名称>` 下配置：
+
+```yaml
+session_title:
+  enabled: true   # 不希望产生额外请求时设为 false
+  model: ""       # 留空跟随会话模型，也可指定本 Provider 的其他模型
+```
+
+普通 `SessionActor` 会话（CLI、Web 默认 ReAct 对话）先显示首条有效用户消息的截断标题。首次主模型调用成功后，后台向**实际响应的 Provider** 额外发一次独立请求，可能计费。
+
+所有协议（包括 Codex）都遵循同一规则。`session_title.model` 省略或留空时，标题请求跟随首个成功主请求实际使用的模型，包括模型别名映射和网关路由结果。只有显式填写该字段才会指定标题模型，且仍使用同一 Provider。清空已填写的模型名即可恢复默认行为。
+
+标题请求只使用标题指令和首条消息文本（最多 2000 字符），不携带历史、工具或记忆。生成结果限制为单行、最多 36 字符。超时、请求失败或标题无效时不重试，保留临时标题。手动改名优先；已有会话不批量补生成。子会话、团队任务及非 ReAct 的兼容直连路径不触发。
+
 ### 模型卡片目录 `model_cards.yaml`（provider 元数据）
 
 模型卡片目录独立于上面的 bootstrap 层栈，按**低 → 高**五层加载

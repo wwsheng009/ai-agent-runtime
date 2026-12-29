@@ -1977,6 +1977,7 @@ func buildSkillsProviderConfigs(cfg *config.Config) map[string]*runtimellm.Provi
 		maxRetries := runtimellm.ProviderMaxRetriesFromAgentConfig(cfg)
 
 		providerConfigs[name] = &runtimellm.ProviderConfig{
+			SessionTitle:          provider.SessionTitle,
 			Type:                  providerType,
 			APIKey:                provider.GetAPIKey(),
 			BaseURL:               provider.BaseURL,

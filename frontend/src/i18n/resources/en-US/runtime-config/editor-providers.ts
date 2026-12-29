@@ -4,6 +4,13 @@ import type { zhRuntimeConfigEditorProviders } from "../../zh-CN/runtime-config/
 
 export const enRuntimeConfigEditorProviders = {
   providers: {
+    sessionTitle: {
+      enable: "Generate session titles automatically",
+      cost: "Each new session sends its first message to this provider in one extra request. Charges may apply.",
+      model: "Title model (optional)",
+      auto: "Use session model",
+      hint: "Leave blank to use the current session’s model, or select or enter another model from this provider.",
+    },
     title: "Providers",
     emptyState: "No providers yet. Create a new provider draft to get started.",
     create: "New provider",

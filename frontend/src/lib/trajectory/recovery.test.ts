@@ -129,6 +129,16 @@ describe("trajectoryEventAction：可渲染 push / 过滤事件 skip 空洞 / �
     }
   });
 
+  it("标题更新只推进回放游标，下一条消息仍可渲染", () => {
+    const title = runtimeEvent("session.title.updated", 9);
+    const chunk = chatSseEvent("chunk", 10, { content: "继续" });
+    expect(trajectoryEventAction(title)).toEqual({ kind: "skip", seq: 9 });
+    expect(nextRecoveryAfter([title], 8)).toBe(9);
+    expect(trajectoryRecoveryPushes([title, chunk])).toMatchObject([
+      { kind: "chunk", payload: { _event: { sequence: 10 } } },
+    ]);
+  });
+
   it("被过滤但不属于工具生命周期的事件（context.profile.injected）→ skip 空洞", () => {
     const profile = trajectoryEventAction({
       type: "context.profile.injected",

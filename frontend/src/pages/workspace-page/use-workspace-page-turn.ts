@@ -16,6 +16,7 @@ import { useWorkspaceSessionActions } from "@/hooks/workspace/use-workspace-sess
 import { NEW_THREAD_ID } from "@/hooks/workspace/use-workspace-thread-selection";
 import { ingestJobOutputEvent } from "@/lib/job-output-stream/store";
 import { normalizeSessionId } from "@/lib/session-id";
+import { SESSION_TITLE_UPDATED_EVENT_TYPE } from "@/lib/trajectory/recovery";
 import { applySessionHistoryToThread } from "@/lib/workspace-thread-state";
 
 import { useWorkspacePageSessionContext } from "./use-workspace-page-session-context";
@@ -183,10 +184,15 @@ export function useWorkspacePageTurn() {
   // 面板对展开的 live 任务做事件驱动的增量跟随（不再纯靠轮询）。
   const handleRuntimeEvent = useCallback(
     (event: Parameters<typeof applyPendingInteractionEvent>[0]) => {
+      if (event.type === SESSION_TITLE_UPDATED_EVENT_TYPE) {
+        // 标题可能晚于回合结束；以新快照为准，避免覆盖并发手动改名。
+        handleRefreshRuntimeSessions();
+        return;
+      }
       applyPendingInteractionEvent(event);
       ingestJobOutputEvent(event);
     },
-    [applyPendingInteractionEvent],
+    [applyPendingInteractionEvent, handleRefreshRuntimeSessions],
   );
   // 尾部优先回放：先回放「最近一页」事件，再放行实时流建连。顺序很重要——
   // 若先建连（after=0），后端会把整份事件日志按 SSE dump 重放一遍，窗口化

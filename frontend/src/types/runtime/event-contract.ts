@@ -100,6 +100,7 @@ export type RuntimeEventType =
   | "schedule.changed"
   | "session.checkpoint_persist_error"
   | "session.routing_changed"
+  | "session.title.updated"
   | "session_compact_completed"
   | "session_compact_failed"
   | "session_compact_skipped"
@@ -226,6 +227,7 @@ export const RUNTIME_EVENT_CHANNELS: Record<
   "schedule.changed": ["live_only"],
   "session.checkpoint_persist_error": [],
   "session.routing_changed": ["session_store"],
+  "session.title.updated": ["session_store"],
   "session_compact_completed": ["session_store"],
   "session_compact_failed": ["session_store"],
   "session_compact_skipped": ["session_store"],
@@ -300,6 +302,7 @@ export const RUNTIME_EVENT_PERSISTED_TYPES: readonly RuntimeEventType[] = [
   "parent.turn.waiting",
   "recall.performed",
   "session.routing_changed",
+  "session.title.updated",
   "session_compact_completed",
   "session_compact_failed",
   "session_compact_skipped",

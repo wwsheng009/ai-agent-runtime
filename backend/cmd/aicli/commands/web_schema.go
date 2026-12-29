@@ -169,6 +169,7 @@ var chatWebSSEMappings = []chatWebSSEMapping{
 	{BusEvent: runtimechat.EventSessionStart, SSEEvent: "session_start", Desc: "会话开始"},
 	{BusEvent: runtimechat.EventSessionEnd, SSEEvent: "session_end", Desc: "会话结束"},
 	{BusEvent: runtimechat.EventSessionInterrupted, SSEEvent: "session_interrupted", Desc: "会话中断"},
+	{BusEvent: runtimechat.EventSessionTitleUpdated, SSEEvent: "session_title_updated", Desc: "会话标题已更新"},
 	{BusEvent: runtimechat.EventLLMRequestStarted, SSEEvent: "turn_start", Desc: "LLM 请求开始（turn 开始）"},
 	{BusEvent: "llm.request.started", SSEEvent: "turn_start", Desc: "LLM 请求开始（turn 开始，技能 handler 点号名）"},
 	{BusEvent: runtimechat.EventAssistantDelta, SSEEvent: "assistant_delta", Desc: "流式文本增量"},

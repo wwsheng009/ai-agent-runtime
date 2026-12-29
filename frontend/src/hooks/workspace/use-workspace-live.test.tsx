@@ -171,6 +171,7 @@ function Harness({
   trajectoryStore,
   onThreadsChange,
   onRefreshRuntimeState,
+  onRuntimeEvent,
 }: {
   apiRef: { current: LiveApi | null };
   activeTurn: RuntimeSessionActiveTurn | null;
@@ -181,6 +182,7 @@ function Harness({
   trajectoryStore: TrajectoryStore;
   onThreadsChange: (thread: Thread) => void;
   onRefreshRuntimeState?: () => void;
+  onRuntimeEvent?: (event: SessionRuntimeEvent) => void;
 }) {
   const [thread, setThread] = useState(initialThread);
   const setThreads = useCallback<Dispatch<SetStateAction<Thread[]>>>(
@@ -201,7 +203,7 @@ function Harness({
     deltaCoordinator,
     localResponding,
     localTurnId,
-    onRuntimeEvent: () => {},
+    onRuntimeEvent: onRuntimeEvent ?? (() => {}),
     refreshRuntimeState: onRefreshRuntimeState,
     selectedThread: thread,
     sessionActiveTurn: serverTurn,
@@ -258,6 +260,7 @@ describe("刷新后续传（runtime/stream 增量接续到被认领的消息）"
       localResponding?: boolean;
       localTurnId?: string | null;
       onRefreshRuntimeState?: () => void;
+      onRuntimeEvent?: (event: SessionRuntimeEvent) => void;
     } = {},
   ): RenderedHarness {
     const apiRef: { current: LiveApi | null } = { current: null };
@@ -282,6 +285,7 @@ describe("刷新后续传（runtime/stream 增量接续到被认领的消息）"
             localTurnId={localTurnId}
             trajectoryStore={trajectoryStore}
             onRefreshRuntimeState={options.onRefreshRuntimeState}
+            onRuntimeEvent={options.onRuntimeEvent}
             onThreadsChange={(next) => {
               latest = next;
             }}
@@ -497,6 +501,25 @@ describe("刷新后续传（runtime/stream 增量接续到被认领的消息）"
 
     expect(mockInterrupt).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([null, activeTurn()])("标题更新交给页面刷新，不改动消息或打断流（%j）", (turn) => {
+    const onRuntimeEvent = vi.fn();
+    const { thread, store } = renderHarness(turn, { onRuntimeEvent });
+    const before = thread().messages;
+    const event: SessionRuntimeEvent = {
+      type: "session.title.updated",
+      session_id: "session-1",
+      timestamp: "t",
+      payload: { seq: 1 },
+    };
+    act(() => { calls[0].handlers.onEvent?.(event); });
+    store.flush();
+    expect(onRuntimeEvent).toHaveBeenCalledWith(event);
+    expect(store.getSnapshot().lastEventSeq).toBe(1);
+    expect(store.getSnapshot().items).toHaveLength(0);
+    expect(thread().messages).toEqual(before);
+    expect(calls).toHaveLength(1);
   });
 
   it("运行时生命周期事件桥接到轨迹快照（可渲染事件 push / 过滤事件前移空洞游标）", async () => {

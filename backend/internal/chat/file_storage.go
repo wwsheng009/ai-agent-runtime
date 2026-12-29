@@ -520,6 +520,8 @@ func (p *fileSessionPreviewText) apply(metadata *SessionMetadata) {
 	title := strings.TrimSpace(metadata.Title)
 
 	switch metadata.TitleSource {
+	case sessionTitleSourceGenerated:
+		// Only the summary below is derived from history.
 	case sessionTitleSourceManual:
 		// Manual titles are sticky; only trim a stale compact marker.
 		if cleaned, changed := repairCompactTitleMarker(title); changed {
@@ -658,6 +660,9 @@ func (s *FileStorage) writeSessionLocked(session *Session) error {
 		}
 		if existing != nil && NormalizeSessionID(existing.ID) != session.ID {
 			return fmt.Errorf("%w: session id collides with existing session %q", ErrInvalidSession, existing.ID)
+		}
+		if existing != nil {
+			preserveStoredTitle(&session.Metadata, existing.Metadata)
 		}
 	} else if !os.IsNotExist(statErr) {
 		return fmt.Errorf("stat session %s: %w", session.ID, statErr)

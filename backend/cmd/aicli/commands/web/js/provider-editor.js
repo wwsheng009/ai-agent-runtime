@@ -120,6 +120,18 @@ function headersFromText(text) {
 
 export function openProviderEditor(name) {
   var p = name ? providerByName(name) : null;
+  var titleEnabled = configEl("cfg-title-enabled");
+  var titleModel = configEl("cfg-title-model");
+  titleEnabled.checked = p?.session_title?.enabled !== false;
+  titleModel.value = p?.session_title?.model || "";
+  titleModel.disabled = !titleEnabled.checked;
+  titleEnabled.onchange = function () { titleModel.disabled = !titleEnabled.checked; };
+  titleModel.onfocus = function () {
+    var models = uniqueModels(currentModels().concat(configEl("cfg-provider-default-model").value));
+    configEl("cfg-title-models").replaceChildren(...models.map(function (model) {
+      return new Option(model, model);
+    }));
+  };
   cfgModelDraft = {};
   cfgModelSelected = "";
   cfgModelFilter = "";
@@ -1380,6 +1392,10 @@ function saveProvider(ev) {
     default_model: (configEl("cfg-provider-default-model").value || "").trim(),
     supported_models: models,
     enabled: configEl("cfg-provider-enabled").checked,
+    session_title: {
+      enabled: configEl("cfg-title-enabled").checked,
+      model: configEl("cfg-title-model").value.trim(),
+    },
     set_default_provider: configEl("cfg-provider-set-default").checked,
     model_capabilities: capabilities
   };

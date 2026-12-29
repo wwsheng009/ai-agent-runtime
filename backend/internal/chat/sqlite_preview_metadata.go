@@ -24,9 +24,11 @@ func (s *SQLiteSessionStorage) UpdatePreviewMetadata(ctx context.Context, sessio
 	}
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE sessions
-		SET title = ?, title_source = ?, summary = ?
+		SET title = CASE WHEN title_source IN ('manual','generated') THEN title ELSE ? END,
+		    title_source = CASE WHEN title_source IN ('manual','generated') THEN title_source ELSE ? END,
+		    summary = ?
 		WHERE id = ?
-		  AND (title IS NOT ? OR title_source IS NOT ? OR summary IS NOT ?)
+		  AND ((title_source NOT IN ('manual','generated') AND (title IS NOT ? OR title_source IS NOT ?)) OR summary IS NOT ?)
 	`, title, titleSource, summary, sessionID, title, titleSource, summary); err != nil {
 		return fmt.Errorf("update session preview metadata: %w", err)
 	}

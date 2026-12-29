@@ -40,6 +40,7 @@ func BuildRuntimeProviderConfigs(cfg *agentconfig.Config) map[string]*runtimellm
 		maxTransportRetries := runtimellm.ProviderMaxTransportRetriesFromAgentConfig(cfg)
 
 		providerConfigs[name] = &runtimellm.ProviderConfig{
+			SessionTitle:            provider.SessionTitle,
 			Type:                    providerType,
 			APIKey:                  provider.GetAPIKey(),
 			BaseURL:                 provider.BaseURL,

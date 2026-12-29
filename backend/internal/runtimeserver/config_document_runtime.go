@@ -439,6 +439,7 @@ func classifyProviderItemPath(path string) runtimeConfigPathDisposition {
 	case hasConfigPathPrefix(fieldPath, "enabled"),
 		hasConfigPathPrefix(fieldPath, "type"),
 		hasConfigPathPrefix(fieldPath, "protocol"),
+		hasConfigPathPrefix(fieldPath, "session_title"),
 		hasConfigPathPrefix(fieldPath, "base_url"),
 		hasConfigPathPrefix(fieldPath, "api_key"),
 		hasConfigPathPrefix(fieldPath, "api_keys"),

@@ -5,6 +5,8 @@ import {
   type ProviderDraftInput,
 } from "./runtime-provider-domain-form-utils";
 import { emptyProviderModelDraft } from "./runtime-provider-domain-editor/model-capability-draft";
+import { createProviderDraftInput } from "./runtime-provider-domain-editor/draft-utils";
+import { listRuntimeProviderSummaries } from "./runtime-provider-config-utils";
 
 function createDraft(overrides?: Partial<ProviderDraftInput>): ProviderDraftInput {
   return {
@@ -26,6 +28,7 @@ function createDraft(overrides?: Partial<ProviderDraftInput>): ProviderDraftInpu
     truncationAdapter: "openai_local",
     headersJson: JSON.stringify({ "x-org": "runtime" }),
     modelCapabilityDrafts: {},
+    sessionTitle: { enabled: true, model: "" },
     modelMappingsJson: JSON.stringify({ "*": "deepseek-chat" }),
     extraJson: JSON.stringify({ retries: 3 }),
     setAsDefault: true,
@@ -42,6 +45,36 @@ function createDraft(overrides?: Partial<ProviderDraftInput>): ProviderDraftInpu
 }
 
 describe("runtime-provider-domain-editor", () => {
+  it("leaves the Codex title model unset even when Luna is available", () => {
+    const luna = "gpt-5.6-luna";
+    const [provider] = listRuntimeProviderSummaries({
+      providers: { items: { sample: {
+        protocol: "codex", default_model: luna, supported_models: [luna, "chat"],
+      } } },
+    });
+    const draft = createProviderDraftInput(provider, "sample");
+    expect(draft.sessionTitle).toEqual({ enabled: true, model: "" });
+    expect(buildProviderRecordFromDraft(draft).record).not.toHaveProperty("session_title");
+    draft.sessionTitle.model = luna;
+    expect(buildProviderRecordFromDraft(draft).record?.session_title).toEqual({ enabled: true, model: luna });
+  });
+
+  it("defaults to automatic titles and round-trips provider overrides", () => {
+    const initial = createProviderDraftInput(null, "sample");
+    expect(initial.sessionTitle).toEqual({ enabled: true, model: "" });
+    expect(buildProviderRecordFromDraft(createDraft()).record).not.toHaveProperty("session_title");
+    const session_title = { enabled: false, model: "mini" };
+    const [provider] = listRuntimeProviderSummaries({
+      providers: { items: { sample: { session_title } } },
+    });
+    const draft = createProviderDraftInput(provider, "sample");
+    expect(draft.sessionTitle).toEqual(session_title);
+    expect(draft.extraJson).not.toContain("session_title");
+    expect(buildProviderRecordFromDraft(draft).record?.session_title).toEqual(session_title);
+    draft.sessionTitle = { enabled: true, model: "  " };
+    expect(buildProviderRecordFromDraft(draft).record).not.toHaveProperty("session_title");
+  });
+
   it("builds a provider record from the modal draft", () => {
     const result = buildProviderRecordFromDraft(createDraft());
 

@@ -227,6 +227,9 @@ func (s *InMemoryStorage) Save(ctx context.Context, session *Session) error {
 		return ErrInvalidSession
 	}
 	stored.PreserveUpdatedAt = false
+	if existing := s.sessions[stored.ID]; existing != nil {
+		preserveStoredTitle(&stored.Metadata, existing.Metadata)
+	}
 	s.sessions[stored.ID] = stored
 
 	// 更新标签索引
@@ -267,8 +270,10 @@ func (s *InMemoryStorage) UpdatePreviewMetadata(ctx context.Context, sessionID, 
 	if session.Metadata.Title == title && session.Metadata.TitleSource == titleSource && session.Metadata.Summary == summary {
 		return nil
 	}
-	session.Metadata.Title = title
-	session.Metadata.TitleSource = titleSource
+	if !protectedSessionTitle(session.Metadata.TitleSource) {
+		session.Metadata.Title = title
+		session.Metadata.TitleSource = titleSource
+	}
 	session.Metadata.Summary = summary
 	return nil
 }
@@ -396,6 +401,7 @@ func (s *InMemoryStorage) Update(ctx context.Context, session *Session) error {
 		return ErrInvalidSession
 	}
 	stored.PreserveUpdatedAt = false
+	preserveStoredTitle(&stored.Metadata, s.sessions[stored.ID].Metadata)
 	s.sessions[stored.ID] = stored
 
 	s.updateTagIndex(stored)

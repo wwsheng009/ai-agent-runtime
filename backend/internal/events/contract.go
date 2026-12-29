@@ -100,6 +100,7 @@ var runtimeEventContracts = []Contract{
 	{Type: "parent.turn.finalized", Channels: ChannelSessionStore, PersistCritical: true},
 	{Type: "parent.turn.canceled", Channels: ChannelSessionStore, PersistCritical: true},
 	{Type: "session_interrupted", Channels: ChannelSessionStore, PersistCritical: true},
+	{Type: "session.title.updated", Channels: ChannelSessionStore},
 	{Type: "context_reconciled", Channels: ChannelSessionStore},
 	// Goal driver evaluation audit: one row per decision, data-minimal
 	// (goal handle/state + action/reason, never objective or prompt text).

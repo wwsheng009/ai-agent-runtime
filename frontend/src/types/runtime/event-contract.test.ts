@@ -4,11 +4,12 @@
 // 类型，必须被前端**恰好一条**消费路径接住，否则新增类型漂移的症状只是
 // 「前端没反应」，与「本来就没有事件」不可区分（P0-1）。
 //
-// 判定对象是三条真实消费路径：
+// 判定对象是四条真实消费路径：
 // - 助手增量（打字机）：lib/trajectory/recovery 的 ASSISTANT_RUNTIME_EVENT_TYPES
 //   → lib/thread-state/deltas 的 getRuntimeDeltaKind；
 // - 通用生命周期行：lib/trajectory/recovery 的 RUNTIME_EVENT_TYPES（派生自生成物）；
-// - 工具帧桥：lib/thread-state/deltas 的 getRuntimeBridgeKind。
+// - 工具帧桥：lib/thread-state/deltas 的 getRuntimeBridgeKind；
+// - 会话标题：useWorkspacePageTurn 刷新列表，不建轨迹行。
 // provenance 承载类型（wire-only）显式声明为「不建行」，同样计入覆盖。
 import { describe, expect, it } from "vitest";
 
@@ -23,6 +24,7 @@ import {
 import {
   ASSISTANT_RUNTIME_EVENT_TYPES,
   RUNTIME_EVENT_TYPES,
+  SESSION_TITLE_UPDATED_EVENT_TYPE,
 } from "@/lib/trajectory/recovery";
 import {
   getRuntimeBridgeKind,
@@ -57,6 +59,7 @@ describe("runtime 事件契约（前端消费路径覆盖）", () => {
         ASSISTANT_RUNTIME_EVENT_TYPES.has(type) ? "assistant-delta" : "",
         RUNTIME_EVENT_TYPES.has(type) ? "runtime-row" : "",
         getRuntimeBridgeKind(type) ? "tool-bridge" : "",
+        type === SESSION_TITLE_UPDATED_EVENT_TYPE ? "session-list" : "",
         RUNTIME_EVENT_PROVENANCE_TYPES.includes(type) ? "provenance-skip" : "",
       ].filter(Boolean);
       if (paths.length === 0) {
@@ -140,7 +143,7 @@ describe("runtime 事件契约（前端消费路径覆盖）", () => {
   });
 
   it("前端派生名单回归锁（Batch 2 派生口径 + 注册表扩容同步）", () => {
-    // 落盘生命周期行 = PERSISTED − 助手增量 − 工具帧桥 − provenance（派生口径见
+    // 落盘生命周期行 = PERSISTED − 助手增量 − 工具帧桥 − 标题更新 − provenance（派生口径见
     // lib/trajectory/recovery.ts）。注册表变更时需逐项复核本清单。
     expect(sorted([...RUNTIME_EVENT_TYPES])).toEqual([
       "agent.reclaimed",

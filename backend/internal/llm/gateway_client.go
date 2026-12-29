@@ -507,6 +507,7 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 			true, nil, 200, 0,
 		)
 
+		c.startSessionTitle(ctx, req, selected, model)
 		return response, nil
 	}
 

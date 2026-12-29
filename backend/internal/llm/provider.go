@@ -162,6 +162,7 @@ type ChoiceChunk struct {
 
 // ProviderConfig 提供者配置
 type ProviderConfig struct {
+	SessionTitle agentconfig.SessionTitleConfig `json:"-"`
 	// Name is the stable configured provider identity. It is distinct from Type,
 	// which identifies the protocol adapter.
 	Name                    string                                     `json:"name,omitempty"`
@@ -1173,7 +1174,11 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 	}
 	revalidateProjectMemory(ctx, req)
 	if req.Stream {
-		return p.callStreamingAggregate(ctx, req)
+		response, err := p.callStreamingAggregate(ctx, req)
+		if err == nil && response != nil {
+			p.startSessionTitle(ctx, req)
+		}
+		return response, err
 	}
 
 	chatReq := p.toChatRequest(req)
@@ -1211,6 +1216,7 @@ func (p *ProviderWrapper) Call(ctx context.Context, req *LLMRequest) (*LLMRespon
 			} else if reasoningErr := newReasoningOnlyEmptyReplyError(chatResp); reasoningErr != nil {
 				err = reasoningErr
 			} else {
+				p.startSessionTitle(ctx, req)
 				return p.toLLMResponse(chatResp), nil
 			}
 		}

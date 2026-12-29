@@ -300,6 +300,10 @@ function onSSEEvent(eventName, data) {
       endStream();
       refreshScreen();
       break;
+    case "session_title_updated":
+      // 标题独立于回合，不能重置正在输出的消息或切换 UI 状态。
+      loadSessions();
+      break;
     case "session_start":
     case "session_end":
     case "session_switched":
@@ -406,7 +410,7 @@ function openEventSource() {
   // 同集约束由 Go 资产测试 TestChatWebSSEAsset_RegistersConsumedEventListeners
   // 按映射表逐项守住，新增服务端事件时这里必须同步。
   ["connected", "heartbeat", "screen_refresh", "session_switched", "error",
-   "session_start", "session_end", "session_interrupted",
+   "session_start", "session_end", "session_interrupted", "session_title_updated",
    "turn_start", "turn_delta", "turn_end",
    "assistant_delta", "assistant_message", "assistant_stream_reset", "assistant_image_progress", "reasoning_delta",
    "tool_start", "tool_end", "approval_requested", "approval_resolved",

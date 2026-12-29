@@ -2,6 +2,13 @@
 
 export const zhRuntimeConfigEditorProviders = {
   providers: {
+    sessionTitle: {
+      enable: "自动生成会话标题",
+      cost: "每个新会话会用首条消息额外请求一次此供应商，可能产生费用。",
+      model: "标题模型（可选）",
+      auto: "跟随会话模型",
+      hint: "留空时使用当前会话的模型，也可选择或输入此供应商的其他模型。",
+    },
     title: "Providers",
     emptyState: "当前还没有 provider，可直接创建一条新的 provider 草稿。",
     create: "新建 provider",

@@ -2879,6 +2879,7 @@ func ensureLocalRuntimeProvider(runtime *runtimellm.LLMRuntime, session *ChatSes
 	maxRetries := runtimellm.ProviderMaxRetriesFromAgentConfig(session.Config)
 	if _, err := runtime.GetProvider(providerName); err != nil {
 		provider, buildErr := runtimellm.NewProvider(&runtimellm.ProviderConfig{
+			SessionTitle:          session.Provider.SessionTitle,
 			Type:                  session.Provider.GetType(),
 			APIKey:                session.Provider.GetAPIKey(),
 			BaseURL:               session.Provider.BaseURL,

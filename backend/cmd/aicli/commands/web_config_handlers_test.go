@@ -260,6 +260,40 @@ func TestHandleChatWebAPIConfig_Snapshot(t *testing.T) {
 	}
 }
 
+func TestHandleChatWebAPIConfigProviders_SessionTitle(t *testing.T) {
+	withWebConfigTestSession(t, webConfigTestYAML)
+	read := func() agentconfig.SessionTitleConfig {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, "/web/api/config", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("config read: %d %s", rec.Code, rec.Body.String())
+		}
+		return configProviderByName(t, decodeConfigSnapshot(t, rec.Body.String()), "alpha").SessionTitle
+	}
+	if cfg := read(); cfg.Enabled != nil || cfg.Model != "" {
+		t.Fatalf("unexpected override on legacy config: %+v", cfg)
+	}
+	for _, tc := range []struct {
+		update  map[string]any
+		enabled bool
+		model   string
+	}{
+		{map[string]any{"session_title": map[string]any{"enabled": false, "model": " mini "}}, false, "mini"},
+		{map[string]any{"timeout": "60s"}, false, "mini"},
+		{map[string]any{"session_title": map[string]any{"enabled": true, "model": ""}}, true, ""},
+	} {
+		tc.update["name"] = "alpha"
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, tc.update)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("config update: %d %s", rec.Code, rec.Body.String())
+		}
+		if cfg := read(); cfg.Enabled == nil || *cfg.Enabled != tc.enabled || cfg.Model != tc.model {
+			t.Fatalf("unexpected session_title after %v: %+v", tc.update, cfg)
+		}
+	}
+}
+
 // TestHandleChatWebAPIConfigProviders_Upsert 验证新增 provider + reasoning
 // capabilities + 设默认。事务性：仅提交模型列表内的 reasoning 配置。
 func TestHandleChatWebAPIConfigProviders_Upsert(t *testing.T) {

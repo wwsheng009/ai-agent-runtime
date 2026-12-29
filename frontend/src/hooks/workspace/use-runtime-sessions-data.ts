@@ -1,7 +1,7 @@
 // 由 hooks/workspace/use-runtime-sessions-data.ts 机械拆分而来（P0-2），仅搬迁不改语义。
 // 对外导出面保持不变，消费方 import 路径零改动；实现见 ./runtime-sessions-data/ 各模块。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   listRuntimeSessionUsers,
@@ -103,12 +103,12 @@ export function useRuntimeSessionsData({
     [runtimeSessions],
   );
 
-  function clearPendingRetry() {
+  const clearPendingRetry = useCallback(() => {
     if (retryTimeoutRef.current !== null && typeof window !== "undefined") {
       window.clearTimeout(retryTimeoutRef.current);
     }
     retryTimeoutRef.current = null;
-  }
+  }, []);
 
   useEffect(() => {
     runtimeSessionsRef.current = runtimeSessions;
@@ -188,7 +188,7 @@ export function useRuntimeSessionsData({
     return () => {
       clearPendingRetry();
     };
-  }, [selectedRuntimeSessionUserId]);
+  }, [clearPendingRetry, selectedRuntimeSessionUserId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -248,6 +248,7 @@ export function useRuntimeSessionsData({
       clearPendingRetry();
     };
   }, [
+    clearPendingRetry,
     reloadToken,
     resolvedPinnedSessionId,
     selectedRuntimeSessionUserId,
@@ -266,13 +267,13 @@ export function useRuntimeSessionsData({
     setSelectedRuntimeSessionUserIdState(nextUserId);
   }
 
-  function refreshRuntimeSessions() {
+  const refreshRuntimeSessions = useCallback(() => {
     clearPendingRetry();
     retryAttemptRef.current = 0;
     setRuntimeSessionsRefreshing(true);
     setRuntimeSessionsError(null);
     setReloadToken((current) => current + 1);
-  }
+  }, [clearPendingRetry]);
 
   return {
     refreshRuntimeSessions,

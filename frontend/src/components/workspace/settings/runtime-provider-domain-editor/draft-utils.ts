@@ -42,6 +42,7 @@ export const KNOWN_PROVIDER_KEYS = new Set([
   "headers",
   "model_mappings",
   "model_capabilities",
+  "session_title",
   "proxy",
   "site_type",
   "site_type_confidence",
@@ -95,6 +96,7 @@ export function createProviderDraftInput(
       proxyNoProxy: "",
       headersJson: JSON.stringify(defaults.headers ?? {}, null, 2),
       modelCapabilityDrafts: {},
+      sessionTitle: { enabled: true, model: "" },
       modelMappingsJson: JSON.stringify(defaults.model_mappings ?? {}, null, 2),
       extraJson: "{}",
       setAsDefault: defaultProvider === "",
@@ -113,10 +115,15 @@ export function createProviderDraftInput(
     Object.entries(provider.raw).filter(([key]) => !KNOWN_PROVIDER_KEYS.has(key)),
   );
   const proxyConfig = readRuntimeProxyConfig(provider.raw.proxy);
+  const title = isConfigRecord(provider.raw.session_title) ? provider.raw.session_title : {};
 
   return {
     name: provider.name,
     enabled: provider.enabled,
+    sessionTitle: {
+      enabled: title.enabled !== false,
+      model: typeof title.model === "string" ? title.model : "",
+    },
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
     apiPath: provider.apiPath,

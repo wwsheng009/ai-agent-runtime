@@ -1871,6 +1871,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	if cmd.RunCtx != nil {
 		runCtx = withSessionRunControl(cmd.RunCtx, run)
 	}
+	runCtx = a.withSessionTitle(runCtx, session, cmd, turnID, prompt)
 	a.startSessionRun(runCtx, session, prompt, false, turnID, cmd.RunMeta, cmd.RouteOverride, injection, reply, appendedPrompt, run)
 }
 
@@ -8059,6 +8060,12 @@ func (a *SessionActor) applyDurablePlanModeToRun(ctx context.Context, session *S
 	if planmode.IsActive(state) {
 		a.syncLivePermissionMode(ctx, string(runtimepolicy.ModePlan))
 	}
+}
+
+func (a *SessionActor) notifySessionTitleUpdated() {
+	// Publish invalidation rather than a possibly stale title. A manual
+	// rename may have committed between the conditional write and here.
+	a.publish(runtimeevents.Event{Type: EventSessionTitleUpdated, SessionID: a.id})
 }
 
 func (a *SessionActor) publish(event runtimeevents.Event) {

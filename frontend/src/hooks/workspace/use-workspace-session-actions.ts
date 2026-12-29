@@ -98,7 +98,7 @@ export function useWorkspaceSessionActions({
     label: string;
   }) {
     const response = await createRuntimeSession({
-      title: request.label,
+      // 目录标签不是用户指定的标题；提交 title 会将会话标记为手动命名。
       user_id: selectedUserId || clientUserId,
       workspace_path: request.path || undefined,
       directory_id: request.directoryId,

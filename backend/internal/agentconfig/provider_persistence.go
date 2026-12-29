@@ -12,6 +12,7 @@ import (
 // ProviderConfigUpdate describes a partial update to providers.items.<name>.
 // Nil fields are not touched, allowing callers to preserve unrelated provider keys.
 type ProviderConfigUpdate struct {
+	SessionTitle         *SessionTitleConfig
 	Name                 string
 	SetDefaultProvider   bool
 	Enabled              *bool
@@ -91,7 +92,9 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 		}
 		providerNode.Style = 0
 
-		applyProviderConfigYAMLUpdate(providerNode, update)
+		if err := applyProviderConfigYAMLUpdate(providerNode, update); err != nil {
+			return err
+		}
 		if update.SetDefaultProvider {
 			upsertYAMLMappingValue(providersNode, "default_provider", stringYAMLNode(update.Name))
 		}
@@ -110,7 +113,22 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 	return updated, nil
 }
 
-func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate) {
+func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate) error {
+	if cfg := update.SessionTitle; cfg != nil {
+		title := ensureChildMapping(node, "session_title")
+		if cfg.Enabled != nil {
+			upsertYAMLMappingValue(title, "enabled", boolYAMLNode(*cfg.Enabled))
+		}
+		if model := strings.TrimSpace(cfg.Model); model != "" {
+			var encoded yaml.Node
+			if err := encoded.Encode(model); err != nil {
+				return err
+			}
+			upsertYAMLMappingValue(title, "model", &encoded)
+		} else {
+			removeYAMLMappingValue(title, "model")
+		}
+	}
 	if update.Enabled != nil {
 		upsertYAMLMappingValue(node, "enabled", boolYAMLNode(*update.Enabled))
 	}
@@ -193,6 +211,7 @@ func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate)
 	} else if update.Account != nil {
 		upsertYAMLMappingValue(node, "account", providerAccountSnapshotYAMLNode(*update.Account))
 	}
+	return nil
 }
 
 // providerProxyYAMLNode builds a providers.items.<name>.proxy YAML node.

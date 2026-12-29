@@ -72,12 +72,13 @@ type chatWebConfigLayer struct {
 }
 
 type chatWebConfigProvider struct {
-	Name       string `json:"name"`
-	Protocol   string `json:"protocol"`
-	Enabled    bool   `json:"enabled"`
-	BaseURL    string `json:"base_url"`
-	APIPath    string `json:"api_path"`
-	ForwardURL string `json:"forward_url"`
+	SessionTitle agentconfig.SessionTitleConfig `json:"session_title,omitzero"`
+	Name         string                         `json:"name"`
+	Protocol     string                         `json:"protocol"`
+	Enabled      bool                           `json:"enabled"`
+	BaseURL      string                         `json:"base_url"`
+	APIPath      string                         `json:"api_path"`
+	ForwardURL   string                         `json:"forward_url"`
 	// APIKeySet 表示任一凭据来源（内联 api_key / api_keys 池 / Key Store
 	// api_key_ref / OAuth auth_ref）已配置；绝不回传密钥明文。
 	APIKeySet    bool   `json:"api_key_set"`
@@ -127,10 +128,11 @@ type chatWebConfigChat struct {
 // chatWebProviderWriteRequest 是 POST /web/api/config/providers 的请求体。
 // 空字段表示不修改；Resonaning 按模型合并（只改提交的模型与字段）。
 type chatWebProviderWriteRequest struct {
-	Name     string `json:"name"`
-	Protocol string `json:"protocol"`
-	BaseURL  string `json:"base_url"`
-	APIPath  string `json:"api_path"`
+	SessionTitle *agentconfig.SessionTitleConfig `json:"session_title,omitempty"`
+	Name         string                          `json:"name"`
+	Protocol     string                          `json:"protocol"`
+	BaseURL      string                          `json:"base_url"`
+	APIPath      string                          `json:"api_path"`
 	// 以下指针字段遵循“nil=不修改、空串=清空、非空=写入”的合并语义。
 	ForwardURL *string `json:"forward_url,omitempty"`
 	APIKey     *string `json:"api_key,omitempty"`
@@ -753,6 +755,7 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 				strings.TrimSpace(provider.AuthRef), agentconfig.AuthKeyTypeOAuth)
 		}
 		entry := chatWebConfigProvider{
+			SessionTitle:    provider.SessionTitle,
 			Name:            name,
 			Protocol:        strings.TrimSpace(provider.Protocol),
 			Enabled:         provider.Enabled,
@@ -827,7 +830,7 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	update := agentconfig.ProviderConfigUpdate{Name: req.Name}
+	update := agentconfig.ProviderConfigUpdate{Name: req.Name, SessionTitle: req.SessionTitle}
 	// 在写入 Key Store 之前校验合并后的模型配置。旧 reasoning 字段先合并。
 	if len(req.Reasoning) > 0 || len(req.ModelCapabilities) > 0 {
 		var base map[string]agentconfig.ModelCapabilitySpec

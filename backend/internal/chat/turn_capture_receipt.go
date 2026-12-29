@@ -708,6 +708,9 @@ func (s *InMemoryStorage) commitInMemoryTurnCapture(ctx context.Context, session
 	if stored.SessionGeneration <= 0 {
 		stored.SessionGeneration = 1
 	}
+	if existing := s.sessions[stored.ID]; existing != nil {
+		preserveStoredTitle(&stored.Metadata, existing.Metadata)
+	}
 	receipt.SessionGeneration = stored.SessionGeneration
 	committed, err := captureReceiptFromSession(stored, receipt, len(s.receiptsForSessionLocked(session.ID))+1)
 	if err != nil {
