@@ -13,7 +13,7 @@ func TestFetchSub2APIUsage_QuotaLimited(t *testing.T) {
 		if r.URL.Path != "/v1/usage" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
 			t.Fatalf("unexpected auth: %q", got)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -37,7 +37,7 @@ func TestFetchSub2APIUsage_QuotaLimited(t *testing.T) {
 	snapshot, err := NewClient(server.Client()).FetchAccountSnapshot(context.Background(), FetchInput{
 		BaseURL:    server.URL,
 		SiteType:   SiteTypeSub2API,
-		Credential: AccountCredential{APIKey: "sk-test"},
+		Credential: AccountCredential{APIKey: "test-key"},
 	})
 	if err != nil {
 		t.Fatalf("FetchAccountSnapshot: %v", err)

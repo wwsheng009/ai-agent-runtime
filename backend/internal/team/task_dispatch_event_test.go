@@ -245,9 +245,9 @@ func TestAppendTaskRouteResolvedRedactsSensitiveRouteError(t *testing.T) {
 		Route: &TaskExecutionRoute{
 			Difficulty: TaskDifficultyExpert,
 			Source:     "difficulty_level",
-			Error:      "provider failed Authorization: Bearer sk-secret-token api_key=abc123 https://user:pass@example.test/v1",
+			Error:      "provider failed Authorization: Bearer test-secret-token api_key=abc123 https://user:pass@example.test/v1",
 		},
-		Error: "provider failed Authorization: Bearer sk-secret-token api_key=abc123 https://user:pass@example.test/v1",
+		Error: "provider failed Authorization: Bearer test-secret-token api_key=abc123 https://user:pass@example.test/v1",
 	})
 	require.NoError(t, err)
 
@@ -259,7 +259,7 @@ func TestAppendTaskRouteResolvedRedactsSensitiveRouteError(t *testing.T) {
 	require.Len(t, events, 1)
 	routeError, _ := events[0].Payload["route_error"].(string)
 	require.NotEmpty(t, routeError)
-	require.NotContains(t, routeError, "sk-secret-token")
+	require.NotContains(t, routeError, "test-secret-token")
 	require.NotContains(t, routeError, "abc123")
 	require.NotContains(t, routeError, "user:pass")
 	require.Contains(t, routeError, "[REDACTED]")

@@ -49,7 +49,7 @@ func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
 			t.Fatalf("unexpected Authorization header: %q", got)
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-5"}]}`))
@@ -69,7 +69,7 @@ func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 		ProviderName:  "alpha",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 		SetDefault:    true,
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProviderAuthFromPath: %v", err)
 	}
-	if loadedAuth.KeyType != config.AuthKeyTypeAPIKey || loadedAuth.AuthMode != config.AuthKeyTypeAPIKey || loadedAuth.APIKey != "sk-test" {
+	if loadedAuth.KeyType != config.AuthKeyTypeAPIKey || loadedAuth.AuthMode != config.AuthKeyTypeAPIKey || loadedAuth.APIKey != "test-key" {
 		t.Fatalf("unexpected auth record: %+v", loadedAuth)
 	}
 	content, err := os.ReadFile(path)
@@ -139,7 +139,7 @@ func TestRunProviderLogin_AddsDefaultCodexReasoningEfforts(t *testing.T) {
 		ProviderName:      "codex",
 		LoginProtocol:     "codex-apikey",
 		BaseURL:           server.URL + "/v1",
-		APIKey:            "sk-test",
+		APIKey:            "test-key",
 		DisableModelCards: true,
 	})
 	if err != nil {
@@ -195,7 +195,7 @@ func TestRunProviderLogin_AppliesBuiltinModelCard(t *testing.T) {
 		ProviderName:  "codex",
 		LoginProtocol: "codex-apikey",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -287,7 +287,7 @@ func TestRunProviderLogin_GPTModelsUseOpenAIChatAndCodexTemplates(t *testing.T) 
 		ProviderName:  "superapi",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -386,7 +386,7 @@ func TestRunProviderLogin_CodexOnlyModelUsesCodexTemplate(t *testing.T) {
 		ProviderName:  "codex_only",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -420,7 +420,7 @@ func TestRunProviderLogin_DisableModelCardsKeepsDiscoveryOnly(t *testing.T) {
 		ProviderName:      "codex",
 		LoginProtocol:     "codex-apikey",
 		BaseURL:           server.URL,
-		APIKey:            "sk-test",
+		APIKey:            "test-key",
 		DisableModelCards: true,
 	})
 	if err != nil {
@@ -545,7 +545,7 @@ func TestRunProviderLogin_GroupsModelsByProviderTemplate(t *testing.T) {
 		ProviderName:  "mixed",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -602,7 +602,7 @@ func TestRunProviderLogin_OpenAIImageProtocolUsesImageTemplate(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-image" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-image" {
 			t.Fatalf("unexpected Authorization header: %q", got)
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-image-2"}]}`))
@@ -622,7 +622,7 @@ func TestRunProviderLogin_OpenAIImageProtocolUsesImageTemplate(t *testing.T) {
 		ProviderName:  "image_api",
 		LoginProtocol: "openai_image",
 		BaseURL:       server.URL,
-		APIKey:        "sk-image",
+		APIKey:        "test-image",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -683,7 +683,7 @@ func TestRunProviderLogin_AutoGroupsModelsByMetadata(t *testing.T) {
 		ProviderName:  "auto_mix",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -730,7 +730,7 @@ func TestRunProviderLogin_AutoGroupsImageKeywordModelsToOpenAIImage(t *testing.T
 		ProviderName:  "auto_image_mix",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -790,7 +790,7 @@ func TestRunProviderLogin_AutoImageKeywordDoesNotOverrideExplicitModelCard(t *te
 		ProviderName:  "auto_card_image",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -833,7 +833,7 @@ func TestRunProviderLogin_OpenAIProtocolDoesNotUseAutoImageKeywordHeuristic(t *t
 		ProviderName:  "openai_image_name",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -877,7 +877,7 @@ func TestRunProviderLogin_AutoGroupsGrokAcrossCompatibleProtocols(t *testing.T) 
 		ProviderName:  "auto_grok",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -1121,7 +1121,7 @@ providers:
 		ProviderName:  "codex",
 		LoginProtocol: "codex-apikey",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -1163,7 +1163,7 @@ func TestRunProviderLogin_ModelCardWarningsNonStrict(t *testing.T) {
 		ProviderName:         "alpha",
 		LoginProtocol:        "openai",
 		BaseURL:              server.URL,
-		APIKey:               "sk-test",
+		APIKey:               "test-key",
 		ModelCardCatalogPath: cardsPath,
 	})
 	if err != nil {
@@ -1197,7 +1197,7 @@ func TestRunProviderLogin_ModelCardStrictFailsBeforeWrite(t *testing.T) {
 		ProviderName:         "alpha",
 		LoginProtocol:        "openai",
 		BaseURL:              server.URL,
-		APIKey:               "sk-test",
+		APIKey:               "test-key",
 		ModelCardCatalogPath: cardsPath,
 		ModelCardsStrict:     true,
 	})
@@ -1251,7 +1251,7 @@ func TestRunProviderLogin_DoesNotWriteOnModelsFailure(t *testing.T) {
 		ProviderName:  "alpha",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err == nil {
 		t.Fatal("expected validation error")
@@ -1291,7 +1291,7 @@ func TestRunProviderLogin_InteractiveManualModelsWhenEndpointReturnsHTML(t *test
 		ProviderName:  "manual_html",
 		LoginProtocol: "openai",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 		Interactive:   true,
 		Prompter:      prompter,
 	})
@@ -1337,7 +1337,7 @@ func TestRunProviderLogin_AutoInteractivePromptsExplicitProtocolAndManualModels(
 		ProviderName:  "manual_auto",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 		Interactive:   true,
 		Prompter:      prompter,
 	})
@@ -1361,7 +1361,7 @@ func TestRunProviderLogin_AutoNonInteractiveReportsUnsupportedWithoutModels(t *t
 		ProviderName:  "bad_auto",
 		LoginProtocol: "auto",
 		BaseURL:       server.URL,
-		APIKey:        "sk-test",
+		APIKey:        "test-key",
 	})
 	if err == nil {
 		t.Fatal("expected auto unsupported error")
@@ -1865,7 +1865,7 @@ func TestRunProviderLogin_CodexAPIKeyWritesCodexProtocol(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-codex" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-codex" {
 			t.Fatalf("unexpected Authorization header: %q", got)
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5-codex"}]}`))
@@ -1884,7 +1884,7 @@ func TestRunProviderLogin_CodexAPIKeyWritesCodexProtocol(t *testing.T) {
 		ProviderName:  "codex_key",
 		LoginProtocol: "codex-apikey",
 		BaseURL:       server.URL,
-		APIKey:        "sk-codex",
+		APIKey:        "test-codex",
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
@@ -1906,7 +1906,7 @@ func TestRunProviderLogin_CodexAPIKeyWritesCodexProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProviderAuthFromPath: %v", err)
 	}
-	if loadedAuth.KeyType != config.AuthKeyTypeAPIKey || loadedAuth.APIKey != "sk-codex" {
+	if loadedAuth.KeyType != config.AuthKeyTypeAPIKey || loadedAuth.APIKey != "test-codex" {
 		t.Fatalf("unexpected auth record: %+v", loadedAuth)
 	}
 }

@@ -54,7 +54,7 @@ func TestRedactSensitiveFields(t *testing.T) {
 	input := map[string]interface{}{
 		"provider":      "provider_a",
 		"model":         "model-x",
-		"authorization": "Bearer sk-abc",
+		"authorization": "Bearer test-abc",
 		"api_key":       "sk-1234",
 		"nested": map[string]interface{}{
 			"prompt":         "hello secret world",
@@ -68,7 +68,7 @@ func TestRedactSensitiveFields(t *testing.T) {
 	}
 	raw, _ := json.Marshal(out)
 	serialized := string(raw)
-	for _, forbidden := range []string{"sk-abc", "sk-1234", "hello secret world", "SELECT * FROM users"} {
+	for _, forbidden := range []string{"test-abc", "sk-1234", "hello secret world", "SELECT * FROM users"} {
 		if strings.Contains(serialized, forbidden) {
 			t.Fatalf("sensitive content leaked: %q in %s", forbidden, serialized)
 		}
@@ -167,7 +167,7 @@ func TestProjectRuntimeEventAllowlist(t *testing.T) {
 			"provider":      "provider_a",
 			"model":         "model-x",
 			"prompt":        "super secret prompt with PII",
-			"authorization": "Bearer sk-1",
+			"authorization": "Bearer test-1",
 			"message_count": 14,
 			"mount_path":    "/tmp/secret-file",
 		},
@@ -184,7 +184,7 @@ func TestProjectRuntimeEventAllowlist(t *testing.T) {
 	}
 	raw, _ := json.Marshal(proj.Payload)
 	s := string(raw)
-	for _, forbidden := range []string{"super secret prompt", "sk-1", "mount_path", "/tmp/secret-file"} {
+	for _, forbidden := range []string{"super secret prompt", "test-1", "mount_path", "/tmp/secret-file"} {
 		if strings.Contains(s, forbidden) {
 			t.Fatalf("sensitive leaked in projection: %q in %s", forbidden, s)
 		}

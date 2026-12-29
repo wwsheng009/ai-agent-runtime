@@ -456,7 +456,7 @@ func TestSendHTTPRequest_FailFastCapturesRetryableResponse(t *testing.T) {
 
 func TestSanitizeHeadersForDebug_RedactsAuthorization(t *testing.T) {
 	header := http.Header{}
-	header.Set("Authorization", "Bearer sk-1234567890abcdef")
+	header.Set("Authorization", "Bearer test-1234567890abcdef")
 	header.Set("X-Api-Key", "tp-1234567890abcdef")
 	header.Set("Anthropic-Api-Key", "sk-ant-1234567890")
 	header.Set("Content-Type", "application/json")

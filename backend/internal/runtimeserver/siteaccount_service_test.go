@@ -52,7 +52,7 @@ func TestLocalSiteAccountServiceDetect(t *testing.T) {
 func TestLocalSiteAccountServiceFetchSub2API(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/usage", r.URL.Path)
-		require.Equal(t, "Bearer sk-test", r.Header.Get("Authorization"))
+		require.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"mode": "quota_limited",
 			"unit": "USD",
@@ -73,7 +73,7 @@ func TestLocalSiteAccountServiceFetchSub2API(t *testing.T) {
 	result, err := service.Fetch(context.Background(), runtimeapi.SiteAccountFetchRequest{
 		BaseURL:  server.URL,
 		SiteType: "sub2api",
-		APIKey:   "sk-test",
+		APIKey:   "test-key",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -146,7 +146,7 @@ func TestLocalSiteAccountServiceRefreshProviderPersists(t *testing.T) {
 func TestLocalSiteAccountServiceRefreshDeepSeekPersistsBalanceDetails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/user/balance", r.URL.Path)
-		require.Equal(t, "Bearer sk-deepseek", r.Header.Get("Authorization"))
+		require.Equal(t, "Bearer test-deepseek", r.Header.Get("Authorization"))
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"is_available": true,
 			"balance_infos": []map[string]any{
@@ -171,7 +171,7 @@ func TestLocalSiteAccountServiceRefreshDeepSeekPersistsBalanceDetails(t *testing
       enabled: true
       protocol: openai
       base_url: %s/v1
-      api_key: sk-deepseek
+      api_key: test-deepseek
       default_model: deepseek-chat
 `, server.URL)
 	require.NoError(t, os.WriteFile(configPath, []byte(raw), 0o644))

@@ -59,7 +59,7 @@ func run() error {
 	// Claude 来源：一个带明文凭证的远程 server + 一个 stdio server。
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers": {
   "context7": {"type": "http", "url": "https://mcp.context7.com/mcp",
-               "headers": {"Authorization": "Bearer sk-live-e2e"}},
+               "headers": {"Authorization": "Bearer test-live-e2e"}},
   "files": {"type": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "/data"],
             "env": {"FS_ROOT": "/data"}}
 }}`), 0o644); err != nil {
@@ -109,7 +109,7 @@ http_headers = { "X-Api-Key" = "plain-codex-key" }
 	if !strings.Contains(localText, "context7") || !strings.Contains(localText, "server-filesystem") {
 		return fmt.Errorf("local 层内容不完整:\n%s", localText)
 	}
-	if !strings.Contains(localText, "sk-live-e2e") {
+	if !strings.Contains(localText, "test-live-e2e") {
 		return fmt.Errorf("local 是个人层，不应改写凭证:\n%s", localText)
 	}
 	statuses, err := listStatuses(env, project, binary)

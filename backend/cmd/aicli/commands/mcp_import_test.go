@@ -27,7 +27,7 @@ func importFixtureClaude(t *testing.T, home string) {
 	writeMCPImportFile(t, filepath.Join(home, ".claude.json"), `{
   "mcpServers": {
     "context7": {"type": "http", "url": "https://mcp.context7.com/mcp",
-                 "headers": {"Authorization": "Bearer sk-live-context7"}},
+                 "headers": {"Authorization": "Bearer test-live-context7"}},
     "files": {"type": "stdio", "command": "npx", "args": ["-y", "server-filesystem", "/data"],
               "env": {"FS_ROOT": "/data"}}
   }
@@ -73,7 +73,7 @@ func TestRunMCPImportCommandDryRunThenApplyLocalScope(t *testing.T) {
 		t.Fatalf("local 层应包含导入的 server:\n%s", content)
 	}
 	// local 是个人层，明文凭证原样保留（只对可提交的 project 层做剥离）。
-	if !strings.Contains(content, "sk-live-context7") {
+	if !strings.Contains(content, "test-live-context7") {
 		t.Fatalf("local 层不应改写凭证:\n%s", content)
 	}
 
@@ -106,7 +106,7 @@ func TestRunMCPImportCommandProjectScopeMasksSecrets(t *testing.T) {
 	}
 	projectFile := filepath.Join(project, ".aicli", "mcp.yaml")
 	content := readFileForTest(t, projectFile)
-	if strings.Contains(content, "sk-live-context7") {
+	if strings.Contains(content, "test-live-context7") {
 		t.Fatalf("项目级不应落明文凭证:\n%s", content)
 	}
 	if !strings.Contains(content, "${CONTEXT7_AUTHORIZATION}") {
@@ -347,7 +347,7 @@ func TestRunMCPAddJSONCommandProjectScopeRejectsPlaintext(t *testing.T) {
 	t.Cleanup(func() { mcpConfigFile = previousConfigFile })
 
 	request, _, err := parseMCPAddJSONRequest("team",
-		`{"url":"https://team.example.com/mcp","headers":{"Authorization":"Bearer sk-live"}}`)
+		`{"url":"https://team.example.com/mcp","headers":{"Authorization":"Bearer test-live"}}`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

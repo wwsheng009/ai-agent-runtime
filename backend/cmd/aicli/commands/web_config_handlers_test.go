@@ -30,7 +30,7 @@ const webConfigTestYAML = `providers:
       protocol: openai
       base_url: https://api.example.com
       api_path: /v1/chat/completions
-      api_key: sk-test-secret-123
+      api_key: test-secret-123
       api_key_ref: authref-alpha
       auth_mode: api_key
       auth_ref: oauth-alpha
@@ -196,7 +196,7 @@ func TestHandleChatWebAPIConfig_Snapshot(t *testing.T) {
 	if alpha.APIKeyRef != "authref-alpha" || alpha.AuthMode != "api_key" || alpha.AuthRef != "oauth-alpha" {
 		t.Errorf("alpha auth refs mismatch: %+v", alpha)
 	}
-	if strings.Contains(rec.Body.String(), "sk-test-secret-123") {
+	if strings.Contains(rec.Body.String(), "test-secret-123") {
 		t.Error("快照泄露 API key 明文，只允许回传掩码")
 	}
 	if alpha.ForwardURL != "https://fw.example.com/v1" {
@@ -774,8 +774,8 @@ func TestHandleChatWebAPIConfigProviders_RefreshRuntimeOnlySession(t *testing.T)
 	withWebTestSession(t, session)
 
 	oldKey := session.Config.Providers.Items["alpha"].APIKey
-	if oldKey != "sk-test-secret-123" {
-		t.Fatalf("fixture alpha.api_key = %q, want sk-test-secret-123", oldKey)
+	if oldKey != "test-secret-123" {
+		t.Fatalf("fixture alpha.api_key = %q, want test-secret-123", oldKey)
 	}
 
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]interface{}{
@@ -804,7 +804,7 @@ func TestHandleChatWebAPIConfigProviders_RefreshRuntimeOnlySession(t *testing.T)
 	if strings.Contains(string(raw), "sk-web-new-key-999") {
 		t.Error("磁盘配置不应含内联新 key（Key Store 语义）")
 	}
-	if strings.Contains(string(raw), "sk-test-secret-123") {
+	if strings.Contains(string(raw), "test-secret-123") {
 		t.Error("磁盘配置仍包含旧 key")
 	}
 	record, err := agentconfig.LoadProviderAuthFromPath(filepath.Join(authDir, ".aicli", "auth.json"), "authref-alpha")
@@ -841,12 +841,12 @@ func TestHandleChatWebAPIConfigProviders_FetchModelsRuntimeOnlySeesDisk(t *testi
 	session.Config = loaded
 	withWebTestSession(t, session)
 
-	if got := session.Config.Providers.Items["alpha"].APIKey; got != "sk-test-secret-123" {
-		t.Fatalf("fixture alpha.api_key = %q, want sk-test-secret-123", got)
+	if got := session.Config.Providers.Items["alpha"].APIKey; got != "test-secret-123" {
+		t.Fatalf("fixture alpha.api_key = %q, want test-secret-123", got)
 	}
 
 	// 外部直接修改磁盘（模拟 CLI login / 其他进程写配置）。
-	externalYAML := strings.Replace(yaml, "sk-test-secret-123", "sk-external-456", 1)
+	externalYAML := strings.Replace(yaml, "test-secret-123", "test-external-456", 1)
 	if err := os.WriteFile(path, []byte(externalYAML), 0o644); err != nil {
 		t.Fatalf("overwrite config file: %v", err)
 	}
@@ -859,10 +859,10 @@ func TestHandleChatWebAPIConfigProviders_FetchModelsRuntimeOnlySeesDisk(t *testi
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(authHeader, "sk-external-456") {
-		t.Errorf("Authorization = %q, want Bearer sk-external-456（读路径未按磁盘刷新内存 key）", authHeader)
+	if !strings.Contains(authHeader, "test-external-456") {
+		t.Errorf("Authorization = %q, want Bearer test-external-456（读路径未按磁盘刷新内存 key）", authHeader)
 	}
-	if strings.Contains(authHeader, "sk-test-secret-123") {
+	if strings.Contains(authHeader, "test-secret-123") {
 		t.Errorf("Authorization = %q, still using stale startup key", authHeader)
 	}
 
@@ -921,7 +921,7 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 	// 页面输入新 key 保存（纯 key 更新：只带 name + api_key）。
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]interface{}{
 		"name":    "alpha",
-		"api_key": "sk-page-new-555",
+		"api_key": "test-page-new-555",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
@@ -932,8 +932,8 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 	if err != nil {
 		t.Fatalf("load auth record: %v", err)
 	}
-	if record == nil || record.APIKey != "sk-page-new-555" {
-		t.Fatalf("auth store api_key = %+v, want sk-page-new-555", record)
+	if record == nil || record.APIKey != "test-page-new-555" {
+		t.Fatalf("auth store api_key = %+v, want test-page-new-555", record)
 	}
 
 	// 2) config.yaml 内联 api_key 必须被清除（避免双源分裂），ref 保留。
@@ -952,8 +952,8 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 	// 3) 运行时取 key：ref（store）优先 → 新 key。
 	alphaMem := session.Config.Providers.Items["alpha"]
 	keys := alphaMem.GetAllAPIKeys()
-	if len(keys) != 1 || keys[0] != "sk-page-new-555" {
-		t.Errorf("GetAllAPIKeys = %v, want [sk-page-new-555]（运行时仍用 store 旧凭据）", keys)
+	if len(keys) != 1 || keys[0] != "test-page-new-555" {
+		t.Errorf("GetAllAPIKeys = %v, want [test-page-new-555]（运行时仍用 store 旧凭据）", keys)
 	}
 
 	// 4) web fetch-models 读路径与运行时一致：都使用新 key。
@@ -964,15 +964,15 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("fetch-models status = %d, want 200; body: %s", rec2.Code, rec2.Body.String())
 	}
-	if !strings.Contains(authHeader, "sk-page-new-555") {
-		t.Errorf("Authorization = %q, want Bearer sk-page-new-555", authHeader)
+	if !strings.Contains(authHeader, "test-page-new-555") {
+		t.Errorf("Authorization = %q, want Bearer test-page-new-555", authHeader)
 	}
-	if strings.Contains(authHeader, "sk-old-store-111") || strings.Contains(authHeader, "sk-test-secret-123") {
+	if strings.Contains(authHeader, "sk-old-store-111") || strings.Contains(authHeader, "test-secret-123") {
 		t.Errorf("Authorization = %q, still using stale key", authHeader)
 	}
 
 	// 5) 保存响应回传真实掩码（Key Store 模式也立即回显，不再只给 ****）。
-	if !strings.Contains(rec.Body.String(), `"masked":"sk-page...-555"`) {
+	if !strings.Contains(rec.Body.String(), `"masked":"test-page...-555"`) {
 		t.Errorf("保存响应缺少 masked 回显: %s", rec.Body.String())
 	}
 
@@ -984,10 +984,10 @@ func TestHandleChatWebAPIConfigProviders_APIKeyUpdateWritesKeyStore(t *testing.T
 	if alphaSnap.APIKeySource != "key_store" {
 		t.Errorf("alpha.api_key_source = %q, want key_store", alphaSnap.APIKeySource)
 	}
-	if alphaSnap.APIKeyMasked != "sk-page...-555" {
-		t.Errorf("alpha.api_key_masked = %q, want sk-page...-555（Key Store 明文掩码，不再固定 ****）", alphaSnap.APIKeyMasked)
+	if alphaSnap.APIKeyMasked != "test-page...-555" {
+		t.Errorf("alpha.api_key_masked = %q, want test-page...-555（Key Store 明文掩码，不再固定 ****）", alphaSnap.APIKeyMasked)
 	}
-	if strings.Contains(rec3.Body.String(), "sk-page-new-555") {
+	if strings.Contains(rec3.Body.String(), "test-page-new-555") {
 		t.Error("快照泄露 Key Store API key 明文")
 	}
 }
@@ -1014,7 +1014,7 @@ const webConfigInlineProviderTestYAML = `providers:
       protocol: openai
       base_url: https://api.example.com
       api_path: /v1/chat/completions
-      api_key: sk-test-secret-123
+      api_key: test-secret-123
       default_model: gpt-4o
       supported_models:
         - gpt-4o
@@ -1074,12 +1074,12 @@ func TestChatWebInvalidateRuntimeProviderRebuildsActiveProvider(t *testing.T) {
 
 	// 保存新 api-key：写盘 + 刷新内存配置（与 HandleChatWebAPIConfigProviders
 	// 的更新链路一致）。
-	newYAML := strings.Replace(webConfigInlineProviderTestYAML, "sk-test-secret-123", "sk-new-999", 1)
+	newYAML := strings.Replace(webConfigInlineProviderTestYAML, "test-secret-123", "sk-new-999", 1)
 	if err := os.WriteFile(path, []byte(newYAML), 0o644); err != nil {
 		t.Fatalf("write updated config: %v", err)
 	}
 	chatWebRefreshSessionConfig()
-	if got := session.Provider.APIKey; got != "sk-test-secret-123" {
+	if got := session.Provider.APIKey; got != "test-secret-123" {
 		t.Fatalf("precondition: session.Provider should still hold old key before invalidate, got %q", got)
 	}
 
@@ -1562,7 +1562,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProviderClassified(t *tes
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
 		"protocol":         "openai",
 		"base_url":         srv.URL,
-		"api_key":          "sk-temp-probe-777",
+		"api_key":          "test-temp-probe-777",
 		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
@@ -1583,7 +1583,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProviderClassified(t *tes
 	if !fetchModelsContains(resp.Models, "gpt-4o") {
 		t.Errorf("models 缺少 openai 组模型 gpt-4o: %v", resp.Models)
 	}
-	if authHeader != "Bearer sk-temp-probe-777" {
+	if authHeader != "Bearer test-temp-probe-777" {
 		t.Errorf("Authorization = %q, want 请求内联 key", authHeader)
 	}
 }
@@ -1805,7 +1805,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_SavedProvider(t *testing.T) 
 	if resp.Endpoint != srv.URL+"/v1/models" {
 		t.Errorf("endpoint = %q, want %q", resp.Endpoint, srv.URL+"/v1/models")
 	}
-	if authHeader != "Bearer sk-test-secret-123" {
+	if authHeader != "Bearer test-secret-123" {
 		t.Errorf("Authorization = %q, want 已保存 key", authHeader)
 	}
 	for _, want := range []string{"gpt-4o", "o3"} {
@@ -1835,7 +1835,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProvider(t *testing.T) {
 	rec := postConfigJSON(t, HandleChatWebAPIConfigProvidersFetchModels, map[string]interface{}{
 		"protocol":         "openai",
 		"base_url":         srv.URL,
-		"api_key":          "sk-temp-probe-777",
+		"api_key":          "test-temp-probe-777",
 		"skip_model_probe": true,
 	})
 	if rec.Code != http.StatusOK {
@@ -1851,7 +1851,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NewProvider(t *testing.T) {
 	if resp.Status != "ok" || len(resp.Models) != 3 {
 		t.Fatalf("resp = %+v, want 3 models", resp)
 	}
-	if authHeader != "Bearer sk-temp-probe-777" {
+	if authHeader != "Bearer test-temp-probe-777" {
 		t.Errorf("Authorization = %q, want 请求内联 key", authHeader)
 	}
 }
@@ -2179,7 +2179,7 @@ func TestHandleChatWebAPIConfigProvidersFetchModels_NoNoticeWhenAuthRequired(t *
 		t.Fatalf("鉴权端点不应有 auth_notice, got %q", resp.AuthNotice)
 	}
 	// 匿名探测被 401 拒绝，不应影响已保存 key 的记录。
-	if authHeader != "Bearer sk-test-secret-123" {
+	if authHeader != "Bearer test-secret-123" {
 		t.Errorf("Authorization = %q, want 已保存 key", authHeader)
 	}
 }

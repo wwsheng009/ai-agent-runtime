@@ -13,7 +13,7 @@ func TestFetchDeepSeekBalance(t *testing.T) {
 		if r.URL.Path != "/user/balance" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-deepseek" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-deepseek" {
 			t.Fatalf("unexpected authorization: %q", got)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -28,7 +28,7 @@ func TestFetchDeepSeekBalance(t *testing.T) {
 
 	snapshot, err := NewClient(server.Client()).FetchAccountSnapshot(context.Background(), FetchInput{
 		BaseURL: server.URL + "/v1", SiteType: SiteTypeDeepSeek,
-		Credential: AccountCredential{APIKey: "sk-deepseek"},
+		Credential: AccountCredential{APIKey: "test-deepseek"},
 	})
 	if err != nil {
 		t.Fatalf("FetchAccountSnapshot: %v", err)

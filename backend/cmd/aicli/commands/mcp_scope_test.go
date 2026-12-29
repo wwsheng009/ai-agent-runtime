@@ -72,7 +72,7 @@ func TestValidateProjectScopeSecrets(t *testing.T) {
 	}{
 		{
 			name:    "明文 bearer 头被拒",
-			request: mcpadmin.UpsertRequest{Headers: map[string]string{"Authorization": "Bearer sk-live-123"}},
+			request: mcpadmin.UpsertRequest{Headers: map[string]string{"Authorization": "Bearer test-live-123"}},
 			wantErr: true,
 			field:   "header Authorization",
 		},
@@ -149,7 +149,7 @@ func TestRunMCPAddCommandProjectScope(t *testing.T) {
 		Name:      "secret-server",
 		Target:    "http://127.0.0.1:9/mcp",
 		Transport: "streamable",
-		Headers:   []string{"Authorization: Bearer sk-live-abc"},
+		Headers:   []string{"Authorization: Bearer test-live-abc"},
 		Scope:     mcpWriteScopeProject,
 	})
 	if err == nil {

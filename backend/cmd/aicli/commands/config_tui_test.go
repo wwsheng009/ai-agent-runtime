@@ -182,7 +182,7 @@ func TestConfigTUI_LoginProviderUsesProviderLoginTemplates(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
 			t.Fatalf("unexpected Authorization header: %q", got)
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-5"}]}`))
@@ -207,7 +207,7 @@ func TestConfigTUI_LoginProviderUsesProviderLoginTemplates(t *testing.T) {
 		"gamma",    // provider name
 		"2",        // protocol openai
 		server.URL, // base url
-		"sk-test",  // api key
+		"test-key", // api key
 		"b",        // back providers
 		"q",
 		"",

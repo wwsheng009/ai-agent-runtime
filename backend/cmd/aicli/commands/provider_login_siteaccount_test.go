@@ -17,13 +17,13 @@ func TestRunProviderLogin_Sub2APIAccountSyncSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/models":
-			if got := r.Header.Get("Authorization"); got != "Bearer sk-sub2" {
+			if got := r.Header.Get("Authorization"); got != "Bearer test-sub2" {
 				t.Fatalf("unexpected models Authorization: %q", got)
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini"}]}`))
 		case r.URL.Path == "/v1/usage":
 			sawUsage = true
-			if got := r.Header.Get("Authorization"); got != "Bearer sk-sub2" {
+			if got := r.Header.Get("Authorization"); got != "Bearer test-sub2" {
 				t.Fatalf("unexpected usage Authorization: %q", got)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -61,7 +61,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncSuccess(t *testing.T) {
 		ProviderName:      "sub2",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL,
-		APIKey:            "sk-sub2",
+		APIKey:            "test-sub2",
 		SiteType:          "sub2api",
 		SkipSiteDetect:    true,
 		DisableModelCards: true,
@@ -135,7 +135,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncBestEffortOnUsageFailure(t *testing.
 		ProviderName:      "sub2_soft",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL,
-		APIKey:            "sk-sub2",
+		APIKey:            "test-sub2",
 		SiteType:          "sub2api",
 		SkipSiteDetect:    true,
 		DisableModelCards: true,
@@ -189,7 +189,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncRequireAccountFails(t *testing.T) {
 		ProviderName:      "sub2_strict",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL,
-		APIKey:            "sk-sub2",
+		APIKey:            "test-sub2",
 		SiteType:          "sub2api",
 		SkipSiteDetect:    true,
 		RequireAccount:    true,
@@ -281,7 +281,7 @@ func TestRunProviderLogin_NewAPIAccountSyncSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
-			if got := r.Header.Get("Authorization"); got != "Bearer sk-newapi" {
+			if got := r.Header.Get("Authorization"); got != "Bearer test-newapi" {
 				t.Fatalf("unexpected models Authorization: %q", got)
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4.1-mini"}]}`))
@@ -329,7 +329,7 @@ func TestRunProviderLogin_NewAPIAccountSyncSuccess(t *testing.T) {
 		ProviderName:      "newapi",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL + "/v1",
-		APIKey:            "sk-newapi",
+		APIKey:            "test-newapi",
 		SiteType:          "new-api",
 		SkipSiteDetect:    true,
 		NewAPIAccessToken: "sys-token",
@@ -432,7 +432,7 @@ func TestRunProviderLogin_NewAPIAccountSyncSkippedWithoutToken(t *testing.T) {
 		ProviderName:      "newapi_soft",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL,
-		APIKey:            "sk-newapi",
+		APIKey:            "test-newapi",
 		SiteType:          "new-api",
 		SkipSiteDetect:    true,
 		DisableModelCards: true,
@@ -492,7 +492,7 @@ func TestRunProviderLogin_NewAPIAccountSyncRequireAccountFails(t *testing.T) {
 		ProviderName:      "newapi_strict",
 		LoginProtocol:     "openai",
 		BaseURL:           server.URL,
-		APIKey:            "sk-newapi",
+		APIKey:            "test-newapi",
 		SiteType:          "new-api",
 		SkipSiteDetect:    true,
 		RequireAccount:    true,

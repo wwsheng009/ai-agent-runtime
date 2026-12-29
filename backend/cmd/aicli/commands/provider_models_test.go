@@ -83,7 +83,7 @@ func TestValidateProviderModels_SendsExpectedHeadersAndParsesModels(t *testing.T
 		if r.URL.Path != "/v1/models" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
 			t.Fatalf("unexpected auth header: %q", got)
 		}
 		if got := r.Header.Get("X-Global"); got != "global-value" {
@@ -105,7 +105,7 @@ func TestValidateProviderModels_SendsExpectedHeadersAndParsesModels(t *testing.T
 		Provider: config.Provider{
 			Protocol: "openai",
 			BaseURL:  server.URL,
-			APIKey:   "sk-test",
+			APIKey:   "test-key",
 			Headers: map[string]string{
 				"x-shared": "provider-value",
 			},
@@ -134,7 +134,7 @@ func TestValidateProviderModels_BaseURLWithV1DoesNotDuplicateModelsPath(t *testi
 		Provider: config.Provider{
 			Protocol: "codex",
 			BaseURL:  server.URL + "/v1",
-			APIKey:   "sk-test",
+			APIKey:   "test-key",
 		},
 		LoginProtocol: "codex-apikey",
 	})
@@ -160,7 +160,7 @@ func TestValidateProviderModels_FailsOnEmptyModels(t *testing.T) {
 		Provider: config.Provider{
 			Protocol: "openai",
 			BaseURL:  server.URL,
-			APIKey:   "sk-test",
+			APIKey:   "test-key",
 		},
 		LoginProtocol: "openai",
 	})

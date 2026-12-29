@@ -125,14 +125,14 @@ global:
 
 	// 3) 项目级明文凭证被拒；引用式允许。
 	out, err = runCLI(env, project, binary, "mcp", "add", "team", "http://127.0.0.1:9/mcp",
-		"--scope", "project", "--header", "Authorization: Bearer sk-live-123")
+		"--scope", "project", "--header", "Authorization: Bearer test-live-123")
 	if err == nil {
 		return fmt.Errorf("项目级明文凭证应被拒绝:\n%s", out)
 	}
 	if !strings.Contains(out, "明文凭证") || !strings.Contains(out, "--scope user") {
 		return fmt.Errorf("拒绝信息缺少可行动提示:\n%s", out)
 	}
-	if strings.Contains(readFile(projectConfig), "sk-live-123") {
+	if strings.Contains(readFile(projectConfig), "test-live-123") {
 		return fmt.Errorf("被拒绝的凭证不应落盘:\n%s", readFile(projectConfig))
 	}
 
