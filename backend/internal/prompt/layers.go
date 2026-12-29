@@ -232,20 +232,11 @@ func RenderInstructionMessagesLayout(messages []types.Message) string {
 }
 
 func instructionMessagePrefix(messages []types.Message) []types.Message {
-	if len(messages) == 0 {
-		return nil
+	end := instructionEnd(messages)
+	if end < len(messages) && IsSessionUserContext(messages[end]) {
+		end++
 	}
-	parts := make([]types.Message, 0, len(messages))
-	for _, message := range messages {
-		role := strings.ToLower(strings.TrimSpace(message.Role))
-		switch role {
-		case RoleSystem, RoleDeveloper:
-			parts = append(parts, *message.Clone())
-		default:
-			return parts
-		}
-	}
-	return parts
+	return messages[:end]
 }
 
 func normalizeInstructionLayer(layer string) string {

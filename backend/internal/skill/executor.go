@@ -408,9 +408,6 @@ func (e *Executor) executeDefault(ctx context.Context, skill *Skill, req *types.
 			messages = append(messages, *types.NewSystemMessage(guide))
 		}
 	}
-	if environmentContext := buildEnvironmentContextMessage(req); environmentContext != "" {
-		messages = append(messages, *types.NewSystemMessage("Environment context:\n" + environmentContext))
-	}
 	if shellGuidance := buildShellGuidanceMessage(req); shellGuidance != "" {
 		messages = append(messages, *types.NewSystemMessage(shellGuidance))
 	}
@@ -432,6 +429,10 @@ func (e *Executor) executeDefault(ctx context.Context, skill *Skill, req *types.
 		userPrompt = req.Prompt
 	}
 	messages = append(messages, *types.NewUserMessage(userPrompt))
+	// Agent-routed skills may already have a frozen workspace + environment
+	// prefix. Standalone skills only supply their own environment snapshot.
+	userContext := runtimeprompt.SessionUserContext{Environment: buildEnvironmentContextMessage(req)}
+	messages = userContext.Inject(messages)
 
 	// 构建工具定义：显式声明的工具（含 workflow 步骤引用的程序）优先；未声明工具的
 	// 说明型技能（例如 Codex SKILL.md 技能）在工具循环开启时暴露运行时工具面，让

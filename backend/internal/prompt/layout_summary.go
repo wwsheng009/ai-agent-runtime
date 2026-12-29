@@ -41,7 +41,7 @@ func SummarizeInstructionMessages(messages []types.Message) InstructionMessagesS
 		totalChars += contentLen
 
 		role := strings.ToLower(strings.TrimSpace(msg.Role))
-		if role != RoleSystem && role != RoleDeveloper {
+		if role != RoleSystem && role != RoleDeveloper && !IsSessionUserContext(msg) {
 			continue
 		}
 		instructionChars += contentLen
@@ -99,7 +99,7 @@ func SummarizeInstructionMessagesWithTokens(messages []types.Message, tokenCount
 		tokens := tokenCountFunc(content)
 		totalTokens += tokens
 		role := strings.ToLower(strings.TrimSpace(msg.Role))
-		if role == RoleSystem || role == RoleDeveloper {
+		if role == RoleSystem || role == RoleDeveloper || IsSessionUserContext(msg) {
 			instructionTokens += tokens
 		}
 	}

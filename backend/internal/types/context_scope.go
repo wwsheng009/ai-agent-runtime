@@ -13,6 +13,9 @@ const (
 	MetadataKeyContextStage = "context_stage"
 	// MetadataKeyContextSnapshot marks a layer generated for the current turn.
 	MetadataKeyContextSnapshot = "context_snapshot"
+	// ContextStageSessionUser identifies the workspace/environment prefix, not
+	// a submitted user turn or a checkpoint.
+	ContextStageSessionUser = "session_user_context"
 	// MetadataKeyTransientPrompt marks a prompt that only exists for one run
 	// (goal/completion audit re-prompts). Callers must not persist it as a user
 	// turn.
@@ -122,6 +125,7 @@ var requestScopedContextStages = map[string]bool{
 	"recall":                true,
 	"request_prefix":        true,
 	"runtime_notice":        true,
+	ContextStageSessionUser: true,
 	"team":                  true,
 	"todo_state":            true,
 	"warm_memory":           true,
@@ -181,6 +185,29 @@ func IsRequestScopedContextMessage(msg Message) bool {
 		return false
 	}
 	return requestScopedContextStages[stage]
+}
+
+// ConversationRole classifies a stored row before any wire-role remapping.
+// Never classify by content: users can quote reminders and summary headings.
+func ConversationRole(msg Message) string {
+	md := msg.Metadata
+	if msg.ToolCallID != "" || IsInstructionMessage(msg) || InstructionSourceOf(msg) != "" ||
+		IsRequestScopedContextMessage(msg) || md.GetBool("system_reminder", false) ||
+		md.GetBool("ephemeral_instruction", false) || md.GetBool("synthetic", false) ||
+		md.GetBool("active_turn_compaction", false) ||
+		strings.EqualFold(strings.TrimSpace(md.GetString(MetadataKeyContextStage, "")), "compaction") {
+		return ""
+	}
+	if (md.GetString("compact_mode", "") != "" || md.GetString("summary_source", "") != "") && IsCompactionMessage(msg) {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(msg.Role)) {
+	case "user":
+		return "user"
+	case "assistant":
+		return "assistant"
+	}
+	return ""
 }
 
 // MarkRequestScopedContext stamps a message as request-scoped context so the

@@ -169,7 +169,7 @@ func SinceCompaction(messages []types.Message) []types.Message {
 func CountUserTurnsSinceCompaction(messages []types.Message) int {
 	turns := 0
 	for _, message := range SinceCompaction(messages) {
-		if strings.EqualFold(strings.TrimSpace(message.Role), "user") {
+		if isUserTurn(message) {
 			turns++
 		}
 	}
@@ -499,9 +499,16 @@ func isTrailingContextMessage(message types.Message) bool {
 		strings.HasPrefix(content, "Workspace recall:")
 }
 
+// Preflight can see the provider view. The opening context is neither a
+// submitted turn nor an anchor for compacting a tool replay.
+func isUserTurn(msg types.Message) bool {
+	return strings.EqualFold(strings.TrimSpace(msg.Role), "user") &&
+		msg.Metadata.GetString(types.MetadataKeyContextStage, "") != types.ContextStageSessionUser
+}
+
 func activeUserTurnStart(messages []types.Message) int {
 	for index := len(messages) - 1; index >= 0; index-- {
-		if messages[index].Role == "user" {
+		if isUserTurn(messages[index]) {
 			return index
 		}
 	}

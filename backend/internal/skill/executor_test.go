@@ -501,10 +501,7 @@ func TestExecutor_ExecuteDefault_IncludesEnvironmentContextAndShellGuidance(t *t
 	var sawShellGuidance bool
 	var sawRuntimeSummary bool
 	for _, message := range provider.lastRequest.Messages {
-		if message.Role != "system" {
-			continue
-		}
-		if strings.Contains(message.Content, "Environment context:") &&
+		if message.Role == "user" && types.IsRequestScopedContextMessage(message) &&
 			strings.Contains(message.Content, "<environment_context>") &&
 			strings.Contains(message.Content, "<cwd>"+workspacePath+"</cwd>") &&
 			strings.Contains(message.Content, "<shell>") &&
@@ -512,6 +509,10 @@ func TestExecutor_ExecuteDefault_IncludesEnvironmentContextAndShellGuidance(t *t
 			strings.Contains(message.Content, "<timezone>") {
 			sawEnvironmentContext = true
 		}
+		if message.Role != "system" {
+			continue
+		}
+		assert.NotContains(t, message.Content, "<environment_context>")
 		if strings.Contains(message.Content, "Shell guidance:") &&
 			strings.Contains(message.Content, "Detected user shell:") {
 			sawShellGuidance = true
@@ -566,15 +567,16 @@ func TestExecutor_ExecuteDefault_ReusesFrozenEnvironmentSnapshot(t *testing.T) {
 	var sawFrozenCapability bool
 	var sawRuntimeSummary bool
 	for _, message := range provider.lastRequest.Messages {
-		if message.Role != "system" {
-			continue
-		}
-		if strings.Contains(message.Content, "Environment context:") {
+		if message.Role == "user" && types.IsRequestScopedContextMessage(message) {
 			assert.Contains(t, message.Content, frozenBlock)
 			assert.NotContains(t, message.Content, `E:\projects\live-path`)
 			assert.Contains(t, message.Content, "2099-01-01")
 			sawFrozenEnvironment = true
 		}
+		if message.Role != "system" {
+			continue
+		}
+		assert.NotContains(t, message.Content, frozenBlock)
 		if strings.Contains(message.Content, "Shell guidance:") {
 			assert.Contains(t, message.Content, frozenCapability)
 			sawFrozenCapability = true
@@ -739,7 +741,7 @@ func TestExecutor_ExecuteDefault_RetriesWithoutSystemRoleWhenHistoryStartsWithAs
 	assert.Equal(t, "assistant", provider.lastMessages[1].Role)
 	assert.Equal(t, "user", provider.lastMessages[2].Role)
 	assert.Contains(t, provider.lastMessages[0].Content, "System instructions:\nAlways answer with USER_FIRST_OK")
-	assert.Contains(t, provider.lastMessages[0].Content, "Environment context:")
+	assert.Contains(t, provider.lastMessages[0].Content, "<environment_context>")
 	assert.Contains(t, provider.lastMessages[0].Content, "Shell guidance:")
 }
 
