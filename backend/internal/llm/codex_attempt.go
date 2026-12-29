@@ -23,6 +23,7 @@ const (
 
 type AttemptOutcome struct {
 	Stage, Code, Terminal, Disposition, NextTransport string
+	ErrorCode, Message                                string
 	TextReceived, Started, Output                     bool
 	Status, CloseCode                                 int
 	RetryAfter                                        time.Time
@@ -31,10 +32,35 @@ type AttemptOutcome struct {
 }
 
 func (outcome *AttemptOutcome) Error() string {
-	return fmt.Sprintf("codex websocket %s: %s (%s, status %d, close %d)", outcome.Stage, outcome.Code, outcome.Safety, outcome.Status, outcome.CloseCode)
+	base := fmt.Sprintf("codex websocket %s: %s (%s, status %d, close %d)", outcome.Stage, outcome.Code, outcome.Safety, outcome.Status, outcome.CloseCode)
+	details := make([]string, 0, 2)
+	if code := strings.TrimSpace(outcome.ErrorCode); code != "" && !strings.EqualFold(code, outcome.Code) {
+		details = append(details, code)
+	}
+	if message := strings.TrimSpace(outcome.Message); message != "" {
+		details = append(details, message)
+	}
+	if len(details) == 0 {
+		return base
+	}
+	return base + ": " + strings.Join(details, ": ")
 }
 
 func (outcome *AttemptOutcome) Unwrap() error { return outcome.cause }
+
+func (outcome *AttemptOutcome) RetryErrorCode() string {
+	if outcome == nil {
+		return ""
+	}
+	return strings.TrimSpace(outcome.ErrorCode)
+}
+
+func (outcome *AttemptOutcome) HTTPStatusCode() int {
+	if outcome == nil {
+		return 0
+	}
+	return outcome.Status
+}
 
 func (stream *codexWebSocketStream) acceptEvent(payload []byte, kind string) bool {
 	var envelope struct {
@@ -68,27 +94,16 @@ func (stream *codexWebSocketStream) acceptEvent(payload []byte, kind string) boo
 	case "response.in_progress":
 		stream.outcome.Started = true
 	case "error":
-		var info struct {
-			Status     int            `json:"status"`
-			StatusCode int            `json:"status_code"`
-			Headers    map[string]any `json:"headers"`
-			Error      struct {
-				Code    string         `json:"code"`
-				Headers map[string]any `json:"headers"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(payload, &info) != nil {
+		info, ok := parseCodexTerminalError(payload)
+		if !ok {
 			return false
 		}
-		if info.Status != 0 && info.StatusCode != 0 && info.Status != info.StatusCode {
-			return false
-		}
-		stream.outcome.Status = max(info.Status, info.StatusCode)
+		stream.outcome.Status = info.Status
 		now := time.Now()
 		if stream.lease != nil {
 			now = stream.lease.host.clock()
 		}
-		for _, headers := range []map[string]any{info.Headers, info.Error.Headers} {
+		for _, headers := range info.Headers {
 			for name, value := range headers {
 				if strings.EqualFold(name, "retry-after") {
 					if delay, ok := parseRetryAfterHeaderValue(fmt.Sprint(value), now); ok && now.Add(delay).After(stream.outcome.RetryAfter) {
@@ -97,13 +112,22 @@ func (stream *codexWebSocketStream) acceptEvent(payload []byte, kind string) boo
 				}
 			}
 		}
-		switch info.Error.Code {
+		code := sanitizeCodexTerminalErrorCode(info.Code)
+		switch code {
 		case "websocket_connection_limit_reached", "previous_response_not_found":
-			stream.outcome.Code = info.Error.Code
+			stream.outcome.Code = code
 		default:
 			stream.outcome.Code = "upstream_error"
 		}
+		stream.outcome.ErrorCode = code
+		stream.outcome.Message = sanitizeCodexTerminalErrorMessage(info.Message)
 		stream.outcome.Safety = ReplayTerminal
+	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		if info, ok := parseCodexTerminalError(payload); ok {
+			stream.outcome.Status = info.Status
+			stream.outcome.ErrorCode = sanitizeCodexTerminalErrorCode(info.Code)
+			stream.outcome.Message = sanitizeCodexTerminalErrorMessage(info.Message)
+		}
 	default:
 		if strings.HasPrefix(kind, "response.output_") || strings.HasPrefix(kind, "response.reasoning") || strings.HasSuffix(kind, ".delta") || strings.HasPrefix(kind, "response.function_call") {
 			stream.outcome.Output = true

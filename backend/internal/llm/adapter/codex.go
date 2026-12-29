@@ -73,6 +73,7 @@ type CodexStreamState struct {
 	UsageDetails map[string]interface{}
 	ErrorCode    string
 	ErrorMessage string
+	ErrorStatus  int
 	Annotations  []map[string]interface{}
 	// AnnotationDeltas 累积官方 response.output_text.annotation.delta 事件
 	// 的 delta(annotation_index -> 片段)。url_citation 等 annotation 的 url
@@ -2419,8 +2420,8 @@ func (a *CodexAdapter) handleResponseFailed(state *CodexStreamState, event map[s
 		a.emitCodexImageProgress(callbacks, state, nil, event, "failed")
 	}
 	state.FinishReason = "failed"
-	code, message := codexErrorFromEvent(event)
-	state.SetError(code, message)
+	code, message, status := codexErrorDetails(event)
+	state.SetErrorDetails(code, message, status)
 }
 
 func (a *CodexAdapter) handleResponseCancelled(state *CodexStreamState, event map[string]interface{}, callbacks StreamCallbacks) {
@@ -2457,8 +2458,8 @@ func (a *CodexAdapter) handleErrorEvent(state *CodexStreamState, event map[strin
 		a.emitCodexImageProgress(callbacks, state, nil, event, "failed")
 	}
 	state.FinishReason = "failed"
-	code, message := codexErrorFromEvent(event)
-	state.SetError(code, message)
+	code, message, status := codexErrorDetails(event)
+	state.SetErrorDetails(code, message, status)
 }
 
 func (a *CodexAdapter) handleImageGenerationCallPartialImage(state *CodexStreamState, event map[string]interface{}, callbacks StreamCallbacks) {
@@ -2687,11 +2688,11 @@ func CodexResponseFailure(resp map[string]interface{}) error {
 	if !strings.EqualFold(strings.TrimSpace(asCodexString(resp["status"])), "failed") && !codexEventHasErrorPayload(resp) {
 		return nil
 	}
-	code, message := codexErrorFromEvent(resp)
+	code, message, status := codexErrorDetails(resp)
 	if message == "" {
 		message = "unknown codex response failure"
 	}
-	return &codexResponseError{kind: "codex response failed", code: code, message: message}
+	return &codexResponseError{kind: "codex response failed", code: code, message: message, status: status}
 }
 
 // handleCodexNonStreamResponse 处理非流式响应
@@ -3081,8 +3082,15 @@ func (s *CodexStreamState) RecordBuiltinToolEvent(eventType string) {
 }
 
 func (s *CodexStreamState) SetError(code, message string) {
+	s.SetErrorDetails(code, message, 0)
+}
+
+func (s *CodexStreamState) SetErrorDetails(code, message string, status int) {
 	if s == nil {
 		return
+	}
+	if s.ErrorStatus == 0 && status > 0 {
+		s.ErrorStatus = status
 	}
 	code = strings.TrimSpace(code)
 	message = strings.TrimSpace(message)
@@ -3115,6 +3123,7 @@ func (s *CodexStreamState) StreamError() error {
 			kind:    "codex response failed",
 			code:    strings.TrimSpace(s.ErrorCode),
 			message: message,
+			status:  s.ErrorStatus,
 		}
 	case "incomplete":
 		message := strings.TrimSpace(s.ErrorMessage)
@@ -3125,6 +3134,7 @@ func (s *CodexStreamState) StreamError() error {
 			kind:    "codex response incomplete",
 			code:    strings.TrimSpace(s.ErrorCode),
 			message: message,
+			status:  s.ErrorStatus,
 		}
 	default:
 		return nil
@@ -3135,6 +3145,7 @@ type codexResponseError struct {
 	kind    string
 	code    string
 	message string
+	status  int
 }
 
 func (e *codexResponseError) Error() string {
@@ -3145,7 +3156,7 @@ func (e *codexResponseError) Error() string {
 	if code := strings.TrimSpace(e.code); code != "" {
 		kind = fmt.Sprintf("%s (code=%s)", kind, code)
 	}
-	message := strings.TrimSpace(e.message)
+	message := SanitizeCodexErrorText(e.message)
 	switch {
 	case kind == "":
 		return message
@@ -3163,31 +3174,11 @@ func (e *codexResponseError) RetryErrorCode() string {
 	return strings.TrimSpace(e.code)
 }
 
-func codexErrorFromEvent(event map[string]interface{}) (string, string) {
-	if len(event) == 0 {
-		return "", ""
+func (e *codexResponseError) HTTPStatusCode() int {
+	if e == nil {
+		return 0
 	}
-	code := strings.TrimSpace(asCodexString(event["code"]))
-	response, _ := event["response"].(map[string]interface{})
-	for _, raw := range []interface{}{event["error"], response["error"]} {
-		nested, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		// Gateways may put the HTTP status or a generic request category at
-		// the top level. Preserve the actual Responses error code underneath.
-		inner := strings.TrimSpace(asCodexString(nested["code"]))
-		if inner != "" && (code == "" || code == "400" || code == "invalid_request_error") {
-			code = inner
-		}
-		if code == "" {
-			code = strings.TrimSpace(asCodexString(nested["type"]))
-		}
-		if message := strings.TrimSpace(asCodexString(nested["message"])); message != "" {
-			return code, message
-		}
-	}
-	return code, strings.TrimSpace(asCodexString(event["message"]))
+	return e.status
 }
 
 func codexIncompleteMessage(event map[string]interface{}) (string, string) {

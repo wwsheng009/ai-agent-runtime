@@ -14,6 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/errors"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
 )
 
@@ -240,7 +241,35 @@ func buildErrorPayload(w http.ResponseWriter, err error) map[string]interface{} 
 			response[key] = value
 		}
 	}
+	attachLLMFailureDiagnostic(response, err)
 	return response
+}
+
+// attachLLMFailureDiagnostic mirrors the model-failure diagnostic already
+// emitted on llm.request.finished into terminal API error payloads. This keeps
+// the machine-readable classification and recovery action available to web
+// clients instead of reducing a provider error to its message string.
+func attachLLMFailureDiagnostic(payload map[string]interface{}, err error) {
+	if len(payload) == 0 || err == nil || (!llm.ReplayBlocked(err) && !llm.IsHistoryRejection(err)) {
+		return
+	}
+	diagnostic := llm.DiagnoseFailure(err)
+	if code := strings.TrimSpace(diagnostic.ErrorCode); code != "" {
+		if _, exists := payload["error_code"]; !exists {
+			payload["error_code"] = code
+		}
+	}
+	if _, exists := payload["retryable"]; !exists {
+		payload["retryable"] = diagnostic.Retryable
+	}
+	if action := strings.TrimSpace(diagnostic.NextAction); action != "" {
+		if _, exists := payload["next_action"]; !exists {
+			payload["next_action"] = action
+		}
+		if _, exists := payload["suggested_action"]; !exists {
+			payload["suggested_action"] = action
+		}
+	}
 }
 
 // sessionStoreErrorPayload 将会话存储错误映射为 (statusCode, payload)，

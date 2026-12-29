@@ -10927,6 +10927,7 @@ func (h *Handler) writeError(w http.ResponseWriter, statusCode int, err error) {
 			response[key] = value
 		}
 	}
+	attachLLMFailureDiagnostic(response, err)
 
 	h.writeJSON(w, statusCode, response)
 }

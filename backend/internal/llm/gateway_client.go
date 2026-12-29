@@ -1859,10 +1859,12 @@ func newGatewayResponseError(prefix string, err error, rules []RetryRule) error 
 		message = fmt.Sprintf("%s: %v", prefix, err)
 	}
 	decision := classifyRetryableLLMErrorWithRules(err, rules)
+	statusCode, _ := providerCallHTTPStatus(err)
 	providerErr := &gatewayProviderError{
-		message:   message,
-		retryable: decision.Retryable,
-		cause:     err,
+		message:    message,
+		statusCode: statusCode,
+		retryable:  decision.Retryable,
+		cause:      err,
 	}
 	providerErr.retryAfter, _ = errorRetryAfterDelay(err)
 	return providerErr

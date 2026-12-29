@@ -1101,11 +1101,12 @@ func historyRejectionCode(err error) string {
 		return ""
 	}
 	message := err.Error()
-	if !containsAny(strings.ToLower(message), "invalid_vault_reference", "不支持上下文压缩", `\u`) {
+	historyReference := strings.Contains(message, "历史上下文引用无效")
+	if !historyReference && !containsAny(strings.ToLower(message), "invalid_vault_reference", "不支持上下文压缩", `\u`) {
 		return ""
 	}
 	code, message := historyErrorFields(err, message)
-	if strings.EqualFold(code, "invalid_vault_reference") {
+	if strings.EqualFold(code, "invalid_vault_reference") || historyReference || strings.Contains(message, "历史上下文引用无效") {
 		return "UPSTREAM_HISTORY_REFERENCE_INVALID"
 	}
 	if strings.Contains(message, "不支持上下文压缩") && strings.Contains(message, "新开一个会话") {
