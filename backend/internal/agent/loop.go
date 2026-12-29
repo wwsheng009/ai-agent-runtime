@@ -1056,6 +1056,11 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// separately so pre-mailbox supervision calls cannot make a resumed session
 	// re-acknowledge historical notifications.
 	promptHistory := sanitizeLegacyCoordinationHistory(history)
+	appendedTurn := ""
+	if options.SubmittedPrompt && options.IncludePrompt {
+		appendedTurn = loop.turnID
+	}
+	promptHistory = interruptedToolPromptHistory(promptHistory, appendedTurn)
 	if options.IncludePrompt {
 		userMessage := types.NewUserMessage(prompt)
 		history = append(history, *userMessage)
@@ -1449,7 +1454,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 						}
 					}
 					builder = NewMessageBuilder(recoveredHistory)
-					promptBuilder = NewMessageBuilder(recoveredHistory)
+					promptBuilder = NewMessageBuilder(interruptedToolPromptHistory(recoveredHistory, ""))
 					loop.updateRequestProgress(true)
 					// Session compaction replaces already-sent history just like the
 					// active-turn/preflight compaction paths above.  Do not reuse the
@@ -1986,6 +1991,9 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		// to the prompt view; durable tool results stay free of hook noise.
 		postToolStopMessage := ""
 		for i := range toolResults {
+			if currentCtx.Err() != nil {
+				break
+			}
 			decision := loop.agent.dispatchPostToolUseHook(currentCtx, sessionID, toolResults[i])
 			if i >= len(toolPayloads) {
 				break
@@ -2047,13 +2055,18 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 		builder.AppendToolResults(normalizedCalls, DurableToolResultPayloads(toolPayloads))
 		promptBuilder.AppendToolResults(normalizedCalls, toolPayloads)
-		// A subagent_wait result is the mailbox delivery boundary. Commit the
+		// Sync results before the next request can fail. A subagent_wait result
+		// is also the mailbox delivery boundary. Commit the
 		// parent transcript that now contains it before advancing the durable
 		// cursor; otherwise a crash could ack a report the parent history never
 		// kept. The same commit also prevents injectMailbox from re-adding the
 		// page on the next step.
-		if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
-			return nil, fmt.Errorf("ack parent mailbox: %w", err)
+		if len(loop.pendingMailboxAcks) > 0 {
+			if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
+				return nil, fmt.Errorf("ack parent mailbox: %w", err)
+			}
+		} else if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+			return nil, err
 		}
 		if postToolStopMessage != "" {
 			result.Success = false
@@ -3979,6 +3992,17 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 	historyCount := len(historySnapshot)
 
 	for i, tc := range toolCalls {
+		// Finish the batch with explicit errors for unstarted calls. Returning
+		// an act error here would discard completed results and leave the
+		// checkpointed assistant without its matching tool messages.
+		if err := ctx.Err(); err != nil {
+			skipped := toolExecutionResult{Call: tc}
+			meta := map[string]interface{}{"step": step, "trace_id": traceID, "not_started": true}
+			recordToolExecutionOutcome(&skipped, meta, nil, nil, fmt.Errorf("tool not started: %w", err))
+			skipped.Envelope, _ = gateway.Process(ctx, newRawToolResult(sessionID, tc, step, nil, skipped.Error, meta))
+			results[i] = skipped
+			continue
+		}
 		if loop.config.Verbose {
 			fmt.Printf("  Executing tool: %s with args: %v\n", tc.Name, tc.Args)
 		}
