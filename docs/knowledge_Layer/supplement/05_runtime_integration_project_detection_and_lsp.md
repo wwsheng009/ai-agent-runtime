@@ -709,7 +709,7 @@ CREATE TABLE lsp_diagnostics (
 所有缓存键必须包含 document_version。
 ```
 
-> **⚠️ 本节规则不完整（[ADR-0006](adr/0006-lsp-position-encoding-boundary.md)，2026-09-20）**
+> **⚠️ 本节规则不完整（[ADR-0006](../adr/0006-lsp-position-encoding-boundary.md)，2026-09-20）**
 >
 > 上述三条**方向正确但缺边界定义**，且第 2 条把协议默认值当成了协议常量。ADR-0006 补充以下缺口：
 >

@@ -1,8 +1,6 @@
 # Code Knowledge Runtime（知识层）文档索引
 
-> 最后更新：2026-09-30
-> 本目录描述"代码知识运行时"（Code Knowledge Runtime）的设计与落地计划。
-> 当前阶段：**Phase 0 已落地**（2026-09-20 核心 5 交付 + 2026-09-28 交付 7 `exploration_attribution` 建表）；**Phase 1 主门槛已通过**（2026-09-28 门禁 ADR-0001 / 0003（口径）/ 0007 已 Accept；2026-09-29 交付 1–6 全部完成——含 Java/C++ 粗符号与文件软删除对账；**同日 `Phase1-shadow` 实测 v1 已执行**：真实调用重放 n=400，M1=20.81 %（view 48.4 % / grep 行级 0.47 %；grep file-level 对照 mean 31.8 %）——2026-09-29 经 ADR-0008（file-level，Accepted）+ α=0.8 裁决后复核：**主门槛通过**（合并 M1=35.95 % ≥ 0.31）；**Phase 2 已实现完成**（2026-09-30，W1–W7；遗留见 06 §4 W7）；**三个入口 live 验证已通过**（aicli cmd+tui + ACP + runtime-server，见 [`reports/phase1_shadow_report.md`](reports/phase1_shadow_report.md) §4.5）。
+先读[落地进度](#4-落地进度)，区分实现、离线测试、真实会话和发布门槛。按阶段定位代码和复现步骤，请查[实施指引 §4](06_implementation_index_and_guidance.md)。
 
 ---
 
@@ -18,8 +16,8 @@
 | `04_completeness_review_and_optimized_plan.md` | 完整性评审 + 优化落地计划 | **已完成，执行中** | 落地计划与验收事实源 |
 | `GLOSSARY.md` | 术语表 | **已建立**（2026-09-20） | **术语唯一事实源** |
 | `CHANGELOG.md` | 变更日志 | **已建立**（2026-09-20） | 变更历史 |
-| `adr/` | 决策记录（`0000` 模板 + `0001`–`0009`） | **已建立**（2026-09-20）；`0001`/`0003`/`0007` 于 2026-09-28 Accept，`0008`/`0009`/`0004` 于 2026-09-29 Accept，`0002`/`0005`/`0006` 仍 `Proposed` | **决策唯一事实源** |
-| `06_implementation_index_and_guidance.md` | 方案实施索引与指引（实施入口） | **已建立**（2026-09-20） | 实施索引（**非**事实源） |
+| [adr/](adr/README.md) | 架构决策与生效条件 | 各项状态见 ADR 原文及索引 | 决策依据 |
+| [06 实施索引与指引](06_implementation_index_and_guidance.md) | 代码位置、交付切片、测试和遗留问题 | 按阶段查阅 | 实施记录 |
 
 > **跨目录入口**：本目录 LSP 规格（[`supplement/05_runtime_integration_project_detection_and_lsp.md`](supplement/05_runtime_integration_project_detection_and_lsp.md) §1–§9 设计与接入、§10 extension schema）的**落地实施文档**位于 [`../lsp/`](../lsp/README.md)（参考实现分析 → runtime 集成设计 → 实施顺序与验收）。该目录仅为**实施方案**，不改变本目录的事实源边界。
 
@@ -35,9 +33,7 @@
 
 **实施者（准备动手）**
 
-> **先读 [`06`](06_implementation_index_and_guidance.md)（实施索引：顺序 / 门禁 / 文件落点）与 [`adr/`](adr/README.md)（决策）。**
-> 凡 `Gate` 为 `Phase1-start` 的 ADR（当前为 `0001`、`0003`、`0007`）必须在动手前被 owner Accept；
-> `04` 附录 B 只是历史散文列表，**不是**决策依据。
+> 先读[实施指引](06_implementation_index_and_guidance.md)了解顺序、测试和文件位置，再查 [ADR 索引](adr/README.md)确认已生效的决策。`04` 附录 B 保留原始讨论。
 
 0. `06_implementation_index_and_guidance.md` —— 实施顺序、ADR 门禁、每 Phase 文件落点与验收
 1. `04` 的 §3（与仓库现状对齐）→ §4（v1 方案）→ §5（路线图）
@@ -82,29 +78,21 @@
 
 ## 4. 落地进度
 
-| Phase | 内容 | 状态 | 验收门槛摘要 |
-|---|---|---|---|
-| 0 | 基线与契约 | **已完成**（2026-09-28） | 可测量、`mode=off` 行为不变 |
-| 1 | 索引 MVP（shadow） | **主门槛通过**（2026-09-29：交付 1–6 已完成；shadow v1 经 ADR-0008 file-level 口径复核，合并 M1=35.95 % ≥ 0.31；live 验证 3/3 入口通过；单文件增量口径待重议） | M1 调用级可用率（α=0.8，门槛 0.31 已定稿） |
-| 2 | Exploration Memory + Planner | **实现完成（2026-09-30，W1–W7；遗留见 06 §4 W7）** | 重复探索 ↓ ≥ 30%、`unsafe_reuse=0` |
-| 3 | Code API 与工具面收敛 | 未开始 | 探索 token ↓ ≥ 40%、fallback ≤ 30% |
-| 4 | Adapter SPI 与可选 LSP | 未开始 | 精度 ≥ 90%、召回 ≥ 85% |
-| 5 | Change Manager 与一致性 | 未开始 | 增量 = 全量、stale 判定 100% |
-| 6 | Context Compiler 深度集成 | 未开始 | 上下文 token ↓ ≥ 25%、成功率不降 |
-| 7 | Semantic Retrieval（可选） | 未开始 | recall 提升、出网 = 0 |
-| 8+ | 跨语言 / Runtime Evidence / ABAP | **明确推迟** | — |
+本表汇总已记录的验证范围。验收指标按 [04 的定义](04_completeness_review_and_optimized_plan.md)判断，具体数据以对应报告为准。
 
-> 阈值已按 `04` §7.6 完成校准（2026-09-29）：首次全量 **≤ 360 s**（n=3 中位 292.4 s；
-> 跨仓库抽验 38.9–43.8 ms/文件）、DB 沿用默认 512MB（实测 313.9 MiB）；单文件增量
-> **Fail**（marginal p95 302 ms，待 Phase 5 增量触发或口径重议）。详见 `04` §7.4 与
-> [`reports/phase1_shadow_report.md`](reports/phase1_shadow_report.md) §4.7。
->
-> 2026-09-29 `Phase1-shadow` 实测 v1（真实调用重放，n=400）：
-> M1=20.81 %（view 48.4 % / grep 行级 0.5 %）、M2=24.15 %、M4=75.4 %；grep file-level
-> 对照 mean 31.83 %（p90 100 %、answerable 49.4 %，待新 ADR 裁决口径）；索引侧 4989 文件 324.9 s / 313.5 MiB。
-> 结论=**主门槛通过**（2026-09-29 口径裁决后复核：ADR-0008 采用 file-level、α=0.8、合并 M1=35.95 % ≥ 门槛 0.31；grep 行级 0.47 % 降为诊断）；
-> 同日**三个入口 live 验证通过**（aicli cmd+tui + ACP + runtime-server：真实会话落库 grep coverage=0.667 / view=0.600；后两个入口各追加 2 条同值行；生产代码复算 M1–M4，报告 §4.5）。
-> 复算 / 校准入口与剩余工作见 [`reports/phase1_shadow_report.md`](reports/phase1_shadow_report.md)。
+| 阶段 | 已实现 | 离线验证 | 真实环境验证 | 门槛与遗留 |
+| --- | --- | --- | --- | --- |
+| 0 基线与契约 | 基线采集、探索归因表 | [基线与复算](reports/phase0_baseline_report.md) | 报告含真实任务样本 | 提供对照基线 |
+| 1 索引 | 索引、粗符号与软删除对账 | [400 次调用重放](reports/phase1_shadow_report.md) | CLI/TUI、ACP、runtime-server 三个入口已验证 | ADR-0008 口径下 M1 为 35.95%，通过 31% 主门槛。单文件增量在该轮未通过 |
+| 2 Exploration Memory 与 Planner | W1–W7 | [测量装置与有界回放](reports/phase2_exploration_report.md) | 回放无法证明实际收益 | 重复探索和安全复用仍需足量 A/B |
+| 3 Code API | 5 个代码工具及降级路径 | 工具与配置测试通过 | [实施指引 §4](06_implementation_index_and_guidance.md)记录 `code_search` → `code_callers` 命中索引 | 探索 token、回退率和 M3 待测 |
+| 4 Adapter SPI 与 LSP | 适配器、进程管理与语义查询 | 1,765 条基准样本，内置适配器精度 100%、召回 85.1% | [实施指引 §4](06_implementation_index_and_guidance.md)记录真实 LSP 定义和引用查询 | 已测通道通过精度和召回门槛，tree-sitter 仍走降级路径 |
+| 5 Change Manager | 切片 1–8，增量更新、外部变更校正与恢复 | 100 次编辑后与全量结果一致，切换版本后陈旧检测 50/50 | [7 轮真实会话](reports/phase5_real_session_e2e_report.md)覆盖编辑、校正和删除传播 | 尚缺端到端 p95 统计验收 |
+| 6 Context Compiler | 切片 1–7 | [进程内验收](reports/phase6_context_compiler_report.md)通过正确性、性能和回滚检查 | [早期 A/B](reports/phase5_ab_report.md)验证开关注入行为，只有 8 对有效任务 | M5 收益未验收 |
+| 7 语义检索 | 可选，后置 | — | — | 等待 Phase 6 验收 |
+| 8+ 跨语言、运行证据、ABAP | 延后 | — | — | 单独评估 |
+
+**M5 仍未通过。** 早期 A/B 中 prompt token 平均下降 3.03%，置信区间跨零，两组配对任务均成功 8/8。验收要求至少 20 对任务、下降至少 25% 且成功率不降。仍需补测端到端 p95 增幅是否在 10% 以内。
 
 ---
 

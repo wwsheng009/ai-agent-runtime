@@ -11,40 +11,20 @@
 
 | 角色 | 从这里开始 |
 |---|---|
-| 项目 owner | §3 ADR 门禁表 —— 先 Accept 阻塞项（当前 `0001`、`0007` 卡 Phase 1） |
-| 实施者 | §4 的 Phase 0 → 附录 A 首日清单 |
+| 项目 owner | [阶段进度与未通过门槛](README.md#4-落地进度)、[ADR 索引](adr/README.md) |
+| 实施者 | §4 各阶段的实现与复现步骤 |
 | 评审者 | `04` §2 / §6 / 附录 B，配合本文 §3 |
 | 新人 | `README.md` §2 → 本文 §1、§2 |
 
-**一句话状态**：Phase 0 **核心 5 交付已完成**（2026-09-20）——含基线报告（3 个仓库 + 5 真实任务 + 7 条 LLM 记录）；**Phase 1 门禁已解除**：`0001` / `0007` / `0003`（口径）已于 2026-09-28 标为 `Accepted`（owner 授权代改，裁决记录见 `CHANGELOG.md`），其余条按各自 Gate 在对应 Phase 前 Accept；ADR-0003 的 α 阈值已实测并**定稿**（2026-09-29：ADR-0008 Accepted 采用 file-level 口径、α=0.8、Phase 1 门槛 M1 ≥ 0.31，主门槛复核通过；见 `04` §7.6 与报告 §5.1）。**ADR-0004 已于 2026-09-29 Accepted，P2 门禁解除；Phase 2 已实现完成（2026-09-30，W1–W7，见 §4「W7」小节）**。文档治理尾项（§9 条目 8 / 9：`00_` 归档 + `01` 边界 / `03` 拆分）**已于 2026-09-28 完成**（记录见 `CHANGELOG.md` 补记与本文 §9.3；`01` 正文逐节删减仍留待办 **#18**），属文档维护，**不影响工程验收**。
+各节中的“待测”“已完成”均对应当次记录。后续实测和未满足的收益门槛汇总在 [README §4](README.md#4-落地进度)。
 
 ---
 
-## 1. 当前状态一页纸
+## 1. 阶段与前置条件
 
-### 1.1 阶段
+[落地进度表](README.md#4-落地进度)统一记录各阶段的实现、离线验证、真实会话验证和剩余门槛。本文 §4 保留各次实施记录，包括各切片交付时尚未完成的事项。Phase 6 的七个切片及测试见[编译器报告](reports/phase6_context_compiler_report.md)，后续测量见[早期 A/B 报告](reports/phase5_ab_report.md)。
 
-| Phase | 内容 | 状态 | 进入条件 |
-|---|---|---|---|
-| 0 | 基线与契约 | **核心 5 交付已完成**（2026-09-20）；文档治理尾项已完成（§9 8/9，2026-09-28） | 无（可立即开工） |
-| 1 | 索引 MVP（shadow） | **主门槛通过**（2026-09-29：交付 1–6 完成；shadow v1 经 ADR-0008 file-level 口径复核，合并 M1=35.95 % ≥ 0.31；live 验证 3/3 入口通过；性能已按 §7.4 校准（≤360 s）；单文件增量实测 Fail，待口径重议） | ✅ 已满足：ADR-0001 / 0003（口径）/ 0007，且 0008 / 0009 已于 2026-09-29 Accept |
-| 2 | Exploration Memory + Planner | **实现完成（2026-09-30）**：W1–W7 全部落地（W7 分 W7a 激活装配 / W7b 测量段两切片）；验证：`knowledge` 3.8s / `contextmgr` 1.0s / `agent` 17.5s / `runtimeapi` 51.8s 全 ok + `go build ./...` OK，有界演练 n=385（median≈420、95% CI [416,424]、p95 450、建议预算 500）；真实 on-mode A/B ≥20 任务实测待跑（见 §4「W7」小节「登记注记」） | ✅ 已满足：ADR-0004 已于 2026-09-29 Accept；Phase 1 主门槛已通过（剩余工程项见 [`reports/phase1_shadow_report.md`](reports/phase1_shadow_report.md) §5） |
-| 3 | Code API 与工具面收敛 | **实现完成（2026-09-30）**：`knowledge.code_tools` 门控（默认 off）+ 5 个 code.* 工具（统一返回结构 / 降级协议 / view --symbol / 工具描述分工）；验证：14 例新测试 + `knowledge`/`contextmgr`/`config`/`tools`/`toolkit` 全绿 + 真实会话 E2E（`code_search` → `code_callers`，`source=index`）；收益类验收与 M3 判定待测量轮（见 §4「Phase 3」小节「登记注记」） | Phase 2 验收通过（A/B 遗留不阻塞实现） |
-| 4 | Adapter SPI 与可选 LSP | **实现完成（2026-09-30）**：SPI + 能力声明 + builtin/tree-sitter(降级)/lsp(进程外) 三通道 + 进程管理（guard/锁/上限/崩溃回收）+ 版本参与身份与全量重建 + 离线降级 + **语义通道接入工具面**（引用类三工具 + `code_navigate` 按位置查定义）+ 索引引用抽取字符串守卫 + **ACP `knowledge.lsp.mode` select 接线**（会话级覆盖）；验证：34 例新测试 + golden set 1765 条（builtin P=1.0000/R=0.8510）+ LSP live（definition P=0.9241–0.9750/R=0.9125–0.9750 ✓；references P=1.0000/R=1.0000 ✓） | ✅ **ADR-0002 / 0005 / 0006 已于 2026-09-30 授权代改 Accept**；Phase 1 验收通过；双门槛达标 |
-| 5 | Change Manager 与一致性 | **实现侧收口 + 真实会话 E2E 完成（切片 1–8，2026-10-01）**：定向增量 `IndexPaths` + 串行变更队列 + **edit hook 全链接线**（6 个编辑类工具 → 工具 ctx → 队列）+ **变更源 2 外部校正**（git HEAD/status + 已索引文件 stat；判定点 = 版本采样，发现变更即标未稳定 + 代次化版本缓存）+ **变更源 3 fsnotify 可选源**（`knowledge.watch`，默认 off；空闲期外部变更即时发现，忽略口径与索引一致、配额耗尽显式降级）+ **迁移版本拒绝**（双向）+ **GC**（保留期 30 天、`max_db_size_mb` 触发 + 冷却窗口、显式删符号保 FTS 一致）+ **R12 第三段**（库损坏 → 留证改名 + 重建 + 状态面降级解释；版本不匹配绝不留证）+ **交付 3 收尾**（未稳定 token `#pendingN` 在复用判定与注入前过滤两处都 fail-closed，即使两侧字符串相等）+ 增量 vs 全量 **ID 级等价性测试**（并修复其捕获的自遮蔽引用缺陷）+ **三项验收门槛可复现化**（100 次编辑 diff = 0；checkout 后 stale 判定 50/50、误报 0；读延迟 p95 ≈ 1.09ms / 锁等待 p95 = 0ms，门槛 50ms）+ **真实会话远程 E2E**（7 轮 `POST /web/api/invoke`，三方证据对齐：edit hook 端到端 / 判定点校正 fallback→index / 删除传播 ≤1 turn + 软删除）；45 例 + 3 项验收用例 + 4 例恢复用例 + 5 例 watcher 用例 + 4 例交付 3 用例（含 `-race`）+ 真实会话 7 轮；登记①③ 已收口（`/web/api/knowledge` 状态端点；`watch=on` 真机新建/修改/删除 ~0.35–0.40s，修复 fsnotify 漏删除事件）；剩余：on-mode A/B（≥20 任务）与端到端 p95 统计门槛（测量轮） | Phase 3 合入后（已满足） |
-| 6 | Context Compiler 深度集成 | 未开始 | Phase 2 + 3 + 5 验收通过 |
-| 7 | Semantic Retrieval（可选） | 未开始 | Phase 6 验收通过 |
-| 8+ | 跨语言 / Runtime Evidence / ABAP | **明确推迟** | v1 稳定且有真实需求后单独立项 |
-
-### 1.2 开工前必须清的阻塞
-
-1. ~~**ADR-0001**（`Phase1-start`）：Project/Module/Language 模型收敛~~ → ✅ **Accepted（2026-09-28）**
-2. ~~**ADR-0007**（`Phase1-start`）：幽灵表清理与文档不变量~~ → ✅ **Accepted（2026-09-28）**（其 §9 待办 1–3 的触发条件已满足，执行另行排期）
-3. **ADR-0003**（`Phase1-start` 定口径 / **`Phase1-shadow`** 定阈值）：shadow 差异率分母定义 → ✅ **口径已于 2026-09-28 Accepted**；阈值与口径已定稿（2026-09-29：**ADR-0008 Accepted** 采用 file-level、α=0.8、Phase 1 门槛 M1 ≥ 0.31，主门槛复核通过）（**门禁可达性已于 2026-09-21 修复**，原 `Phase0-baseline` 阈值 Gate 结构性不可达，见 §9.1 #11）
-4. ~~其余 4 条（`0002` / `0004` / `0005` / `0006`）按各自 Gate 在对应 Phase 前 Accept 即可~~ → `0004` 已于 2026-09-29 Accepted（**Phase 2 门禁解除**）；其余 3 条（`0002` / `0005` / `0006`）按各自 Gate 在对应 Phase 前 Accept 即可
-5. ~~**Phase 1 规划缺口 7 项**~~ —— ✅ **已于 2026-09-21 全部修复**，见 §9.1 #10–#16 的“修复”列
-
-> 细节见 §3。~~**在门禁 ADR 被 Accept 之前，Phase 1 及之后的实现不得开工**~~；**Phase 1 门禁已于 2026-09-28 解除**（`0001` / `0007` / `0003` 口径已 Accepted），Phase 1 可开工；**Phase 2 门禁已于 2026-09-29 解除**（`0004` 已 Accepted），Phase 2 已实现完成（2026-09-30，W1–W7；遗留见 §4「W7」小节）；Phase 0 已开始并完成核心交付。
+阶段前置决策见 [ADR 索引](adr/README.md)，实施时序见 §3。
 
 ---
 
@@ -77,25 +57,7 @@
 > **决策唯一事实源是 [`adr/`](adr/README.md)。** `04` 附录 B 与 `supplement/05` §9 是历史散文列表，**不是决策依据**。
 > 只有项目 owner 能把 `Proposed` 改为 `Accepted`；Accepted 后正文不可改，要改就写新 ADR 并在 `Supersedes` 引用旧号。
 
-| ADR | 主题 | Gate | 阻塞 | 状态 | 可逆性 |
-|---|---|---|---|---|---|
-| [0001](adr/0001-project-module-language-schema.md) | Project/Module/Language 模型收敛 | **Phase1-start** | Phase 1 | **Accepted**（2026-09-28） | expensive（当前零迁移成本） |
-| [0002](adr/0002-acp-lsp-ownership.md) | ACP 下 LSP 归属与能力面 | Phase4-start | Phase 4 | Proposed | cheap |
-| [0003](adr/0003-exploration-attribution-metrics.md) | 探索归因与 shadow 差异率度量 | Phase1-start（口径）/ **Phase1-shadow**（阈值） | Phase 1 口径；阈值待 shadow | **Accepted**（2026-09-28，口径） | cheap |
-| [0004](adr/0004-stale-index-tool-surface.md) | 陈旧索引下的 `code.*` 工具面 | Phase2-start | Phase 2 | **Accepted**（2026-09-29，owner 授权代改） | cheap |
-| [0005](adr/0005-windows-child-process-lifecycle.md) | Windows 子进程树生命周期 | Phase4-start | Phase 4 | Proposed | moderate |
-| [0006](adr/0006-lsp-position-encoding-boundary.md) | LSP 位置编码转换边界与缓存键 | Phase4-start | Phase 4 | Proposed | moderate |
-| [0007](adr/0007-phantom-tables-and-doc-invariants.md) | 幽灵表清理与文档不变量 | **Phase1-start** | Phase 1 | **Accepted**（2026-09-28） | cheap |
-| [0008](adr/0008-grep-coverage-file-level.md) | grep 通道探索归因采用 file-level 覆盖口径 | **Phase1-shadow** | Phase 1 阈值 | **Accepted**（2026-09-29） | cheap（仅测量） |
-| [0009](adr/0009-v1-table-set-scope.md) | v1 表集口径裁决（上限定义域、三分组与命名规范） | **Phase1-start** | 文档不变量 I1/I4/I5 | **Accepted**（2026-09-29） | cheap |
-
-**建议的 Accept 顺序**：owner 先集中处理 `0001` + `0007` + `0003`（三条都是 Phase 1 门禁）。`0003` 的 Accept **不再被阈值阻塞**——口径部分按 `Phase1-start` 生效，阈值部分标注为 `Phase1-shadow` 产出（2026-09-21 修订；原 Gate `Phase0-baseline` 结构性不可达）。`0002` / `0005` / `0006` 在对应 Phase 前处理即可（`0004` 已于 2026-09-29 Accepted，见下）。
-
-> ✅ **已于 2026-09-28 执行**：`0001` / `0007` / `0003`（口径）已由 `Proposed` 改为 `Accepted`，Phase 1 门禁解除。
-
-> ✅ **2026-09-29 追加**：`0008` / `0009` 已由 `Proposed` 改为 `Accepted`（owner 授权代改）；`0008` 阈值定稿 α=0.8、Phase 1 门槛 M1 ≥ 0.31，主门槛复核通过；`0009` 落地后不变量检查器 5/5 PASS（`CHANGELOG.md` 同日条目）。
-
-> ✅ **2026-09-29 追加（Phase 2 门禁）**：`0004` 已由 `Proposed` 改为 `Accepted`（owner 授权代改，先例 `0008` / `0009`）——陈旧索引下 `code.*` 采用**按陈旧度分级注册**（关系类陈旧时不注册，杜绝静默错误）；`S_fresh` / `S_max` 为初始值（60s / 15min），实际取值 Gate = `Phase2-start` 且**不阻塞 Accept**。**P2 门禁解除，Phase 2 待开工。**
+Phase 1 的模型、归因口径、表集和文档约束见 ADR-0001、0003、0007、0008 与 0009。Phase 2 的陈旧索引策略见 ADR-0004。Phase 4 的 ACP/LSP 归属、Windows 进程管理和位置编码见 ADR-0002、0005 与 0006。各决策状态和日期由 [ADR 索引](adr/README.md)统一列出。
 
 > **注意**：ADR-0005 表面是"Job Object 还是 `taskkill /T` 二选一"，但**答案已存在于仓库代码**——`internal/executor/process_guard_windows.go` 已以 Job Object（`KILL_ON_JOB_CLOSE`）为主、`taskkill /T /F` 为降级。ADR-0005 的实质是"复用既有守卫"。
 
@@ -206,7 +168,7 @@
 - **文件落点**：
   - 修改 `backend/internal/usageledger/sqlite_store.go`（`statements` 追加两列 + `AppendExplorationAttribution` + 读路径）；`backend/internal/model/entity/exploration_attribution.go`（追加两字段）。
   - 修改 `backend/internal/knowledge/shadow.go`（写入侧填 file-level 值；`ObservationDetail` 已有两侧文件集合）与 `backend/internal/knowledge/attribution.go`（file-level M1 复算；行级列保留为诊断）。
-  - 修改三入口接线：`backend/internal/runtimeapi/session_runtime_support.go`、`backend/cmd/aicli/commands/{chat_actor_host,agent_stdio}.go`、`backend/cmd/runtime-server/main.go`。
+  - 修改三入口接线：`backend/internal/api/runtimeapi/session_runtime_support.go`、`backend/cmd/aicli/commands/{chat_actor_host,agent_stdio}.go`、`backend/cmd/runtime-server/main.go`。
 - **测试清单**：`backend/internal/usageledger/sqlite_store_exploration_attribution_test.go`（D4：历史行 `SUM/COUNT/AVG` 不变、补列幂等）；`backend/internal/knowledge/shadow_test.go` / `shadow_replay_test.go`（file-level 指标与 `reports/phase1_shadow_report.md` §4.3 逐位一致，±1e-9）；三入口 live 写入回归（接入验证）。
 - **验收映射**：ADR-0008 §8.1 的"三入口 live 数据须写入新列"（Phase 1 验收项）；为 W7 提供 file-level 反例诊断。
 - **前置**：无（ADR-0008 已于 2026-09-29 Accepted）；**建议先于 W2/W3 落盘**（见本节末"与 ADR-0008 配套项的先后关系"）。
@@ -247,10 +209,10 @@
 - **文件落点**：
   - 新增 `backend/internal/knowledge/exploration_recorder.go`（`ObservedCall` → session/node/edge 映射；隐私只落 `query_hash`，复用 shadow 口径；同 target 合并；采样/批量；`nil`-safe）。
   - 修改 `backend/internal/knowledge/activation.go`（`Activation.Recorder()`：仅 `mode=shadow|on` 且 owner 时非 nil；off/reader 返回 nil）。
-  - 修改 `backend/internal/runtimeapi/{handler.go,session_runtime_support.go}`（`applyAPISessionToolObservation` 同链路调用 Recorder，注入 session/task/turn）。
+  - 修改 `backend/internal/api/runtimeapi/{handler.go,session_runtime_support.go}`（`applyAPISessionToolObservation` 同链路调用 Recorder，注入 session/task/turn）。
   - 修改 `backend/cmd/aicli/commands/{chat_actor_host,agent_stdio}.go`（`applyLocalChatToolObservation` / `attachSessionKnowledge` 同链路）。
   - 修改 `backend/cmd/runtime-server/{main.go,knowledge_boot.go}`（装配 Recorder）。
-- **测试清单**：`backend/internal/knowledge/exploration_recorder_test.go`（映射、合并、上限、错误不冒泡、nil-safe）；`backend/internal/runtimeapi/exploration_wiring_test.go`（off 零写入、未接线不 panic；可仿 `knowledge_shadow_wiring_test.go`）；`backend/internal/agent/loop_observe_test.go` 扩展（Recorder 不改变结果/错误路径）。
+- **测试清单**：`backend/internal/knowledge/exploration_recorder_test.go`（映射、合并、上限、错误不冒泡、nil-safe）；`backend/internal/api/runtimeapi/exploration_wiring_test.go`（off 零写入、未接线不 panic；可仿 `knowledge_shadow_wiring_test.go`）；`backend/internal/agent/loop_observe_test.go` 扩展（Recorder 不改变结果/错误路径）。
 - **验收映射**：G1（复用下降的数据来源）；G2（写入必须带 confidence 与 version）；G3（写入开销必须落在预算内，异步化）。
 - **前置**：W1；**W0**（同批接线文件与 `usageledger`，避免二次改动/合并冲突）。
 - **风险**：① 高频写入推高 p95 → 异步 + 批量，`max_nodes_per_task` / `max_edges_per_task` 上限；② 部分入口 `task_id` 为空 → 回退 `session_id + turn_id` 并显式标注，不编造 task 语义；③ shadow 下写 memory 是否可接受 → 明确"写 memory **不注入、不改变模型可见行为**"，与 ADR-0003 的 shadow 定义相容；off 必须零写入（硬约束）。
@@ -317,8 +279,8 @@
 > **登记注记（偏差与缺口）**：① 读侧 ≥0.90 已由 W3/W4 落地（Planner / Reuse Gate），W6 只补写入侧硬拦 + 作用域隔离；② "只读子代理"标志既有（`SubagentTask.ReadOnly` / `ToolExecutionPolicy.ReadOnly`），W6 仅透传、未新增最小枚举；③ `KnowledgeWrite` 判定为启发式（未知 → 按写语义，误报只降复用率、不产生不安全复用），留 W7 实测校准（`04` §7.6）。缺口（W7）：运行时装配默认 off；`verify_requested` 消费方（agent 循环的 grep/view 验证读取）未接线；A/B 测量与 G1–G4 复算。**#21 结论更新**：viewport 测试已在 HEAD 干净 worktree 复现同样失败 → 由「疑似预存」升级为「确认预存」，与 W6 无关（详见 §9 #21）。
 
 - **目标**：探索节点写 `session_id + task_id + workspace_id`；只读子代理**不写索引、不写 exploration memory**；跨任务复用阈值 ≥ 0.90（配置已在 W3，W6 负责写入侧硬拦与作用域隔离）。
-- **文件落点**：修改 `backend/internal/knowledge/exploration_recorder.go`（写前置门禁：`ReadOnly` / 子代理类型；跨任务查询过滤）；修改 `backend/internal/agent/*`（**若现无"只读子代理"标志，引入最小枚举并透传**，开工时先核实）；修改 `backend/internal/runtimeapi/session_runtime_support.go` 与 `backend/cmd/aicli/commands/*`（把子代理模式传进 Recorder）。
-- **测试清单**：新增 `backend/internal/knowledge/exploration_scope_test.go`（只读子代理零写入、跨任务阈值过滤、workspace 隔离）；新增 `backend/internal/runtimeapi/subagent_knowledge_write_guard_test.go`（编排路径断言）。
+- **文件落点**：修改 `backend/internal/knowledge/exploration_recorder.go`（写前置门禁：`ReadOnly` / 子代理类型；跨任务查询过滤）；修改 `backend/internal/agent/*`（**若现无"只读子代理"标志，引入最小枚举并透传**，开工时先核实）；修改 `backend/internal/api/runtimeapi/session_runtime_support.go` 与 `backend/cmd/aicli/commands/*`（把子代理模式传进 Recorder）。
+- **测试清单**：新增 `backend/internal/knowledge/exploration_scope_test.go`（只读子代理零写入、跨任务阈值过滤、workspace 隔离）；新增 `backend/internal/api/runtimeapi/subagent_knowledge_write_guard_test.go`（编排路径断言）。
 - **验收映射**：G2（脏写防护）；`04` §6 风险 R10 的对策项。
 - **前置**：W2。
 - **风险**：子代理只读标志可能不存在 → 需最小新增；判定错误的方向必须是"默认不写"（漏记可接受、脏写不可接受）；跨任务阈值默认 0.90 不得下调。
@@ -533,7 +495,7 @@ Phase 3 (Code API / 工具面)  ◄────────────  Phase 5
 ---
 
 ## 5. 文件落点索引
-
+> 本节保留 `04` 附录 C 的原计划分工，部分文件在实施时合并或拆分。当前文件见[知识层源码](../../backend/internal/knowledge/)，各阶段验证记录见 §4。
 > 权威清单在 `04` 附录 C；本节按 Phase 重组，便于排期。
 > **集成点**（runtime-server / aicli cmd tui / aicli acp / 项目类型感知 / LSP）另见 `supplement/05` §8。
 
@@ -549,20 +511,18 @@ Phase 3 (Code API / 工具面)  ◄────────────  Phase 5
 | `backend/internal/knowledge/migrations/0001_init.sql` | v1 DDL | 0 |
 | （表，非文件）`exploration_attribution` | 探索归因与 shadow 差异率（ADR-0003 §4.1）；落在 `usageledger` 既有 `init()` statements 中，**不新增文件** | 0 |
 | `backend/internal/knowledge/owner.go` | 单写者仲裁（owner.json + 心跳 + PID 校验） | 1/5 |
-| `backend/internal/knowledge/indexer.go` | `Indexer` 接口与调度 | 1 |
-| `backend/internal/knowledge/indexer_light.go` | 轻索引（文件 + 顶层符号 + imports） | 1 |
-| `backend/internal/knowledge/indexer_deep.go` | 深索引（按需，异步可取消） | 4 |
+| [indexer.go](../../backend/internal/knowledge/indexer.go) | 索引与定向增量更新（`IndexPaths`） | 1/5 |
 | `backend/internal/knowledge/adapter.go` | `LanguageAdapter` SPI + 能力声明 | 4 |
 | `backend/internal/knowledge/adapter_builtin.go` | 内置正则适配器（从 `workspace/scanner` 升级） | 1 |
 | `backend/internal/knowledge/adapter_treesitter.go` | tree-sitter 适配器（可选） | 4 |
 | `backend/internal/knowledge/adapter_lsp.go` | LSP 适配器（可选，进程外） | 4 |
-| `backend/internal/knowledge/query.go` | 检索：FTS5 + 符号精确 + 图遍历 | 1/3 |
+| [knowledge.go](../../backend/internal/knowledge/knowledge.go) | `FindSymbols`、`FindRefs` 和 `Search` | 1/3 |
 | `backend/internal/knowledge/planner.go` | `Planner`：复用 / 探索决策 | 2 |
 | `backend/internal/knowledge/compiler.go` | `Compiler`：最小上下文生成 | 6 |
-| `backend/internal/knowledge/change.go` | `ChangeManager`：三类变更源 | 5 |
+| [change_queue.go](../../backend/internal/knowledge/change_queue.go)、[change_scan.go](../../backend/internal/knowledge/change_scan.go)、[change_watch.go](../../backend/internal/knowledge/change_watch.go) | 变更队列、外部校正和文件监听 | 5 |
 | `backend/internal/knowledge/telemetry.go` | 指标埋点（写入 `usageledger`） | 0/1 |
-| `backend/internal/knowledge/knowledge_test.go` | 单元测试 | 1 |
-| `backend/internal/knowledge/equivalence_test.go` | 增量 vs 全量等价性测试 | 5 |
+| [indexer_test.go](../../backend/internal/knowledge/indexer_test.go) | 索引测试 | 1 |
+| [index_paths_test.go](../../backend/internal/knowledge/index_paths_test.go)、[acceptance_phase5_test.go](../../backend/internal/knowledge/acceptance_phase5_test.go) | 增量与全量等价性测试 | 5 |
 | `backend/internal/knowledge/testdata/golden/` | golden set（符号 / 引用标注） | 4 |
 | `backend/internal/contextpack/knowledge_provider.go` | `knowledge.Provider` | 6 |
 | `backend/internal/toolkit/tools/code_search.go` | `code.search` | 3 |
