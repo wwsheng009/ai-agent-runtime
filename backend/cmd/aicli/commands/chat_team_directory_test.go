@@ -66,6 +66,12 @@ func TestBuildLocalAvailableTeamsTurnMessageUsesLocalProductScope(t *testing.T) 
 	require.Contains(t, message.Content, `"template_key": "review-team"`)
 	require.Contains(t, message.Content, `"template_id": "`+definition.ID+`"`)
 	require.Empty(t, types.InstructionScopeOf(*message))
+	session.Provider.Protocol = "gemini"
+	gemini := buildLocalAvailableTeamsTurnMessage(ctx, session)
+	require.NotNil(t, gemini)
+	require.Equal(t, message.Content, gemini.Content)
+	require.Equal(t, types.InstructionScopeSession, types.InstructionScopeOf(*gemini))
+	require.Equal(t, "team_directory", types.InstructionSourceOf(*gemini))
 	enabled := true
 	session.Provider.Protocol = "codex"
 	require.Empty(t, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))

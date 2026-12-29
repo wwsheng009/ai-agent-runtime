@@ -44,8 +44,11 @@ func buildLocalAvailableTeamsTurnMessage(ctx context.Context, session *ChatSessi
 		return nil
 	}
 	codex := session.Provider.Codex
-	if session.Provider.GetProtocol() == "codex" && codex.Websocket.IncrementalEnabled() &&
-		llm.CodexWebSocketEnabled(codex, session.Model, chatSessionModelCapabilities(session), false) {
+	protocol := session.Provider.GetProtocol()
+	// Gemini folds a trailing system message into the latest user parts.
+	// Use the leading instruction slot instead, including on resumed turns.
+	if protocol == "gemini" || (protocol == "codex" && codex.Websocket.IncrementalEnabled() &&
+		llm.CodexWebSocketEnabled(codex, session.Model, chatSessionModelCapabilities(session), false)) {
 		// Rebuild on every turn, but place the directory with the other
 		// prompt-only instructions. A changed directory invalidates the
 		// continuation through the normal instructions comparison.

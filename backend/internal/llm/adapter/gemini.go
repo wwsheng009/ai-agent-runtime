@@ -102,7 +102,7 @@ func (a *GeminiAdapter) BuildRequest(config RequestConfig) map[string]interface{
 	}
 
 	request := map[string]interface{}{
-		"contents": contents,
+		"contents": mergeGeminiUserTurns(contents),
 	}
 	if systemInstruction := buildGeminiSystemInstruction(systemParts); systemInstruction != nil {
 		request["systemInstruction"] = *systemInstruction
@@ -165,6 +165,41 @@ func buildGeminiToolConfig(choice interface{}) map[string]interface{} {
 	return map[string]interface{}{
 		"functionCallingConfig": map[string]interface{}{"mode": mode},
 	}
+}
+
+// Context can accompany the opening prompt or a later user turn on resume.
+// Fold adjacent user inputs, keeping model turns and tool batches intact.
+func mergeGeminiUserTurns(contents []map[string]any) []map[string]any {
+	out := contents[:0]
+	var pending []map[string]any
+	for _, item := range contents {
+		parts := geminiUserInputParts(item)
+		if len(parts) > 0 && len(pending) > 0 {
+			pending = append(pending, parts...)
+			out[len(out)-1]["parts"] = pending
+			continue
+		}
+		out = append(out, item)
+		// Never append into spare capacity in the caller's original slice.
+		pending = parts[:len(parts):len(parts)]
+	}
+	return out
+}
+
+func geminiUserInputParts(item map[string]any) []map[string]any {
+	if item["role"] != "user" {
+		return nil
+	}
+	parts, ok := item["parts"].([]map[string]any)
+	if !ok {
+		parts = decodeSliceOfMaps(item["parts"])
+	}
+	for _, part := range parts {
+		if _, response := part["functionResponse"]; response {
+			return nil
+		}
+	}
+	return parts
 }
 
 // BuildHeaders 构建请求头

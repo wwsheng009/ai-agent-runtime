@@ -45,6 +45,29 @@ func TestGeminiBuildRequest_MapsRequiredToolChoiceToAny(t *testing.T) {
 	}
 }
 
+func TestGeminiBuildRequest_MergesResumedUserContext(t *testing.T) {
+	parts := []map[string]any{{"text": "复查"}, {"text": "unused capacity"}}
+	messages := []map[string]any{
+		{"role": "user", "content": "check"},
+		{"role": "assistant", "content": "done"},
+		{"role": "user", "parts": parts[:1]},
+		{"role": "developer", "content": "team directory"},
+		{"role": "user", "parts": []any{map[string]any{"text": "context"}}},
+	}
+	got := (&GeminiAdapter{}).BuildRequest(RequestConfig{Messages: messages})["contents"]
+	want := []map[string]any{
+		{"role": "user", "parts": []map[string]any{{"text": "check"}}},
+		{"role": "model", "parts": []map[string]any{{"text": "done"}}},
+		{"role": "user", "parts": []map[string]any{{"text": "复查"}, {"text": "team directory"}, {"text": "context"}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected resumed contents: %#v", got)
+	}
+	if parts[1]["text"] != "unused capacity" {
+		t.Fatal("merging user context overwrote the caller's parts")
+	}
+}
+
 func TestGeminiBuildRequest_PreservesCustomReasoningEffortOutsideBudgetCatalog(t *testing.T) {
 	req := (&GeminiAdapter{}).BuildRequest(RequestConfig{
 		Model:           "gemini-3.1-pro",
