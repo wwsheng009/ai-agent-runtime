@@ -24,6 +24,7 @@ import {
 } from "./provider-models-section";
 import { ProviderNetworkFields } from "./provider-network-fields";
 import { ProviderPrivacyFields } from "./provider-privacy-fields";
+import { ProviderWebSocketFields } from "./provider-websocket-fields";
 import { CheckboxInput } from "@/components/ui/checkbox";
 
 type ProviderDialogTab = "basic" | "connection" | "models" | "privacy" | "advanced";
@@ -195,6 +196,9 @@ export function ProviderDialog({
           {activeTab === "connection" ? (
             <div role="tabpanel" className="space-y-3">
               <ProviderCredentialFields draft={draft} setDraft={setDraft} />
+              {draft.protocol.trim().toLowerCase() === "codex" && (
+                <ProviderWebSocketFields draft={draft} setDraft={setDraft} />
+              )}
               <ProviderNetworkFields draft={draft} setDraft={setDraft} />
               <ProviderAccountSection
                 accountBusy={accountBusy}

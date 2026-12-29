@@ -39,12 +39,12 @@ describe("providerModelDraftFromCapabilityFields", () => {
     expect(providerModelDraftToSpec(refreshed)).toEqual(spec);
   });
 
-  it("accepts only auto/summary/native without compatibility aliases", () => {
-    for (const mode of ["auto", "summary", "native"]) {
+  it("accepts only automatic strategies without command-only modes or aliases", () => {
+    for (const mode of ["auto", "summary", "native", "deterministic"]) {
       const draft = providerModelDraftFromCapabilityFields({ auto_compact_mode: mode });
       expect(providerModelDraftToSpec(draft)).toEqual({ auto_compact_mode: mode });
     }
-    for (const mode of ["local", "remote", "off"]) {
+    for (const mode of ["local", "remote", "off", "handoff"]) {
       expect(providerModelDraftFromCapabilityFields({ auto_compact_mode: mode }).autoCompactMode).toBe("");
     }
   });
@@ -62,6 +62,8 @@ describe("providerModelDraftFromCapabilityFields", () => {
       max_tokens: 8192,
       auto_compact_ratio: 0.75,
       auto_compact_token_limit: 100000,
+      auto_compact_round_limit: 12,
+      auto_compact_round_mode: "request",
       auto_compact_mode: "summary",
       supports_remote_compact: true,
       inline_reasoning: {
@@ -85,6 +87,8 @@ describe("providerModelDraftFromCapabilityFields", () => {
       maxTokensText: "8192",
       autoCompactRatioText: "0.75",
       autoCompactTokenLimitText: "100000",
+      autoCompactRoundLimitText: "12",
+      autoCompactRoundMode: "request",
       autoCompactMode: "summary",
       supportsRemoteCompact: true,
       inlineReasoningMode: "auto",
@@ -196,14 +200,19 @@ describe("providerModelDraftToSpec", () => {
     expect(providerModelDraftIsEmpty(emptyProviderModelDraft())).toBe(true);
   });
 
-  it("writes false booleans as removal, not as explicit values", () => {
+  it("keeps an explicit native opt-out across save and capability refresh", () => {
     const draft = {
       ...emptyProviderModelDraft(),
       reasoningModel: false,
       supportsRemoteCompact: false,
       imageGeneration: false,
     };
-    expect(providerModelDraftToSpec(draft)).toBeNull();
+    const spec = { supports_remote_compact: false };
+    expect(providerModelDraftToSpec(draft)).toEqual(spec);
+    const loaded = providerModelDraftFromCapabilityFields(spec);
+    expect(providerModelDraftIsEmpty(loaded)).toBe(false);
+    const refreshed = mergeProviderModelDraft(loaded, { ...draft, supportsRemoteCompact: true });
+    expect(providerModelDraftToSpec(refreshed)).toEqual(spec);
   });
 
   it("round-trips a configured draft through the spec record", () => {
@@ -212,14 +221,39 @@ describe("providerModelDraftToSpec", () => {
       reasoningModel: true,
       reasoningEffortsText: "low, medium, high",
       maxContextTokensText: "200000",
+      autoCompactRoundLimitText: "16",
       imageGeneration: true,
     };
     expect(providerModelDraftToSpec(draft)).toEqual({
       reasoning_model: true,
       reasoning_efforts: ["low", "medium", "high"],
       max_context_tokens: 200000,
+      auto_compact_round_limit: 16,
       native_tools: { image_generation: true },
     });
+  });
+
+  it("round-trips the count unit separately from the compaction strategy", () => {
+    const fields = {
+      auto_compact_round_mode: "request",
+      auto_compact_round_limit: 8,
+      auto_compact_mode: "native",
+    };
+    const draft = providerModelDraftFromCapabilityFields(fields);
+    expect(draft.extraFields).toEqual({});
+    expect(providerModelDraftToSpec(draft)).toEqual(fields);
+    expect(providerModelDraftToSpec({ ...draft, autoCompactRoundMode: "turn" })).toEqual({
+      ...fields, auto_compact_round_mode: "turn",
+    });
+    expect(providerModelDraftToSpec({ ...draft, autoCompactRoundMode: "" })).toEqual({
+      auto_compact_round_limit: 8, auto_compact_mode: "native",
+    });
+    expect(providerModelDraftToSpec({ ...draft, autoCompactRoundLimitText: "0" })).toEqual({
+      auto_compact_round_mode: "request", auto_compact_mode: "native",
+    });
+    expect(providerModelDraftToSpec({
+      ...emptyProviderModelDraft(), autoCompactRoundLimitText: "0",
+    })).toBeNull();
   });
 
   it("round-trips inline_reasoning and omits disabled or empty tag modes", () => {
@@ -371,6 +405,21 @@ describe("mergeProviderModelDraft", () => {
 });
 
 describe("mergeProviderModelDraftsWithMetadata", () => {
+  it("imports count settings without letting missing metadata reset the unit", () => {
+    const drafts = mergeProviderModelDraftsWithMetadata({}, {
+      m: { id: "m", auto_compact_round_mode: "request", auto_compact_round_limit: 4 },
+    })!;
+    expect(summarizeProviderModelDraft(drafts.m)).toMatchObject({
+      autoCompactRoundMode: "request", autoCompactRoundLimit: 4,
+    });
+    expect(mergeProviderModelDraftsWithCapabilities(drafts, {
+      m: { auto_compact_round_mode: "", auto_compact_round_limit: 0 },
+    })).toBeNull();
+    expect(mergeProviderModelDraftsWithCapabilities(drafts, {
+      m: { auto_compact_round_mode: "turn" },
+    })?.m.autoCompactRoundMode).toBe("turn");
+  });
+
   it("merges metadata field by field and reports no change", () => {
     const current = {
       m: { ...emptyProviderModelDraft(), maxTokensText: "4096" },

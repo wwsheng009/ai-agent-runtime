@@ -103,6 +103,28 @@ describe("runtime-provider-domain-editor", () => {
     expect(saved.record).not.toHaveProperty("privacy");
   });
 
+  it("preserves Codex WebSocket options when editing unrelated fields", () => {
+    for (const supports of [true, false, undefined]) {
+      const codex = {
+        ...(supports === undefined ? {} : { supports_websockets: supports }),
+        websocket: { reuse: true, incremental: false, startup: "off", compression: false },
+      };
+      const sample = {
+        protocol: "codex",
+        default_model: "test",
+        base_url: "https://example.invalid",
+        model_capabilities: { test: { prefer_websockets: false } },
+        codex,
+      };
+      const [provider] = listRuntimeProviderSummaries({ providers: { items: { sample } } });
+      const draft = createProviderDraftInput(provider, "sample");
+      const saved = buildProviderRecordFromDraft({ ...draft, timeout: "60s" });
+      expect(saved.error).toBeNull();
+      expect(saved.record?.codex).toStrictEqual(codex);
+      expect(saved.record?.model_capabilities).toEqual(sample.model_capabilities);
+    }
+  });
+
   it("builds a provider record from the modal draft", () => {
     const result = buildProviderRecordFromDraft(createDraft());
 
@@ -215,6 +237,8 @@ describe("runtime-provider-domain-editor", () => {
           "deepseek-chat": {
             ...emptyProviderModelDraft(),
             maxContextTokensText: "128000",
+            autoCompactRoundMode: "request",
+            autoCompactRoundLimitText: "10",
             autoCompactMode: "native",
             inputModalities: ["text", "image"],
             replayReasoningContent: true,
@@ -234,6 +258,8 @@ describe("runtime-provider-domain-editor", () => {
     expect(result.record?.model_capabilities).toEqual({
       "deepseek-chat": {
         max_context_tokens: 128000,
+        auto_compact_round_mode: "request",
+        auto_compact_round_limit: 10,
         auto_compact_mode: "native",
         input_modalities: ["text", "image"],
         replay_reasoning_content: true,
@@ -244,6 +270,22 @@ describe("runtime-provider-domain-editor", () => {
         reasoning_effort_budgets: { high: 32768 },
       },
     });
+  });
+
+  it.each(["-1", "2.5", "1e20"])("rejects invalid count threshold %s", (limit) => {
+    const result = buildProviderRecordFromDraft(
+      createDraft({
+        modelCapabilityDrafts: {
+          "deepseek-chat": {
+            ...emptyProviderModelDraft(),
+            autoCompactRoundMode: "request",
+            autoCompactRoundLimitText: limit,
+          },
+        },
+      }),
+    );
+    expect(result.record).toBeNull();
+    expect(result.error).toContain("deepseek-chat");
   });
 
   it("blocks saving incomplete or invalid User-Agent model settings", () => {

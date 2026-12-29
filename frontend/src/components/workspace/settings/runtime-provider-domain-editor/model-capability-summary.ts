@@ -5,6 +5,7 @@
 
 import {
   effectiveProviderModelUserAgentMode,
+  parseAutoCompactRoundLimit,
   parseReasoningEffortsText,
   type ProviderModelDraft,
 } from "./model-capability-draft";
@@ -13,6 +14,8 @@ import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 
 /** 列表行摘要（组件据此渲染 chip 文案）。 */
 export type ProviderModelDraftSummary = {
+  autoCompactRoundLimit: number;
+  autoCompactRoundMode: "turn" | "request";
   autoCompactMode: ProviderAutoCompactMode | "";
   autoCompactRatio: number;
   autoCompactTokenLimit: number;
@@ -27,7 +30,7 @@ export type ProviderModelDraftSummary = {
   reasoningEffortCount: number;
   reasoningModel: boolean;
   replayReasoningContent: boolean | null;
-  supportsRemoteCompact: boolean;
+  supportsRemoteCompact: boolean | null;
   privacyEnabled: boolean | null;
   userAgentMode: "inherit" | "codex" | "custom";
 };
@@ -46,6 +49,8 @@ export function summarizeProviderModelDraft(
     maxTokens: Number(draft.maxTokensText) || 0,
     autoCompactRatio: Number(draft.autoCompactRatioText) || 0,
     autoCompactTokenLimit: Number(draft.autoCompactTokenLimitText) || 0,
+    autoCompactRoundLimit: parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) ?? 0,
+    autoCompactRoundMode: draft.autoCompactRoundMode || "turn",
     autoCompactMode: draft.autoCompactMode,
     supportsRemoteCompact: draft.supportsRemoteCompact,
     privacyEnabled: draft.privacyEnabled,

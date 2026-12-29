@@ -1179,6 +1179,46 @@
                 </div>
                 <div class="cfg-hint" id="cfg-provider-api-key-hint"></div>
               </div>
+              <section id="cfg-codex-ws" class="config-form-block cfg-codex-ws" aria-label="Codex WebSocket" hidden>
+                <strong>Codex WebSocket</strong>
+                <p class="cfg-hint">仅用于 Codex Responses 流式请求。默认按模型偏好选择，模型未指定时用 HTTP。独立 CLI 直连需在此选择优先使用 WebSocket。</p>
+                <div class="config-form-grid">
+                  <label class="cfg-item">
+                    <span class="cfg-label">供应商传输方式</span>
+                    <select id="cfg-codex-transport">
+                      <option value="">默认（按模型偏好）</option>
+                      <option value="true">优先使用 WebSocket</option>
+                      <option value="false">强制所有模型使用 HTTP</option>
+                    </select>
+                  </label>
+                  <label class="cfg-item">
+                    <span class="cfg-label">连接复用</span>
+                    <select id="cfg-codex-reuse">
+                      <option value="">默认（同一会话内复用）</option>
+                      <option value="true">同一会话内复用</option>
+                      <option value="false">每次请求新建连接</option>
+                    </select>
+                  </label>
+                  <label class="cfg-item">
+                    <span class="cfg-label">增量传输</span>
+                    <select id="cfg-codex-incremental">
+                      <option value="">默认（开启）</option>
+                      <option value="true">开启，仅发送新增输入</option>
+                      <option value="false">关闭，发送完整历史</option>
+                    </select>
+                  </label>
+                  <label class="cfg-item">
+                    <span class="cfg-label">启动方式</span>
+                    <select id="cfg-codex-startup">
+                      <option value="">默认（预热）</option>
+                      <option value="prewarm">预热（发送空输入）</option>
+                      <option value="connect">仅建立连接</option>
+                      <option value="off">关闭（按需连接）</option>
+                    </select>
+                  </label>
+                </div>
+                <p class="cfg-hint" id="cfg-codex-ws-hint" aria-live="polite"></p>
+              </section>
               <div class="config-form-block">
                 <div class="cfg-label">Proxy（provider 级覆盖，providers.items.&lt;name&gt;.proxy）</div>
                 <div class="config-form-grid">

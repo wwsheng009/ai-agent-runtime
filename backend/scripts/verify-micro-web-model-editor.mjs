@@ -69,6 +69,7 @@ const snapshot = {
           reasoning_effort_budgets: { high: 16000 }, default_reasoning_effort: "high",
           compact_reasoning_effort: "low", max_context_tokens: 200000, max_tokens: 32000,
           auto_compact_ratio: 0.85, auto_compact_token_limit: 150000, auto_compact_mode: "native",
+          auto_compact_round_limit: 8, auto_compact_round_mode: "request",
           supports_remote_compact: true, replay_reasoning_content: true,
           inline_reasoning: {
             mode: "auto",
@@ -83,6 +84,7 @@ const snapshot = {
         { name: "m-b" },
         {
           name: "m-c", reasoning_model: true, reasoning_efforts: ["minimal"],
+          auto_compact_round_limit: 4,
           user_agent_mode: "codex", codex_version: "0.170.0",
           replay_reasoning_content: false, prefer_websockets: false, input_modalities: ["text"],
         },
@@ -138,6 +140,9 @@ check("summary chips include context size",
   /ctx\s*200K/.test(mA.textContent) && /out\s*32K/.test(mA.textContent), mA.textContent);
 check("summary chip shows replay contract",
   /回传 reasoning/.test(mA.textContent), mA.textContent);
+check("summary distinguishes requests from legacy turns",
+  mA.textContent.includes("每 8 次请求压缩") &&
+  listEl.querySelector('[data-model="m-c"]').textContent.includes("每 4 轮压缩"));
 
 // 旧的“每模型一行内联表单”容器应已不存在。
 check("legacy inline editor removed", !$("cfg-model-reasoning-editors"), "still present");
@@ -190,14 +195,22 @@ check("max output echoed", field("m-a", "max_tokens").value === "32000", field("
 check("auto compact ratio echoed", field("m-a", "auto_compact_ratio").value === "0.85", field("m-a", "auto_compact_ratio").value);
 check("auto compact limit echoed", field("m-a", "auto_compact_token_limit").value === "150000", field("m-a", "auto_compact_token_limit").value);
 const modeSelect = field("m-a", "auto_compact_mode");
-check("compact mode has only inherit, auto, summary and native",
+check("compact mode includes local rules but not read-only handoff",
   modeSelect.tagName === "SELECT" && modeSelect.value === "native" &&
-  Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native" &&
+  Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native|deterministic" &&
   panel.textContent.includes("普通模型接口") && panel.textContent.includes("供应商专用接口"), modeSelect.outerHTML);
 editCompact("m-a", "auto_compact_mode", "summary");
 check("compact mode chip distinguishes summary from native capability",
   listEl.querySelector('[data-model="m-a"]').textContent.includes("模型摘要压缩") &&
   listEl.querySelector('[data-model="m-a"]').textContent.includes("支持原生协议压缩"));
+check("request mode and threshold echoed with visible explanation",
+  field("m-a", "auto_compact_round_mode").value === "request" &&
+  field("m-a", "auto_compact_round_limit").value === "8" &&
+  panel.textContent.includes("上游配额") && panel.textContent.includes("下一次请求前压缩"));
+check("legacy and empty models show turns by default",
+  field("m-c", "auto_compact_round_mode").value === "turn" &&
+  field("m-b", "auto_compact_round_mode").value === "turn" &&
+  field("m-b", "auto_compact_round_limit").value === "");
 check("reasoning efforts echoed", field("m-a", "reasoning_efforts").value === "low, high", field("m-a", "reasoning_efforts").value);
 check("effort budgets echoed", field("m-a", "reasoning_effort_budgets").value === "high: 16000", field("m-a", "reasoning_effort_budgets").value);
 check("input modalities echoed", field("m-a", "input_modalities").value === "text, image", field("m-a", "input_modalities").value);
@@ -231,7 +244,8 @@ await refreshPolicy("off");
 check("unlock restores model override", !searchField.disabled && searchField.value === "true" &&
   searchField.options[0].text.includes("当前：默认使用独立适配器"));
 check("native tool images_api unchecked", field("m-a", "images_generations_api").checked === false, "checked");
-check("native capability stays checked", field("m-a", "supports_remote_compact").checked === true, "unchecked");
+check("native capability stays enabled", field("m-a", "supports_remote_compact").value === "true");
+check("missing native capability stays unset", field("m-b", "supports_remote_compact").value === "");
 
 // m-c 的 replay_reasoning_content=false 必须与“未声明”区分开。
 check("replay tri-state false selected", field("m-c", "replay_reasoning_content").value === "false", field("m-c", "replay_reasoning_content").value);
@@ -242,6 +256,17 @@ check("inline reasoning unset for m-b",
 
 // ---- 3. 编辑上下文大小并保存 ----
 editCompact("m-c", "auto_compact_mode", "auto");
+editCompact("m-c", "auto_compact_round_mode", "request");
+editCompact("m-c", "auto_compact_round_limit", "2.5");
+field("m-a", "auto_compact_round_mode");
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+check("invalid count blocks save even on another model",
+  lastSaveBody === null && document.activeElement === panel.querySelector('[data-field="auto_compact_round_limit"]') &&
+  document.activeElement.validity.stepMismatch);
+editCompact("m-c", "auto_compact_round_limit", "12");
+check("count edits update summary and explanation immediately",
+  listEl.querySelector('[data-model="m-c"]').textContent.includes("每 12 次请求压缩") &&
+  panel.textContent.includes("上游配额"));
 field("m-a", "user_agent").value = "codex_cli_rs/1.2.3 (old host)";
 selectUA("m-a", "codex");
 check("only explicit switch prefills old Codex version", field("m-a", "codex_version").value === "1.2.3");
@@ -314,6 +339,10 @@ if (lastSaveBody) {
     caps["m-a"].auto_compact_mode === "summary" && caps["m-a"].supports_remote_compact === true, caps["m-a"]);
   check("explicit auto and unset mode stay distinct",
     caps["m-c"].auto_compact_mode === "auto" && caps["m-b"].auto_compact_mode === "", caps);
+  check("request setting saved independently and untouched defaults stay empty",
+    caps["m-a"].auto_compact_round_mode === "request" && caps["m-a"].auto_compact_round_limit === 8 &&
+    caps["m-c"].auto_compact_round_mode === "request" && caps["m-c"].auto_compact_round_limit === 12 &&
+    caps["m-b"].auto_compact_round_mode === "" && caps["m-b"].auto_compact_round_limit === 0, caps);
   check("preserved native tools submitted",
     caps["m-a"].native_tools.image_generation === true && caps["m-a"].native_tools.images_generations_api === false, caps["m-a"].native_tools);
   check("preserved input modalities submitted",
@@ -337,10 +366,24 @@ if (lastSaveBody) {
 }
 
 mod.openProviderEditor("alpha");
+editCompact("m-a", "auto_compact_round_mode", "turn");
+editCompact("m-a", "supports_remote_compact", "false");
+check("switching back keeps threshold and changes the unit",
+  listEl.querySelector('[data-model="m-a"]').textContent.includes("每 8 轮压缩") &&
+  panel.textContent.includes("上游配额"));
+editCompact("m-c", "auto_compact_round_limit", "0");
 selectUA("m-c", "inherit");
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
 await flush(30);
 const inherited = lastSaveBody.model_capabilities["m-c"];
+const turns = lastSaveBody.model_capabilities["m-a"];
+check("explicit native opt-out persists", turns.supports_remote_compact === false && !turns.clear_supports_remote_compact, turns);
+check("unset native is not an opt-out", inherited.supports_remote_compact === null && inherited.clear_supports_remote_compact, inherited);
+check("explicit turn replaces request without changing compact strategy",
+  turns.auto_compact_round_mode === "turn" && turns.auto_compact_round_limit === 8 &&
+  turns.auto_compact_mode === "native", turns);
+check("zero disables the count trigger without adding a mode to a legacy model",
+  inherited.auto_compact_round_limit === 0 && inherited.auto_compact_round_mode === "", inherited);
 check("explicit inherit clears previous values", inherited.user_agent_mode === "inherit" &&
   !("user_agent" in inherited) && !("codex_version" in inherited), inherited);
 
@@ -556,6 +599,41 @@ mod.openProviderEditor("beta");
 check("reopen clears pending add input", addInput().value === "", JSON.stringify(addInput().value));
 check("reopen clears notice", notice() === "", notice());
 
+// ---- 8. Codex WebSocket 三态：切换模型后提交，再用配置快照重开 ----
+// 此处只验证 DOM/载荷/快照回显；真实落盘和 GET 回读由 Go handler 测试覆盖。
+for (const choice of ["true", "false", "", "true"]) {
+  mod.openProviderEditor("alpha");
+  const transport = field("m-b", "prefer_websockets");
+  transport.value = choice;
+  transport.dispatchEvent(new window.Event("change", { bubbles: true }));
+  field("m-a", "prefer_websockets"); // 让当前编辑面板离开 m-b，检查草稿是否保留。
+  lastSaveBody = null;
+  $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+  await flush(30);
+  const expected = choice === "" ? null : choice === "true";
+  check(`WebSocket ${JSON.stringify(choice)} submitted after switching models`,
+    lastSaveBody?.model_capabilities["m-b"].prefer_websockets === expected,
+    lastSaveBody?.model_capabilities["m-b"]);
+
+  // GET 快照对未声明值省略该键，对显式 false 必须保留。
+  const savedModel = snapshot.providers[0].models.find((model) => model.name === "m-b");
+  if (expected === null) delete savedModel.prefer_websockets;
+  else savedModel.prefer_websockets = expected;
+  cfgAdmin.loadConfigAdmin();
+  await flush();
+  mod.openProviderEditor("alpha");
+  check(`WebSocket ${JSON.stringify(choice)} restored after reopening`,
+    field("m-b", "prefer_websockets").value === choice,
+    field("m-b", "prefer_websockets").value);
+}
+
+// Provider settings use sparse patches. A null preference or empty websocket
+// section clears an override, while an omitted section leaves it alone.
+const ws = (key) => $("cfg-codex-" + key);
+function setWS(key, value) {
+  ws(key).value = value;
+  ws(key).dispatchEvent(new window.Event("change", { bubbles: true }));
+}
 async function submitProvider() {
   lastSaveBody = null;
   $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
@@ -563,7 +641,56 @@ async function submitProvider() {
   if (!lastSaveBody) throw new Error("provider submit failed");
   return lastSaveBody;
 }
-snapshot.providers[0].protocol = "codex";
+async function submitWS() {
+  return (await submitProvider()).codex;
+}
+mod.openProviderEditor("alpha");
+check("WS settings hidden for OpenAI", ws("ws").hidden && !lastSaveBody?.codex);
+$("cfg-provider-protocol").value = "codex";
+$("cfg-provider-protocol").dispatchEvent(new window.Event("input", { bubbles: true }));
+check("Codex protocol reveals WS defaults", !ws("ws").hidden &&
+  ws("reuse").selectedOptions[0].textContent.includes("同一会话") &&
+  ws("incremental").selectedOptions[0].textContent.includes("开启") &&
+  ws("startup").selectedOptions[0].textContent.includes("预热"));
+check("inherited WS defaults not written", await submitWS() === undefined);
+
+async function reopenWS(codex) {
+  Object.assign(snapshot.providers[0], { protocol: "codex", codex });
+  cfgAdmin.loadConfigAdmin();
+  await flush();
+  mod.openProviderEditor("alpha");
+}
+const advanced = { compression: false, connect_timeout: 5000000000 };
+await reopenWS({ identity_mode: "headers", websocket: advanced });
+setWS("transport", "true");
+setWS("incremental", "false");
+setWS("startup", "off");
+let patchWS = await submitWS();
+check("WS explicit off and hidden tuning saved", patchWS?.supports_websockets === true &&
+  patchWS.websocket.incremental === false && patchWS.websocket.startup === "off" &&
+  patchWS.websocket.connect_timeout === advanced.connect_timeout && patchWS.websocket.compression === false &&
+  !("reuse" in patchWS.websocket), patchWS);
+await reopenWS(patchWS);
+check("provider WS choices restored", ws("transport").value === "true" &&
+  ws("incremental").value === "false" && ws("startup").value === "off");
+setWS("transport", "false");
+check("HTTP locks WS controls", ws("reuse").disabled && ws("startup").disabled);
+patchWS = await submitWS();
+check("HTTP preserves existing tuning", patchWS?.supports_websockets === false && !patchWS.websocket, patchWS);
+await reopenWS({ supports_websockets: true, websocket: { startup: "connect", incremental: true } });
+setWS("reuse", "false");
+check("single use disables prewarming and incremental", ws("incremental").disabled &&
+  ws("startup").disabled && !ws("startup").value && !ws("incremental").value);
+patchWS = await submitWS();
+check("single use clears incompatible options", JSON.stringify(patchWS) === '{"websocket":{"reuse":false}}', patchWS);
+await reopenWS({ supports_websockets: false, websocket: { reuse: false } });
+setWS("transport", "");
+setWS("reuse", "");
+check("restoring defaults unlocks fields", !ws("incremental").disabled && !ws("startup").disabled);
+patchWS = await submitWS();
+check("reset sends null and empty section", patchWS?.supports_websockets === null &&
+  Object.keys(patchWS.websocket).length === 0, patchWS);
+
 // A listed Codex model is a suggestion only. Clearing an override must
 // explicitly remove it from the provider on the next save.
 const luna = "gpt-5.6-luna";

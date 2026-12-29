@@ -235,7 +235,7 @@ aicli chat --web
 - [ ] 支持模型 textarea："获取模型列表"按钮调 `POST /web/api/config/providers/fetch-models`，**整体覆盖**原支持模型列表（去重保序）；网关未返回可合并模型时保留原列表并提示。
 - [ ] **模型编辑器**（左侧列表 + 右侧面板，取代旧的「每模型一行内联 reasoning 表单」）：
   - [ ] 左侧 `#cfg-model-list` 按支持模型逐行渲染，每行是**可点击**的模型名 + 配置摘要 chip（`ctx 200K` / `out 32K` / `reasoning` / `N 档` / `压缩 150K` / 模态 / 原生工具 / 端点契约）；完全未配置的模型显示灰色「未配置」chip。
-  - [ ] 点击模型行打开右侧 `#cfg-model-editor` 面板，按 6 个分组渲染 **model_capabilities 的全部可编辑字段**：上下文与输出（`max_context_tokens` / `max_tokens` / `auto_compact_ratio`）、Reasoning（`reasoning_model` / `reasoning_efforts` / 默认 effort / 压缩 effort）、Reasoning 预算（`reasoning_effort_budgets`，每行 `effort: tokens`）、自动压缩（`auto_compact_token_limit` / `auto_compact_mode` / `supports_remote_compact`）、输入模态与原生工具（`input_modalities` / `image_generation` / `images_generations_api`）、端点契约（`replay_reasoning_content` 三态下拉）。
+  - [ ] 点击模型行打开右侧 `#cfg-model-editor` 面板，分组渲染 **model_capabilities 的全部可编辑字段**：上下文与输出（`max_context_tokens` / `max_tokens` / `auto_compact_ratio`）、Reasoning（`reasoning_model` / `reasoning_efforts` / 默认 effort / 压缩 effort）、Reasoning 预算（`reasoning_effort_budgets`，每行 `effort: tokens`）、自动压缩（`auto_compact_token_limit` / `auto_compact_round_limit` / `auto_compact_round_mode` / `auto_compact_mode` / `supports_remote_compact`）、输入模态与原生工具（`input_modalities` / `image_generation` / `images_generations_api`）、端点契约（`replay_reasoning_content` 三态下拉）。
   - [ ] 压缩方式可选继承、自动选择（`auto`）、模型摘要压缩（`summary`）、原生协议压缩（`native`）。依次保存并重开，确认清空与显式 `auto` 区分，切换方式不改变 `supports_remote_compact`。
   - [ ] 再次点击同一模型收起面板；面板头有「设为默认模型」（写入 `default_model` 后显示「默认模型」徽标）与「从列表移除」（同步删掉支持模型 textarea 中的该行并关闭面板）。
   - [ ] 过滤框 `#cfg-model-filter` 按子串过滤模型名，计数显示 `N / M 个模型`（有已配置项时追加 `· 已配置 K / M`）；无匹配时列表显示提示而非空白。

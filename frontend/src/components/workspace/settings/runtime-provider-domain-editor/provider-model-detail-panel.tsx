@@ -22,6 +22,7 @@ import { editorControlClassName } from "../editor-control-class";
 import {
   effectiveProviderModelUserAgentMode,
   extractCodexVersionFromUserAgent,
+  parseAutoCompactRoundLimit,
   type ProviderModelDraft,
   type ProviderModelUserAgentMode,
   validateProviderModelUserAgent,
@@ -49,12 +50,16 @@ export function ProviderModelDetailPanel({
 
   const update = (patch: Partial<ProviderModelDraft>) =>
     onChange({ ...draft, ...patch });
+  const roundHintId = useId();
   const compactModeHintId = useId();
-  const modeKeys = { "": "Inherit", auto: "Auto", summary: "Summary", native: "Native" } as const;
+  const roundMode = draft.autoCompactRoundMode || "turn";
+  const modeKeys = { "": "Inherit", auto: "Auto", summary: "Summary", native: "Native", deterministic: "Deterministic" } as const;
   const compactModeOptions = (["", ...COMPACT_MODES] as const).map((value) => ({
     value,
     label: t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}`),
-    description: t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}Description`),
+    description: value === "native" && draft.supportsRemoteCompact === false
+      ? t("editor.providers.models.editor.fields.nativeDisabledHint")
+      : t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}Description`),
   }));
   const userAgentMode = effectiveProviderModelUserAgentMode(draft);
   const userAgentError = userAgentValidationMessage(
@@ -231,12 +236,19 @@ export function ProviderModelDetailPanel({
                 "editor.providers.models.editor.fields.preferWebsocketsHint",
               )}
             >
-              <BooleanToggle
-                checked={draft.preferWebsockets === true}
-                label={t(
-                  "editor.providers.models.editor.fields.preferWebsocketsToggle",
-                )}
-                onChange={(checked) => update({ preferWebsockets: checked })}
+              <Select
+                ariaLabel={t("editor.providers.models.editor.fields.preferWebsockets")}
+                className="w-full"
+                triggerClassName={editorControlClassName}
+                value={String(draft.preferWebsockets ?? "")}
+                onChange={(value) => update({
+                  preferWebsockets: value === "" ? null : value === "true",
+                })}
+                options={[
+                  { value: "", label: t("editor.providers.models.editor.fields.preferWebsocketsUnset") },
+                  { value: "true", label: t("editor.providers.models.editor.fields.preferWebsocketsToggle") },
+                  { value: "false", label: t("editor.providers.models.editor.fields.preferWebsocketsHttp") },
+                ]}
               />
             </ConfigFormField>
           </div>
@@ -464,6 +476,52 @@ export function ProviderModelDetailPanel({
               />
             </ConfigFormField>
             <ConfigFormField
+              label={t("editor.providers.models.editor.fields.autoCompactRoundMode")}
+              description={t("editor.providers.models.editor.fields.autoCompactRoundModeHint")}
+            >
+              <Select
+                ariaLabel={t("editor.providers.models.editor.fields.autoCompactRoundMode")}
+                ariaDescribedBy={roundHintId}
+                value={roundMode}
+                onChange={(value) =>
+                  update({ autoCompactRoundMode: value === "request" ? "request" : "turn" })
+                }
+                options={[
+                  { value: "turn", label: t("editor.providers.models.editor.fields.autoCompactRoundTurn") },
+                  { value: "request", label: t("editor.providers.models.editor.fields.autoCompactRoundRequest") },
+                ]}
+                className="w-full"
+                triggerClassName={editorControlClassName}
+                optionClassName="text-sm"
+              />
+            </ConfigFormField>
+            <ConfigFormField
+              label={t("editor.providers.models.editor.fields.autoCompactRoundLimit")}
+              description={t("editor.providers.models.editor.fields.autoCompactRoundLimitHint")}
+              error={
+                parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) === null
+                  ? t("editor.providers.models.editor.fields.autoCompactRoundLimitInvalid")
+                  : undefined
+              }
+            >
+              <input
+                type="number"
+                min={0}
+                step={1}
+                aria-describedby={roundHintId}
+                className={editorControlClassName}
+                value={draft.autoCompactRoundLimitText}
+                onChange={(event) => update({ autoCompactRoundLimitText: event.target.value })}
+                placeholder="0"
+              />
+            </ConfigFormField>
+            <p id={roundHintId} className="text-xs leading-relaxed text-muted-foreground md:col-span-2">
+              {roundMode === "request"
+                ? t("editor.providers.models.editor.fields.autoCompactRoundRequestHint")
+                : t("editor.providers.models.editor.fields.autoCompactRoundTurnHint")}{" "}
+              {t("editor.providers.models.editor.fields.autoCompactRoundTriggerHint")}
+            </p>
+            <ConfigFormField
               label={t("editor.providers.models.editor.fields.autoCompactMode")}
               description={t(
                 "editor.providers.models.editor.fields.autoCompactModeHint",
@@ -498,14 +556,19 @@ export function ProviderModelDetailPanel({
                 "editor.providers.models.editor.fields.supportsRemoteCompactHint",
               )}
             >
-              <BooleanToggle
-                checked={draft.supportsRemoteCompact}
-                label={t(
-                  "editor.providers.models.editor.fields.supportsRemoteCompactToggle",
-                )}
-                onChange={(checked) =>
-                  update({ supportsRemoteCompact: checked })
-                }
+              <Select
+                ariaLabel={t("editor.providers.models.editor.fields.supportsRemoteCompact")}
+                className="w-full"
+                triggerClassName={editorControlClassName}
+                value={String(draft.supportsRemoteCompact ?? "")}
+                onChange={(value) => update({
+                  supportsRemoteCompact: value === "" ? null : value === "true",
+                })}
+                options={[
+                  { value: "", label: t("editor.providers.models.editor.fields.autoCompactModeInherit") },
+                  { value: "true", label: t("editor.providers.models.editor.fields.nativeEnabled") },
+                  { value: "false", label: t("editor.providers.models.editor.fields.nativeDisabled") },
+                ]}
               />
             </ConfigFormField>
           </div>

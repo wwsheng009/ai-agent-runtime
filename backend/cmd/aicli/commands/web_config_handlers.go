@@ -76,6 +76,7 @@ type chatWebConfigLayer struct {
 type chatWebConfigProvider struct {
 	SessionTitle agentconfig.SessionTitleConfig `json:"session_title,omitzero"`
 	Privacy      privacy.ProviderConfig         `json:"privacy,omitzero"`
+	Codex        agentconfig.CodexConfig        `json:"codex,omitzero"`
 	Name         string                         `json:"name"`
 	Protocol     string                         `json:"protocol"`
 	Enabled      bool                           `json:"enabled"`
@@ -133,10 +134,14 @@ type chatWebConfigChat struct {
 type chatWebProviderWriteRequest struct {
 	SessionTitle *agentconfig.SessionTitleConfig `json:"session_title,omitempty"`
 	Privacy      *privacy.ProviderConfig         `json:"privacy,omitempty"`
-	Name         string                          `json:"name"`
-	Protocol     string                          `json:"protocol"`
-	BaseURL      string                          `json:"base_url"`
-	APIPath      string                          `json:"api_path"`
+	Codex        *struct {
+		SupportsWebsockets chatWebNullableBoolUpdate         `json:"supports_websockets,omitzero"`
+		Websocket          *agentconfig.CodexWebSocketConfig `json:"websocket,omitempty"`
+	} `json:"codex,omitempty"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"base_url"`
+	APIPath  string `json:"api_path"`
 	// 以下指针字段遵循“nil=不修改、空串=清空、非空=写入”的合并语义。
 	ForwardURL *string `json:"forward_url,omitempty"`
 	APIKey     *string `json:"api_key,omitempty"`
@@ -193,10 +198,10 @@ func (u chatWebModelReasoningUpdate) asCapabilityUpdate() chatWebModelCapability
 type chatWebModelCapabilityUpdate struct {
 	PrivacyEnabled         chatWebNullableBoolUpdate `json:"privacy_enabled,omitzero"`
 	ReasoningModel         *bool                     `json:"reasoning_model"`
-	ReasoningEfforts       *[]string       `json:"reasoning_efforts"`
-	ReasoningEffortBudgets *map[string]int `json:"reasoning_effort_budgets"`
-	DefaultReasoningEffort *string         `json:"default_reasoning_effort"`
-	CompactReasoningEffort *string         `json:"compact_reasoning_effort"`
+	ReasoningEfforts       *[]string                 `json:"reasoning_efforts"`
+	ReasoningEffortBudgets *map[string]int           `json:"reasoning_effort_budgets"`
+	DefaultReasoningEffort *string                   `json:"default_reasoning_effort"`
+	CompactReasoningEffort *string                   `json:"compact_reasoning_effort"`
 	// MaxContextTokens 是上下文窗口大小（tokens）；MaxTokens 是单次响应
 	// 最大输出（tokens）。
 	MaxContextTokens *int     `json:"max_context_tokens"`
@@ -204,6 +209,8 @@ type chatWebModelCapabilityUpdate struct {
 	AutoCompactRatio *float64 `json:"auto_compact_ratio"`
 	// AutoCompactTokenLimit 是自动压缩触发阈值（tokens，0=不限制）。
 	AutoCompactTokenLimit      *int    `json:"auto_compact_token_limit"`
+	AutoCompactRoundLimit      *int    `json:"auto_compact_round_limit"`
+	AutoCompactRoundMode       *string `json:"auto_compact_round_mode"`
 	AutoCompactMode            *string `json:"auto_compact_mode"`
 	SupportsRemoteCompact      *bool   `json:"supports_remote_compact"`
 	ClearSupportsRemoteCompact bool    `json:"clear_supports_remote_compact"`
@@ -213,6 +220,8 @@ type chatWebModelCapabilityUpdate struct {
 	UserAgentMode          *string                            `json:"user_agent_mode"`
 	UserAgent              *string                            `json:"user_agent"`
 	CodexVersion           *string                            `json:"codex_version"`
+	PreferWebsockets       chatWebNullableBoolUpdate          `json:"prefer_websockets,omitzero"`
+	UseResponsesLite       chatWebNullableBoolUpdate          `json:"use_responses_lite,omitzero"`
 	InlineReasoning        *chatWebModelInlineReasoningUpdate `json:"inline_reasoning"`
 	InputModalities        *[]string                          `json:"input_modalities"`
 	NativeTools            *chatWebModelNativeToolsUpdate     `json:"native_tools"`
@@ -494,6 +503,17 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 		if upd.AutoCompactTokenLimit != nil {
 			spec.AutoCompactTokenLimit = webNonNegativeInt(*upd.AutoCompactTokenLimit)
 		}
+		if upd.AutoCompactRoundLimit != nil {
+			spec.AutoCompactRoundLimit = webNonNegativeInt(*upd.AutoCompactRoundLimit)
+		}
+		if upd.AutoCompactRoundMode != nil {
+			mode := strings.ToLower(strings.TrimSpace(*upd.AutoCompactRoundMode))
+			// 空值清除覆盖；显式 turn 则保留，避免合并时被模型卡的 request 覆盖。
+			if mode != "" && mode != "request" {
+				mode = "turn"
+			}
+			spec.AutoCompactRoundMode = mode
+		}
 		if upd.AutoCompactMode != nil {
 			spec.AutoCompactMode = strings.TrimSpace(*upd.AutoCompactMode)
 		}
@@ -509,6 +529,12 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 		upd.applyUserAgent(&spec)
 		if upd.PrivacyEnabled.present {
 			spec.PrivacyEnabled = upd.PrivacyEnabled.value
+		}
+		if upd.PreferWebsockets.present {
+			spec.PreferWebsockets = upd.PreferWebsockets.value
+		}
+		if upd.UseResponsesLite.present {
+			spec.UseResponsesLite = upd.UseResponsesLite.value
 		}
 		if upd.InlineReasoning != nil {
 			spec.InlineReasoning = mergeInlineReasoningConfigUpdate(spec.InlineReasoning, upd.InlineReasoning)
@@ -780,6 +806,7 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 		entry := chatWebConfigProvider{
 			Privacy:         provider.Privacy,
 			SessionTitle:    provider.SessionTitle,
+			Codex:           provider.Codex,
 			Name:            name,
 			Protocol:        strings.TrimSpace(provider.Protocol),
 			Enabled:         provider.Enabled,
@@ -861,6 +888,20 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	update := agentconfig.ProviderConfigUpdate{Name: req.Name, Privacy: req.Privacy, SessionTitle: req.SessionTitle}
+	if req.Codex != nil {
+		if req.Codex.SupportsWebsockets.present {
+			update.CodexSupportsWebsockets = req.Codex.SupportsWebsockets.value
+			update.ClearCodexSupportsWebsockets = update.CodexSupportsWebsockets == nil
+		}
+		update.CodexWebsocket = req.Codex.Websocket
+		// Check explicit conflicts before any API key or YAML writes.
+		if ws := update.CodexWebsocket; ws != nil {
+			if err := ws.Validate(); err != nil {
+				chatWebWriteError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+	}
 	// 在写入 Key Store 之前校验合并后的模型配置。旧 reasoning 字段先合并。
 	if len(req.Reasoning) > 0 || len(req.ModelCapabilities) > 0 {
 		var base map[string]agentconfig.ModelCapabilitySpec

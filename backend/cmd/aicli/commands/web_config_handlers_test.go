@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -531,6 +532,207 @@ func TestHandleChatWebAPIConfigProviders_NativeSearchPreference(t *testing.T) {
 		if !found {
 			t.Fatal("missing updated model")
 		}
+	}
+}
+
+func TestProviderCodexWebSocketConfig(test *testing.T) {
+	withWebConfigTestSession(test, webConfigTestYAML)
+	save := func(patch map[string]any) agentconfig.CodexConfig {
+		patch["name"] = "alpha"
+		result := postConfigJSON(test, HandleChatWebAPIConfigProviders, patch)
+		if result.Code != http.StatusOK {
+			test.Fatalf("save: %d %s", result.Code, result.Body.String())
+		}
+		rec := httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, ChatWebAPIConfigPath, nil))
+		return configProviderByName(test, decodeConfigSnapshot(test, rec.Body.String()), "alpha").Codex
+	}
+	save(map[string]any{"protocol": "codex", "codex": map[string]any{"supports_websockets": true, "websocket": map[string]any{"reuse": true, "incremental": false, "startup": "off"}}})
+	cfg := save(map[string]any{"default_model": "gpt-4o"})
+	if cfg.SupportsWebsockets == nil || !*cfg.SupportsWebsockets || cfg.Websocket.Reuse == nil || !*cfg.Websocket.Reuse || cfg.Websocket.Incremental == nil || *cfg.Websocket.Incremental {
+		test.Fatal("unrelated edit lost transport options")
+	}
+	cfg = save(map[string]any{"codex": map[string]any{"supports_websockets": false}})
+	if cfg.SupportsWebsockets == nil || *cfg.SupportsWebsockets || cfg.Websocket.Reuse == nil {
+		test.Fatal("disable must preserve child settings")
+	}
+	cfg = save(map[string]any{"codex": map[string]any{"supports_websockets": nil, "websocket": map[string]any{}}})
+	if cfg.SupportsWebsockets != nil || cfg.Websocket.Reuse != nil {
+		test.Fatal("clear did not restore defaults")
+	}
+	if !cfg.Websocket.ReuseEnabled() || !cfg.Websocket.IncrementalEnabled() || cfg.Websocket.StartupMode() != "prewarm" {
+		test.Fatal("missing session defaults after reset")
+	}
+	cfg = save(map[string]any{"codex": map[string]any{"websocket": map[string]any{"incremental": true, "startup": "connect"}}})
+	if cfg.Websocket.Reuse != nil || !cfg.Websocket.IncrementalEnabled() || cfg.Websocket.StartupMode() != "connect" {
+		test.Fatal("explicit options must work with implicit reuse")
+	}
+	cfg = save(map[string]any{"codex": map[string]any{"websocket": map[string]any{"reuse": false}}})
+	if cfg.Websocket.Incremental != nil || cfg.Websocket.Startup != "" || cfg.Websocket.IncrementalEnabled() || cfg.Websocket.StartupMode() != "off" {
+		test.Fatal("single-use should suppress inherited defaults without persisting them")
+	}
+}
+
+func TestHandleChatWebAPIConfigProviders_CodexResponsesLite(t *testing.T) {
+	path := withWebConfigTestSession(t, webConfigTestYAML)
+	for _, value := range []any{true, false, nil} {
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha", "model_capabilities": map[string]any{"gpt-4o": map[string]any{"use_responses_lite": value}},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save %v: %d %s", value, rec.Code, rec.Body.String())
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value == nil && strings.Contains(string(raw), "use_responses_lite:") ||
+			value != nil && !strings.Contains(string(raw), fmt.Sprintf("use_responses_lite: %v", value)) {
+			t.Fatalf("incorrect YAML for use_responses_lite=%v", value)
+		}
+		rec = httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, ChatWebAPIConfigPath, nil))
+		snap := decodeConfigSnapshot(t, rec.Body.String())
+		found := false
+		for _, model := range configProviderByName(t, snap, "alpha").Models {
+			if model.Name == "gpt-4o" {
+				got := model.UseResponsesLite
+				found = (got == nil && value == nil) || (got != nil && *got == value)
+			}
+		}
+		if !found {
+			t.Fatalf("missing use_responses_lite=%v in snapshot", value)
+		}
+	}
+}
+
+func TestHandleChatWebAPIConfigProviders_CodexWebSocket(t *testing.T) {
+	path := withWebConfigTestSession(t, webConfigTestYAML)
+	saveAndCheck := func(patch map[string]any, want any) {
+		t.Helper()
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha", "model_capabilities": map[string]any{"gpt-4o": patch},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save %v: status %d; %s", patch, rec.Code, rec.Body.String())
+		}
+
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil {
+			if strings.Contains(string(raw), "prefer_websockets:") {
+				t.Fatal("cleared WebSocket preference still present in YAML")
+			}
+		} else if !strings.Contains(string(raw), fmt.Sprintf("prefer_websockets: %v", want)) {
+			t.Fatalf("after %v: missing prefer_websockets: %v in YAML", patch, want)
+		}
+
+		rec = httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, ChatWebAPIConfigPath, nil))
+		snap := decodeConfigSnapshot(t, rec.Body.String())
+		for _, model := range configProviderByName(t, snap, "alpha").Models {
+			if model.Name != "gpt-4o" {
+				continue
+			}
+			got := model.PreferWebsockets
+			if !model.ReasoningModel || (got == nil) != (want == nil) || (got != nil && *got != want) {
+				t.Fatalf("after %v: want WebSocket %v with reasoning intact, got %+v", patch, want, model)
+			}
+			return
+		}
+		t.Fatal("gpt-4o missing from config snapshot")
+	}
+	saveAndCheck(map[string]any{"prefer_websockets": nil}, nil)
+	saveAndCheck(map[string]any{"prefer_websockets": true}, true)
+	saveAndCheck(map[string]any{"max_tokens": 2048}, true)
+	saveAndCheck(map[string]any{"prefer_websockets": false}, false)
+	saveAndCheck(map[string]any{"max_tokens": 4096}, false)
+	saveAndCheck(map[string]any{"prefer_websockets": nil}, nil)
+	saveAndCheck(map[string]any{"max_tokens": 8192}, nil)
+	saveAndCheck(map[string]any{"prefer_websockets": true}, true)
+}
+
+func TestHandleChatWebAPIConfigProviders_RejectsInvalidCodexWebSocket(t *testing.T) {
+	path := withWebConfigTestSession(t, webConfigTestYAML)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []map[string]any{
+		{"reuse": false, "incremental": true},
+		{"reuse": false, "startup": "prewarm"},
+		{"startup": "unsupported"},
+	} {
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha", "protocol": "codex", "codex": map[string]any{"websocket": settings},
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid settings %v: status %d", settings, rec.Code)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("invalid settings %v changed the config file: %v", settings, err)
+		}
+	}
+	for _, value := range []any{"true", 1, map[string]any{}, []any{false}} {
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha",
+			"model_capabilities": map[string]any{
+				"gpt-4o": map[string]any{"prefer_websockets": value},
+			},
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid preference %v: status %d; %s", value, rec.Code, rec.Body.String())
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("invalid preference %v changed the config file", value)
+		}
+	}
+}
+
+func TestHandleChatWebAPIConfigProviders_AutoCompactRoundMode(t *testing.T) {
+	path := withWebConfigTestSession(t, webConfigTestYAML)
+	saveAndCheck := func(patch map[string]any, wantMode string, wantLimit int) {
+		t.Helper()
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "alpha", "model_capabilities": map[string]any{"gpt-4o": patch},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save %v: status %d; %s", patch, rec.Code, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, "/web/api/config", nil))
+		snap := decodeConfigSnapshot(t, rec.Body.String())
+		for _, model := range configProviderByName(t, snap, "alpha").Models {
+			if model.Name != "gpt-4o" {
+				continue
+			}
+			if model.AutoCompactRoundMode != wantMode || model.AutoCompactRoundLimit != wantLimit ||
+				model.AutoCompactMode != "native" || !model.ReasoningModel {
+				t.Fatalf("after %v: want round mode %q, limit %d with native and reasoning intact, got %+v", patch, wantMode, wantLimit, model)
+			}
+			return
+		}
+		t.Fatal("gpt-4o missing from config snapshot")
+	}
+	saveAndCheck(map[string]any{"auto_compact_mode": "native", "auto_compact_round_limit": 8}, "", 8)
+	saveAndCheck(map[string]any{"auto_compact_round_mode": " REQUEST "}, "request", 8)
+	saveAndCheck(map[string]any{"auto_compact_round_limit": 12}, "request", 12)
+	saveAndCheck(map[string]any{"auto_compact_round_mode": "turn"}, "turn", 12)
+	saveAndCheck(map[string]any{"auto_compact_round_mode": ""}, "", 12)
+	saveAndCheck(map[string]any{"auto_compact_round_limit": 0}, "", 0)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "auto_compact_round_") {
+		t.Fatal("cleared round settings must be removed from YAML")
 	}
 }
 

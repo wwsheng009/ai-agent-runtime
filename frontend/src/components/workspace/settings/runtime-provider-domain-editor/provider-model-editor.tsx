@@ -19,6 +19,7 @@ import { editorControlClassName } from "../editor-control-class";
 import {
   emptyProviderModelDraft,
   normalizeProviderModelIDs,
+  parseAutoCompactRoundLimit,
   type ProviderModelDraft,
   splitProviderModelIDInput,
 } from "./model-capability-draft";
@@ -404,7 +405,7 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
     Boolean(draft.webSearch) ||
     draft.imageGeneration ||
     draft.imagesGenerationsApi ||
-    draft.supportsRemoteCompact ||
+    draft.supportsRemoteCompact !== null ||
     Object.keys(draft.extraFields).length > 0 ||
     draft.reasoningEffortsText.trim() !== "" ||
     draft.reasoningEffortBudgetsText.trim() !== "" ||
@@ -414,6 +415,8 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
     draft.maxTokensText.trim() !== "" ||
     draft.autoCompactRatioText.trim() !== "" ||
     draft.autoCompactTokenLimitText.trim() !== "" ||
+    !!parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) ||
+    draft.autoCompactRoundMode !== "" ||
     draft.autoCompactMode.trim() !== ""
   );
 }

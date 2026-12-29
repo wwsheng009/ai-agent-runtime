@@ -33,8 +33,11 @@ export type ProviderProbeRequest = ProviderOpsRequest & {
   protocols?: string[];
 };
 
+/** 空值沿用按用户轮次计数，不等于 auto_compact_mode 压缩策略。 */
+export type ProviderAutoCompactRoundMode = "" | "turn" | "request";
+
 /** 模型配置和手动压缩共用同一组协议值；表单用空值表示继承/清空。 */
-export const COMPACT_MODES = ["auto", "summary", "native"] as const;
+export const COMPACT_MODES = ["auto", "summary", "native", "deterministic"] as const;
 export type ProviderAutoCompactMode = (typeof COMPACT_MODES)[number];
 
 export function resolveCompactMode(value: unknown): ProviderAutoCompactMode | "" {
@@ -56,6 +59,8 @@ export type ProviderModelMetadata = {
   max_context_tokens?: number;
   max_tokens?: number;
   auto_compact_mode?: ProviderAutoCompactMode;
+  auto_compact_round_limit?: number;
+  auto_compact_round_mode?: ProviderAutoCompactRoundMode;
   inline_reasoning?: ProviderInlineReasoningConfig | null;
 };
 
@@ -99,6 +104,8 @@ export type ProviderModelCapabilitySpec = {
   max_tokens?: number;
   auto_compact_ratio?: number;
   auto_compact_token_limit?: number;
+  auto_compact_round_limit?: number;
+  auto_compact_round_mode?: ProviderAutoCompactRoundMode;
   auto_compact_mode?: ProviderAutoCompactMode;
   supports_remote_compact?: boolean;
   compact_reasoning_effort?: string;

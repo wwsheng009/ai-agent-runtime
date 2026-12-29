@@ -16,6 +16,7 @@
 import {
   resolveCompactMode,
   type ProviderAutoCompactMode,
+  type ProviderAutoCompactRoundMode,
   type ProviderModelCapabilitySpec,
   type ProviderModelMetadata,
 } from "@/types/runtime";
@@ -65,8 +66,10 @@ export type ProviderModelDraft = {
   maxTokensText: string;
   autoCompactRatioText: string;
   autoCompactTokenLimitText: string;
+  autoCompactRoundLimitText: string;
+  autoCompactRoundMode: ProviderAutoCompactRoundMode;
   autoCompactMode: ProviderAutoCompactMode | "";
-  supportsRemoteCompact: boolean;
+  supportsRemoteCompact: boolean | null;
   webSearch?: NonNullable<ProviderModelCapabilitySpec["native_tools"]>["web_search"];
   imageGeneration: boolean;
   imagesGenerationsApi: boolean;
@@ -91,6 +94,8 @@ const KNOWN_CAPABILITY_KEYS = new Set([
   "max_tokens",
   "auto_compact_ratio",
   "auto_compact_token_limit",
+  "auto_compact_round_limit",
+  "auto_compact_round_mode",
   "auto_compact_mode",
   "supports_remote_compact",
   "compact_reasoning_effort",
@@ -122,8 +127,10 @@ export function emptyProviderModelDraft(): ProviderModelDraft {
     maxTokensText: "",
     autoCompactRatioText: "",
     autoCompactTokenLimitText: "",
+    autoCompactRoundLimitText: "",
+    autoCompactRoundMode: "",
     autoCompactMode: "",
-    supportsRemoteCompact: false,
+    supportsRemoteCompact: null,
     imageGeneration: false,
     imagesGenerationsApi: false,
   };
@@ -220,6 +227,12 @@ function positiveNumberText(value: unknown): string {
 
 function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** 空输入和 0 都关闭计数触发；不将小数截断为更早的压缩阈值。 */
+export function parseAutoCompactRoundLimit(text: string): number | null {
+  const limit = Number(text);
+  return Number.isSafeInteger(limit) && limit >= 0 ? limit : null;
 }
 
 /** Codex CLI 版本的严格 semver 子集，和运行时 user-agent 契约保持一致。 */
@@ -346,8 +359,12 @@ export function providerModelDraftFromCapabilityFields(
   draft.autoCompactTokenLimitText = positiveIntText(
     fields.auto_compact_token_limit,
   );
+  draft.autoCompactRoundLimitText = positiveIntText(fields.auto_compact_round_limit);
+  const roundMode = readText(fields.auto_compact_round_mode).toLowerCase();
+  draft.autoCompactRoundMode = roundMode === "turn" || roundMode === "request" ? roundMode : "";
   draft.autoCompactMode = resolveCompactMode(fields.auto_compact_mode);
-  draft.supportsRemoteCompact = fields.supports_remote_compact === true;
+  draft.supportsRemoteCompact = typeof fields.supports_remote_compact === "boolean"
+    ? fields.supports_remote_compact : null;
 
   const nativeTools = isConfigRecord(fields.native_tools)
     ? fields.native_tools
@@ -436,9 +453,14 @@ export function mergeProviderModelDraft(
     maxTokensText: mergeDraftText(base.maxTokensText, incoming.maxTokensText),
     autoCompactRatioText: mergeDraftText(base.autoCompactRatioText, incoming.autoCompactRatioText),
     autoCompactTokenLimitText: mergeDraftText(base.autoCompactTokenLimitText, incoming.autoCompactTokenLimitText),
+    autoCompactRoundLimitText: mergeDraftText(
+      base.autoCompactRoundLimitText,
+      incoming.autoCompactRoundLimitText,
+    ),
+    autoCompactRoundMode: incoming.autoCompactRoundMode || base.autoCompactRoundMode,
     autoCompactMode: incoming.autoCompactMode || base.autoCompactMode,
     supportsRemoteCompact:
-      base.supportsRemoteCompact || incoming.supportsRemoteCompact,
+      base.supportsRemoteCompact ?? incoming.supportsRemoteCompact,
     webSearch: base.webSearch ?? incoming.webSearch,
     imageGeneration: base.imageGeneration || incoming.imageGeneration,
     imagesGenerationsApi:
@@ -523,7 +545,7 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   }
   if (
     draft.reasoningModel ||
-    draft.supportsRemoteCompact ||
+    draft.supportsRemoteCompact !== null ||
     draft.webSearch ||
     draft.imageGeneration ||
     draft.imagesGenerationsApi
@@ -548,9 +570,11 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
     draft.maxTokensText,
     draft.autoCompactRatioText,
     draft.autoCompactTokenLimitText,
+    draft.autoCompactRoundMode,
     draft.autoCompactMode,
   ];
-  return texts.every((text) => text.trim() === "");
+  return !parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) &&
+    texts.every((text) => text.trim() === "");
 }
 
 /**
@@ -631,11 +655,18 @@ export function providerModelDraftToSpec(
   if (Number.isFinite(compactLimit) && compactLimit > 0) {
     spec.auto_compact_token_limit = Math.floor(compactLimit);
   }
+  const compactRoundLimit = parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText);
+  if (compactRoundLimit) {
+    spec.auto_compact_round_limit = compactRoundLimit;
+  }
+  if (draft.autoCompactRoundMode) {
+    spec.auto_compact_round_mode = draft.autoCompactRoundMode;
+  }
   if (draft.autoCompactMode) {
     spec.auto_compact_mode = draft.autoCompactMode;
   }
-  if (draft.supportsRemoteCompact) {
-    spec.supports_remote_compact = true;
+  if (draft.supportsRemoteCompact !== null) {
+    spec.supports_remote_compact = draft.supportsRemoteCompact;
   }
   const nativeTools: Record<string, unknown> = {};
   if (draft.webSearch) {

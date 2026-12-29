@@ -5,6 +5,7 @@ import { configData, loadConfigAdmin, providerByName, setCfgStatus } from "./con
 import { configEl, esc, showToast } from "./util.js";
 import { loadSearchMode, searchPolicies } from "./web-search.js";
 import { openPrivacyEditor, readPrivacyEditor } from "./provider-privacy.js";
+import { openWebSocketEditor, readWebSocketEditor, refreshWebSocketEditor } from "./provider-websocket.js";
 
 // cfgModelDraft: model -> 完整 model_capabilities 草稿（面板内所有可编辑字段）。
 // 草稿是「未保存」的唯一真相：模型列表文本域改动、fetch-models 覆盖、面板编辑
@@ -84,6 +85,7 @@ function selectProtocolFromPopup(value) {
   value = (value || "").trim();
   if (!input || !value) { return; }
   input.value = value;
+  refreshWebSocketEditor();
   closeProtocolPopup();
   input.focus();
 }
@@ -148,6 +150,7 @@ export function openProviderEditor(name) {
   var nameEl = configEl("cfg-provider-name");
   if (nameEl) { nameEl.value = p ? p.name : ""; nameEl.readOnly = !!p; }
   configEl("cfg-provider-protocol").value = p ? (p.protocol || "") : "";
+  openWebSocketEditor(p?.codex);
   configEl("cfg-provider-base-url").value = p ? (p.base_url || "") : "";
   configEl("cfg-provider-api-path").value = p ? (p.api_path || "") : "";
   configEl("cfg-provider-forward-url").value = p ? (p.forward_url || "") : "";
@@ -433,8 +436,10 @@ function emptyModelDraft() {
     max_tokens: 0,
     auto_compact_ratio: 0,
     auto_compact_token_limit: 0,
+    auto_compact_round_limit: 0,
+    auto_compact_round_mode: "",
     auto_compact_mode: "",
-    supports_remote_compact: false,
+    supports_remote_compact: null,
     // replay_reasoning_content 是三态：null=未声明（回退名称启发式）。
     replay_reasoning_content: null,
     inline_reasoning_mode: "",
@@ -567,12 +572,25 @@ const compactModeOptions = [
   { value: "", label: "继承 / 清空" },
   { value: "auto", label: "自动选择" },
   { value: "summary", label: "模型摘要压缩" },
-  { value: "native", label: "原生协议压缩" }
+  { value: "native", label: "原生协议压缩" },
+  { value: "deterministic", label: "本地规则摘要" }
 ];
 
 function compactModeOption(value) {
   var mode = String(value || "").trim().toLowerCase();
   return compactModeOptions.find(function (option) { return option.value === mode; }) || compactModeOptions[0];
+}
+
+function normalizeCompactRoundMode(value) {
+  var mode = String(value || "").trim().toLowerCase();
+  return mode === "turn" || mode === "request" ? mode : "";
+}
+
+function compactRoundHint(mode) {
+  var counting = mode === "request"
+    ? "只统计本会话中该提供商和模型的成功对话请求，包括工具返回后发给模型的请求。不计工具调用本身、失败请求或摘要请求。此计数不代表上游配额。"
+    : "每次用户发起对话计一轮，工具调用不会增加轮次。";
+  return counting + "达到阈值后，在下一次请求前压缩。压缩成功后重置本地计数；本地计数重置不代表上游配额变化。";
 }
 
 // 已保存 provider 快照中该模型的完整 capability → 草稿（未保存过返回 null）。
@@ -596,8 +614,10 @@ function providerModelDraft(provider, model) {
       draft.max_tokens = Number(m.max_tokens) || 0;
       draft.auto_compact_ratio = Number(m.auto_compact_ratio) || 0;
       draft.auto_compact_token_limit = Number(m.auto_compact_token_limit) || 0;
+      draft.auto_compact_round_limit = Number(m.auto_compact_round_limit) || 0;
+      draft.auto_compact_round_mode = normalizeCompactRoundMode(m.auto_compact_round_mode);
       draft.auto_compact_mode = compactModeOption(m.auto_compact_mode).value;
-      draft.supports_remote_compact = !!m.supports_remote_compact;
+      draft.supports_remote_compact = m.supports_remote_compact ?? null;
       draft.replay_reasoning_content = (m.replay_reasoning_content === true || m.replay_reasoning_content === false)
         ? m.replay_reasoning_content
         : null;
@@ -631,8 +651,10 @@ function modelDraftFromMetadata(meta) {
   draft.max_tokens = Number(meta.max_tokens) || 0;
   draft.auto_compact_ratio = Number(meta.auto_compact_ratio) || 0;
   draft.auto_compact_token_limit = Number(meta.auto_compact_token_limit) || 0;
+  draft.auto_compact_round_limit = Number(meta.auto_compact_round_limit) || 0;
+  draft.auto_compact_round_mode = normalizeCompactRoundMode(meta.auto_compact_round_mode);
   draft.auto_compact_mode = compactModeOption(meta.auto_compact_mode).value;
-  draft.supports_remote_compact = !!meta.supports_remote_compact;
+  draft.supports_remote_compact = meta.supports_remote_compact ?? null;
   draft.replay_reasoning_content = (meta.replay_reasoning_content === true || meta.replay_reasoning_content === false)
     ? meta.replay_reasoning_content
     : null;
@@ -778,7 +800,7 @@ function modelDraftIsEmpty(d) {
   if (!d) { return true; }
   if (d.privacy_enabled != null) { return false; }
   if (d.user_agent_mode || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
-  if (d.reasoning_model || d.supports_remote_compact || d.web_search || d.image_generation || d.images_generations_api) { return false; }
+  if (d.reasoning_model || d.supports_remote_compact != null || d.web_search || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
   if (effectiveInlineReasoningMode(d)) { return false; }
   if ((d.reasoning_efforts || []).length) { return false; }
@@ -786,7 +808,8 @@ function modelDraftIsEmpty(d) {
   if ((d.input_modalities || []).length) { return false; }
   var scalars = [
     d.default_reasoning_effort, d.compact_reasoning_effort, d.max_context_tokens,
-    d.max_tokens, d.auto_compact_ratio, d.auto_compact_token_limit, d.auto_compact_mode
+    d.max_tokens, d.auto_compact_ratio, d.auto_compact_token_limit, d.auto_compact_round_limit,
+    d.auto_compact_round_mode, d.auto_compact_mode
   ];
   for (var i = 0; i < scalars.length; i++) {
     if (scalars[i] !== "" && scalars[i] !== 0 && scalars[i] !== null && scalars[i] !== undefined) { return false; }
@@ -806,8 +829,14 @@ function modelSummaryChips(model, d) {
   if ((d.reasoning_efforts || []).length) { add((d.reasoning_efforts || []).length + " 档", "efforts"); }
   if (d.default_reasoning_effort) { add("默认 " + d.default_reasoning_effort); }
   if (d.auto_compact_token_limit > 0) { add("压缩 " + formatTokenCount(d.auto_compact_token_limit), "compact"); }
+  if (Number.isSafeInteger(d.auto_compact_round_limit) && d.auto_compact_round_limit > 0) {
+    add("每 " + d.auto_compact_round_limit + (d.auto_compact_round_mode === "request" ? " 次请求压缩" : " 轮压缩"), "compact");
+  } else if (d.auto_compact_round_mode) {
+    add("按计数压缩已关闭", "compact");
+  }
   if (d.auto_compact_mode) { add(compactModeOption(d.auto_compact_mode).label, "compact"); }
   if (d.supports_remote_compact) { add("支持原生协议压缩", "compact"); }
+  else if (d.supports_remote_compact === false) { add("已关闭原生压缩", "compact"); }
   if (d.replay_reasoning_content === true) { add("回传 reasoning", "contract"); }
   if (d.replay_reasoning_content === false) { add("禁注入 reasoning", "contract"); }
   if (effectiveInlineReasoningMode(d)) { add("内联思考", "reasoning"); }
@@ -1061,12 +1090,12 @@ function renderModelEditorPanel() {
       '<input type="text" data-field="' + esc(field) + '" value="' + esc(value) + '" placeholder="' + esc(placeholder) +
       '" autocomplete="off" spellcheck="false"' + (title2 ? ' title="' + esc(title2) + '"' : "") + "></label>";
   }
-  function numField(field, text, value, placeholder, title2) {
+  function numField(field, text, value, placeholder, title2, step) {
     // 0 是「未声明」，渲染成空串让 placeholder 透出（直接显示 0 会被误读成
     // 真实值）。collectModelDrafts 把空输入重新归一为 0，往返不丢语义。
     var shown = Number(value) ? String(value) : "";
     return '<label class="cfg-item">' + labelOf(text, field) +
-      '<input type="number" min="0" step="any" class="cfg-num" data-field="' + esc(field) + '" value="' + esc(shown) +
+      '<input type="number" min="0" step="' + esc(step || "any") + '" class="cfg-num" data-field="' + esc(field) + '" value="' + esc(shown) +
       '" placeholder="' + esc(placeholder) + '" autocomplete="off"' +
       (title2 ? ' title="' + esc(title2) + '"' : "") + "></label>";
   }
@@ -1161,10 +1190,10 @@ function renderModelEditorPanel() {
         selectField("prefer_websockets", "Codex WebSocket", d.prefer_websockets === null || d.prefer_websockets === undefined
           ? ""
           : String(d.prefer_websockets), [
-          { value: "", label: "未声明（使用默认 HTTP）" },
-          { value: "true", label: "启用 WebSocket，失败时回退 HTTP" },
+          { value: "", label: "默认（跟随供应商和模型卡）" },
+          { value: "true", label: "优先使用 WebSocket" },
           { value: "false", label: "使用 HTTP" }
-        ], "model_capabilities.<model>.prefer_websockets：仅 Codex Responses 流式请求生效")
+        ], "仅用于 Codex Responses 流式请求。供应商强制使用 HTTP 时，此处无法开启 WebSocket。")
       ) + '<p class="cfg-model-note" id="cfg-model-ua-note" aria-live="polite"></p>'
     ) +
     section("令牌预算", grid(
@@ -1211,13 +1240,27 @@ function renderModelEditorPanel() {
     section("自动压缩", grid(
       numField("auto_compact_ratio", "压缩比例", d.auto_compact_ratio, "如 0.85",
         "auto_compact_ratio：达到上下文窗口该比例时触发压缩（0 = 不按比例）") +
-      numField("auto_compact_token_limit", "压缩阈值", d.auto_compact_token_limit, "如 150000",
+      numField("auto_compact_token_limit", "Token 阈值", d.auto_compact_token_limit, "如 150000",
         "auto_compact_token_limit：超过该 token 数触发压缩（0 = 不限制）") +
-      selectField("auto_compact_mode", "自动压缩模式", d.auto_compact_mode, compactModeOptions, "auto_compact_mode")
+      selectField("auto_compact_mode", "自动压缩模式", d.auto_compact_mode, compactModeOptions, "auto_compact_mode") +
+      selectField("supports_remote_compact", "原生压缩接口", d.supports_remote_compact == null ? "" : String(d.supports_remote_compact), [
+        { value: "", label: "继承 / 清空" },
+        { value: "true", label: "启用" },
+        { value: "false", label: "关闭" }
+      ], "supports_remote_compact")
     ) +
-      note("继承时不写入模式，自动选择时按能力判断。模型摘要使用普通模型接口，并非离线压缩；原生协议使用供应商专用接口。") +
-      toggles(toggle("supports_remote_compact", "支持原生协议压缩", d.supports_remote_compact,
-        "supports_remote_compact：仅在端点提供原生压缩接口时开启，例如 Codex 的 /responses/compact"))
+      note("原生压缩使用供应商专用接口（Codex 的 /responses/compact）。关闭后手动也不能调用，自动压缩会跳过原生接口。模型摘要使用普通模型接口；本地规则摘要不请求模型。")
+    ) +
+    section("按计数自动压缩", grid(
+      selectField("auto_compact_round_mode", "压缩计数方式", d.auto_compact_round_mode || "turn", [
+        { value: "turn", label: "用户轮次（默认）" },
+        { value: "request", label: "模型请求次数" }
+      ]) +
+      numField("auto_compact_round_limit", "计数阈值（0 关闭）", d.auto_compact_round_limit, "0",
+        "auto_compact_round_limit：填 0 或留空仅关闭按计数触发的压缩。", "1")
+    ) +
+      '<p class="cfg-model-note" id="cfg-compact-round-note" aria-live="polite">' +
+      compactRoundHint(d.auto_compact_round_mode) + "</p>"
     ) +
     section("能力与契约", grid(
       modalitiesField(d.input_modalities, d.image_generation) +
@@ -1264,8 +1307,10 @@ function modelConfiguredCount(d) {
   if (d.max_tokens) { n++; }
   if (d.auto_compact_ratio) { n++; }
   if (d.auto_compact_token_limit) { n++; }
+  if (d.auto_compact_round_limit) { n++; }
+  if (d.auto_compact_round_mode) { n++; }
   if (d.auto_compact_mode) { n++; }
-  if (d.supports_remote_compact) { n++; }
+  if (d.supports_remote_compact != null) { n++; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { n++; }
   if (effectiveInlineReasoningMode(d)) { n++; }
   if (d.input_modalities && d.input_modalities.length) { n++; }
@@ -1287,6 +1332,8 @@ function collectModelDrafts() {
     var field = el.getAttribute("data-field");
     // 仅浏览未配置的模型时不写入 inherit，以免屏蔽模型卡的默认值。
     if (field === "user_agent_mode" && !d.user_agent_mode && el.value === "inherit") { continue; }
+    // 只回显默认值不写入 turn；从 request 切回时则显式提交 turn。
+    if (field === "auto_compact_round_mode" && !d.auto_compact_round_mode && el.value === "turn") { continue; }
     if (el.type === "checkbox") { d[field] = el.checked; }
     else if (field === "web_search") {
       if (el.disabled) continue; // A policy lock must not rewrite the model preference.
@@ -1297,7 +1344,7 @@ function collectModelDrafts() {
         if (d.web_search.enabled) d.web_search.supported = true;
       }
     }
-    else if (field === "privacy_enabled" || field === "replay_reasoning_content" || field === "prefer_websockets") {
+    else if (field === "privacy_enabled" || field === "replay_reasoning_content" || field === "prefer_websockets" || field === "supports_remote_compact") {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
       d[field] = listFromText(el.value);
@@ -1306,6 +1353,8 @@ function collectModelDrafts() {
     } else if (field === "reasoning_effort_budgets") {
       var budgets = budgetsFromText(el.value);
       if (budgets !== null) { d[field] = budgets; }
+    } else if (field === "auto_compact_round_limit") {
+      d[field] = Number(el.value);
     } else if (el.type === "number") {
       var n = parseFloat(el.value);
       d[field] = Number.isFinite(n) && n >= 0 ? n : 0;
@@ -1355,6 +1404,10 @@ function saveProvider(ev) {
     if (!draft) { continue; }
     var field = draft.user_agent_mode === "codex" ? "codex_version" : "user_agent";
     var error = modelUserAgentError(draft.user_agent_mode, draft[field]);
+    if (!error && (!Number.isSafeInteger(draft.auto_compact_round_limit) || draft.auto_compact_round_limit < 0)) {
+      field = "auto_compact_round_limit";
+      error = "压缩计数阈值必须是非负整数。";
+    }
     if (error) {
       if (cfgModelSelected !== models[i]) { toggleModelEditor(models[i]); }
       setCfgStatus(statusEl, models[i] + "：" + error, "err");
@@ -1382,8 +1435,11 @@ function saveProvider(ev) {
       max_tokens: d.max_tokens || 0,
       auto_compact_ratio: d.auto_compact_ratio || 0,
       auto_compact_token_limit: d.auto_compact_token_limit || 0,
+      auto_compact_round_limit: d.auto_compact_round_limit || 0,
+      auto_compact_round_mode: d.auto_compact_round_mode || "",
       auto_compact_mode: d.auto_compact_mode || "",
-      supports_remote_compact: !!d.supports_remote_compact,
+      supports_remote_compact: d.supports_remote_compact,
+      clear_supports_remote_compact: d.supports_remote_compact == null,
       replay_reasoning_content: (d.replay_reasoning_content === true || d.replay_reasoning_content === false)
         ? d.replay_reasoning_content
         : null,
@@ -1410,6 +1466,7 @@ function saveProvider(ev) {
       enabled: configEl("cfg-title-enabled").checked,
       model: configEl("cfg-title-model").value.trim(),
     },
+    codex: readWebSocketEditor(),
     set_default_provider: configEl("cfg-provider-set-default").checked,
     model_capabilities: capabilities
   };
@@ -1809,6 +1866,7 @@ export function initProviderEditor() {
     }
     if (protoInput) {
       protoInput.addEventListener("input", function () {
+        refreshWebSocketEditor();
         // 输入时同步 popup 高亮与自定义值附加（popup 打开时）。
         var popup = configEl("cfg-provider-protocol-popup");
         if (popup && popup.style.display !== "none") { renderProtocolPopup(); }
@@ -2051,10 +2109,11 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
-        if (e.target.matches('[data-field="web_search"], [data-field="auto_compact_mode"], [data-field="supports_remote_compact"]')) {
+        if (e.target.matches('[data-field="web_search"], [data-field="auto_compact_mode"], [data-field="supports_remote_compact"], [data-field="auto_compact_round_mode"], [data-field="auto_compact_round_limit"]')) {
           collectModelDrafts();
           var draft = cfgModelDraft[cfgModelSelected];
           if (e.target.dataset.field === "web_search") updateModelSearchField();
+          else configEl("cfg-compact-round-note").textContent = compactRoundHint(draft.auto_compact_round_mode);
           var count = modelConfiguredCount(draft);
           modelPanel.querySelector(".cfg-model-editor-sub").textContent = count ? "已配置 " + count + " 项" : "未配置";
           renderModelList(currentModels());

@@ -8,6 +8,7 @@ import {
 } from "./runtime-provider-config-utils";
 import {
   buildProviderModelCapabilitiesRecord,
+  parseAutoCompactRoundLimit,
   validateProviderModelUserAgent,
   type ProviderModelDraft,
 } from "./runtime-provider-domain-editor/model-capability-draft";
@@ -103,6 +104,12 @@ export function buildProviderRecordFromDraft(
         record: null,
       };
     }
+    if (parseAutoCompactRoundLimit(modelDraft.autoCompactRoundLimitText) === null) {
+      return {
+        error: `${model || rawModel}: ${i18n.t("runtimeConfig:editor.providers.models.editor.fields.autoCompactRoundLimitInvalid")}`,
+        record: null,
+      };
+    }
   }
   if (draft.privacy.inherit_rules === false) {
     const missing = draft.privacy.rules.findIndex((rule) => !rule.pattern);
@@ -162,7 +169,7 @@ export function buildProviderRecordFromDraft(
   };
 }
 
-function parseJsonRecord(
+export function parseJsonRecord(
   value: string,
   errorMessage: string,
 ): { error: string | null; record: Record<string, unknown> | null } {

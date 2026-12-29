@@ -11,8 +11,10 @@ import { i18n } from "@/i18n";
 
 import type { ProviderModelDraft } from "./model-capability-draft";
 import {
+  buildProviderModelCapabilitiesRecord,
   emptyProviderModelDraft,
   providerModelDraftFromCapabilityFields,
+  providerModelDraftsFromRecord,
 } from "./model-capability-draft";
 import { ProviderModelEditor } from "./provider-model-editor";
 
@@ -312,14 +314,64 @@ describe("ProviderModelEditor", () => {
     }
   });
 
-  it("edits the compact mode and shows the matching hint and summary", async () => {
+  it("reopens each Codex WebSocket choice from the saved model capabilities", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const fields = "editor.providers.models.editor.fields";
+    let saved: Record<string, unknown> = {};
+    const transport = () =>
+      findButtonByAriaLabel(container, t(`${fields}.preferWebsockets`))!;
+    async function reopen(key: string) {
+      act(() => root?.render(
+        <ProviderModelEditor
+          key={key}
+          defaultModel=""
+          models={["sample"]}
+          drafts={providerModelDraftsFromRecord(saved)}
+          onChange={({ drafts }) => { saved = buildProviderModelCapabilitiesRecord(drafts); }}
+        />,
+      ));
+      await act(async () => { findModelRow(container, "sample")!.click(); });
+    }
+    await reopen("initial");
+    expect(transport()?.textContent).toBe(t(`${fields}.preferWebsocketsUnset`));
+    for (const [choice, value] of [
+      ["preferWebsocketsToggle", true],
+      ["preferWebsocketsHttp", false],
+      ["preferWebsocketsUnset", null],
+    ] as const) {
+      const label = t(`${fields}.${choice}`);
+      act(() => transport().click());
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((item) => item.textContent === label)!;
+      act(() => option.click());
+      expect(saved).toEqual(value === null ? {} : { sample: { prefer_websockets: value } });
+      await reopen(choice);
+      expect(transport().textContent).toBe(label);
+    }
+  });
+
+  it("edits the count unit independently and shows the matching hint and summary", async () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     const key = "editor.providers.models.editor";
     const fields = `${key}.fields`;
     const draft = providerModelDraftFromCapabilityFields({
+      auto_compact_round_mode: "request",
+      auto_compact_round_limit: 8,
       auto_compact_mode: "native",
     });
     act(() => root?.render(<Harness models={["o3", "legacy"]} drafts={{ o3: draft }} />));
+    const mode = () => findButtonByAriaLabel(container, t(`${fields}.autoCompactRoundMode`))!;
+    const limit = () => Array.from(container.querySelectorAll("label")).find(
+      (label) => label.textContent === t(`${fields}.autoCompactRoundLimit`),
+    )!.control as HTMLInputElement;
+    function choose(option: string) {
+      act(() => mode().click());
+      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => el.textContent === option)!;
+      act(() => item.click());
+    }
+    const turn = t(`${fields}.autoCompactRoundTurn`);
+    const request = t(`${fields}.autoCompactRoundRequest`);
     const compactMode = () =>
       findButtonByAriaLabel(container, t(`${fields}.autoCompactMode`))!;
     const nativeMode = t(`${fields}.autoCompactModeNative`);
@@ -330,11 +382,42 @@ describe("ProviderModelEditor", () => {
         .find((el) => el.textContent?.startsWith(option))!;
       act(() => item.click());
     }
-    await act(async () => { findModelRow(container, "o3")!.click(); });
+    await act(async () => { findModelRow(container, "legacy")!.click(); });
+    expect(mode().textContent).toBe(turn);
+    expect(limit().value).toBe("");
+    act(() => findModelRow(container, "o3")!.click());
+    expect(mode().textContent).toBe(request);
+    expect(limit().value).toBe("8");
     expect(compactMode().textContent).toBe(nativeMode);
     expect(container.textContent).toContain(
       t(`${fields}.autoCompactModeNativeDescription`),
     );
+    const nativeGate = findButtonByAriaLabel(container, t(`${fields}.supportsRemoteCompact`))!;
+    expect(nativeGate.textContent).toBe(inheritMode);
+    act(() => nativeGate.click());
+    const off = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((el) => el.textContent === t(`${fields}.nativeDisabled`))!;
+    act(() => off.click());
+    expect(container.textContent).toContain(t(`${fields}.nativeDisabledHint`));
+    expect(compactMode().textContent).toBe(nativeMode);
+    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundRequestHint`));
+    expect(findModelRow(container, "o3")?.textContent).toContain(
+      t(`${key}.chipCompactRequests`, { rounds: "8" }),
+    );
+    choose(turn);
+    expect(limit().value).toBe("8");
+    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundTurnHint`));
+    expect(findModelRow(container, "o3")?.textContent).toContain(
+      t(`${key}.chipCompactRounds`, { rounds: "8" }),
+    );
+    act(() => setInputValue(limit(), "2.5"));
+    expect(limit().getAttribute("aria-invalid")).toBe("true");
+    act(() => setInputValue(limit(), "12"));
+    choose(request);
+    const chip = t(`${key}.chipCompactRequests`, { rounds: "12" });
+    expect(findModelRow(container, "o3")?.textContent).toContain(chip);
+    act(() => setInputValue(limit(), "0"));
+    expect(findModelRow(container, "o3")?.textContent).not.toContain(chip);
     expect(findModelRow(container, "o3")?.textContent).toContain(
       t(`${key}.chipCompactModeNative`),
     );
@@ -343,6 +426,7 @@ describe("ProviderModelEditor", () => {
     expect(findModelRow(container, "o3")?.textContent).not.toContain(
       t(`${key}.chipCompactModeNative`),
     );
+    expect(mode().textContent).toBe(request);
   });
 
   it("toggles a modality chip on the detail panel", async () => {

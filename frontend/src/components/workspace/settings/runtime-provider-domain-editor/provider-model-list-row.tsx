@@ -157,16 +157,29 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
       }),
     });
   }
+  if (summary.autoCompactRoundLimit > 0) {
+    chips.push({
+      key: "compact-round-limit",
+      label: t(
+        summary.autoCompactRoundMode === "request"
+          ? "editor.providers.models.editor.chipCompactRequests"
+          : "editor.providers.models.editor.chipCompactRounds",
+        { rounds: String(summary.autoCompactRoundLimit) },
+      ),
+    });
+  }
   if (summary.autoCompactMode) {
     chips.push({
       key: "compact-mode",
       label: t(compactModeChipKeys[summary.autoCompactMode]),
     });
   }
-  if (summary.supportsRemoteCompact) {
+  if (summary.supportsRemoteCompact !== null) {
     chips.push({
       key: "remote-compact",
-      label: t("editor.providers.models.editor.chipRemoteCompact"),
+      label: summary.supportsRemoteCompact
+        ? t("editor.providers.models.editor.chipRemoteCompact")
+        : t("editor.providers.models.editor.chipRemoteCompactDisabled"),
     });
   }
   if (summary.userAgentMode === "codex") {
@@ -245,4 +258,5 @@ const compactModeChipKeys = {
   auto: "editor.providers.models.editor.chipCompactModeAuto",
   summary: "editor.providers.models.editor.chipCompactModeSummary",
   native: "editor.providers.models.editor.chipCompactModeNative",
+  deterministic: "editor.providers.models.editor.chipCompactModeDeterministic",
 } as const;
