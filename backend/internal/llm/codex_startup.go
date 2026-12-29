@@ -12,6 +12,12 @@ import (
 // Do not select a Gateway resource or create a business turn just to warm it.
 // A false result leaves the ordinary first-request policy in charge.
 func (r *LLMRuntime) StartCodexPrewarm(ctx context.Context, provider, model string, session SessionContext, cacheKey string) bool {
+	return r.StartCodexPrewarmWithEffort(ctx, provider, model, session, cacheKey, "")
+}
+
+// StartCodexPrewarmWithEffort snapshots the user's model setting, not a
+// business turn. A subsequent change still invalidates the warm response ID.
+func (r *LLMRuntime) StartCodexPrewarmWithEffort(ctx context.Context, provider, model string, session SessionContext, cacheKey, effort string) bool {
 	if r == nil || ctx.Err() != nil || provider == "" || model == "" || session.ThreadID == "" ||
 		session.RootID != session.ThreadID || session.ParentThreadID != "" || session.TurnID != "" {
 		return false
@@ -33,7 +39,7 @@ func (r *LLMRuntime) StartCodexPrewarm(ctx context.Context, provider, model stri
 	// Let the adapter derive Session-Id from the same key as the first turn.
 	// Both socket reuse and a 426 fallback depend on this stable route header.
 	request, _, body, headers, err := p.buildStreamingBody(ctx, ChatRequest{
-		Session: session, Model: model, Stream: true,
+		Session: session, Model: model, Stream: true, ReasoningEffort: effort,
 		Metadata: map[string]any{"prompt_cache_key": cacheKey},
 	})
 	if err != nil {

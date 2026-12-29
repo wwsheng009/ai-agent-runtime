@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -38,6 +39,12 @@ func TestSessionTitleModel(t *testing.T) {
 }
 
 func TestSessionTitleLimits(t *testing.T) {
+	codex := newTitleRequest("codex", "m", "  "+strings.Repeat("中🙂", 1000))
+	prompt := codex.Messages[1].Content
+	require.True(t, utf8.ValidString(prompt))
+	require.Contains(t, prompt, "\n\nUser prompt:\n中🙂")
+	require.Greater(t, len(prompt), 956)
+	require.LessOrEqual(t, len(prompt), 960)
 	req := newTitleRequest("openai", "mini", strings.Repeat("中", 2010))
 	require.Equal(t, strings.Repeat("中", 2000), req.Messages[1].Content)
 	require.Equal(t, true, req.Metadata[MetadataKeyDisableRetries])
@@ -100,7 +107,7 @@ func TestSessionTitleFailureKeepsFallback(t *testing.T) {
 			require.NotNil(t, task)
 			// Cancellation of the title context happens after any save callback.
 			started := make(chan context.Context, 1)
-			task.start("openai", "mini", func(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
+			task.start("openai", "mini", "", func(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
 				started <- ctx
 				return provider.Call(ctx, req)
 			})
@@ -121,7 +128,7 @@ func TestSessionTitleFailureKeepsFallback(t *testing.T) {
 	}
 }
 
-func requireCodexTitle(t *testing.T, frame llmtest.Create) {
+func requireCodexTitle(t *testing.T, frame llmtest.Create, lite bool) {
 	t.Helper()
 	body, header := frame.Body, frame.Header
 	require.Equal(t, "auto", body["tool_choice"])
@@ -148,9 +155,31 @@ func requireCodexTitle(t *testing.T, frame llmtest.Create) {
 	require.NotContains(t, meta, "parent_turn_id")
 	require.NotContains(t, meta, "subagent_kind")
 
-	require.NotEmpty(t, body["instructions"])
+	const wsLite = "ws_request_header_x_openai_internal_codex_responses_lite"
+	if lite && body["type"] == "response.create" {
+		require.Equal(t, "true", client[wsLite])
+	} else {
+		require.NotContains(t, client, wsLite)
+	}
+	require.Equal(t, lite && body["type"] != "response.create", header.Get("X-OpenAI-Internal-Codex-Responses-Lite") == "true")
 	tools := decodeSliceOfMaps(body["tools"])
 	input := decodeSliceOfMaps(body["input"])
+	if lite {
+		require.NotContains(t, body, "tools")
+		require.NotContains(t, body, "instructions")
+		require.Len(t, input, 3)
+		require.Equal(t, "additional_tools", input[0]["type"])
+		require.Equal(t, "developer", input[0]["role"])
+		ns := decodeSliceOfMaps(input[0]["tools"])
+		require.Len(t, ns, 1)
+		require.Equal(t, "namespace", ns[0]["type"])
+		require.Equal(t, "functions", ns[0]["name"])
+		tools = decodeSliceOfMaps(ns[0]["tools"])
+		require.Equal(t, "developer", input[1]["role"])
+		input = input[2:]
+	} else {
+		require.NotEmpty(t, body["instructions"])
+	}
 	require.Len(t, input, 1)
 	require.Equal(t, "user", input[0]["role"])
 	require.Len(t, tools, 1)
@@ -160,7 +189,24 @@ func requireCodexTitle(t *testing.T, frame llmtest.Create) {
 	require.Equal(t, false, schema["additionalProperties"])
 	require.Equal(t, []any{"title"}, schema["required"])
 	require.Len(t, schema["properties"], 1)
-	require.Contains(t, fmt.Sprint(body["text"]), "json_schema")
+	textFormat := decodeMapAny(decodeMapAny(body["text"])["format"])
+	require.Equal(t, "json_schema", textFormat["type"])
+	require.Equal(t, "codex_output_schema", textFormat["name"],
+		"Codex-compatible backends require the official structured-output schema name")
+	require.Equal(t, true, textFormat["strict"])
+	// Function parameters may be simplified for compatibility. The structured
+	// output itself must retain the full title constraints.
+	require.Equal(t, map[string]any{
+		"type": "object", "required": []any{"title"}, "additionalProperties": false,
+		"properties": map[string]any{"title": map[string]any{
+			"type": "string", "minLength": float64(1), "maxLength": float64(36),
+		}},
+	}, textFormat["schema"])
+	if lite {
+		require.Equal(t, "low", decodeMapAny(body["text"])["verbosity"])
+		require.Equal(t, "all_turns", decodeMapAny(body["reasoning"])["context"])
+		require.NotContains(t, body, "max_output_tokens")
+	}
 }
 
 const titleToolEvent = `{"type":"response.completed","response":{"id":"title","status":"completed","output":[{"type":"function_call","name":"submit_title","call_id":"call_title","arguments":"{\"title\":\"检查连接\"}"}]}}`
@@ -173,6 +219,7 @@ func TestSessionTitleCodexCustomHeaders(t *testing.T) {
 				"X-Codex-Turn-State": "chat-token", "X-Route": "{provider}/{model}/{session_id}",
 				"X-Parent": "{parent_session_id}", "X-Project": "{project_id}", "X-Tenant": "tenant",
 				"X-Session-Affinity": "chat-cache", "X-Parent-Session-Id": "chat-parent",
+				"X-OpenAI-Internal-Codex-Responses-Lite": "false",
 			}
 			if mode != "full" {
 				templates["X-Codex-Window-Id"] = "chat-window"
@@ -199,6 +246,7 @@ func TestSessionTitleCodexCustomHeaders(t *testing.T) {
 			require.Equal(t, body["prompt_cache_key"], h.Get("Session-Id"))
 			require.Equal(t, "p/"+lunaModelForTest+"/"+req.Session.ThreadID, h.Get("X-Route"))
 			require.Equal(t, "tenant", h.Get("X-Tenant"))
+			require.Equal(t, "true", h.Get("X-OpenAI-Internal-Codex-Responses-Lite"))
 			require.Equal(t, req.Session.ThreadID, h.Get("X-Session-Affinity"))
 			for _, name := range []string{"X-Parent", "X-Parent-Session-Id", "X-Project", "X-Codex-Turn-State", "X-Codex-Parent-Thread-Id"} {
 				require.Empty(t, h.Get(name), name)
@@ -246,7 +294,7 @@ func TestSessionTitleCodexUpstreamRejection(t *testing.T) {
 		t.Error("rejected title must not replace the fallback")
 	}}
 	done := make(chan context.Context, 1)
-	task.start("codex", model, func(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
+	task.start("codex", model, "", func(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
 		done <- ctx
 		resp, err := p.Call(ctx, req)
 		var outcome *AttemptOutcome
@@ -262,15 +310,18 @@ func TestSessionTitleCodexUpstreamRejection(t *testing.T) {
 		t.Fatal("title request did not start")
 	}
 	require.Equal(t, [3]int{1, 1, 0}, server.Counts(), "no retries or fallback to HTTP")
-	requireCodexTitle(t, server.Frames()[0])
+	requireCodexTitle(t, server.Frames()[0], true)
 }
 
 func TestSessionTitleCodexWebSocket(t *testing.T) {
 	const model = "pirten/gpt-6.3-astra"
 	for _, tc := range []struct {
-		name string
+		name     string
+		override *bool
+		lite     bool
 	}{
-		{"builtin"},
+		{"builtin", nil, true},
+		{"provider opts out", new(false), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := llmtest.NewResponses(t, func(conn *websocket.Conn, index int) bool {
@@ -282,9 +333,9 @@ func TestSessionTitleCodexWebSocket(t *testing.T) {
 			p, err := NewProvider(&ProviderConfig{
 				Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: model,
 				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{model: {
-					PreferWebsockets: new(true),
-					InputModalities:  []string{"text", "image"},
-					NativeTools:      agentconfig.NativeToolCapabilities{ImageGeneration: true},
+					PreferWebsockets: new(true), UseResponsesLite: tc.override,
+					InputModalities: []string{"text", "image"},
+					NativeTools:     agentconfig.NativeToolCapabilities{ImageGeneration: true},
 				}},
 				Codex: agentconfig.CodexConfig{IdentityMode: "full"},
 			})
@@ -292,10 +343,10 @@ func TestSessionTitleCodexWebSocket(t *testing.T) {
 			saved := make(chan string, 1)
 			ctx := WithSessionTitle(t.Context(), "main-thread", "测试连接", func(_ context.Context, title string) { saved <- title })
 			resp, err := p.Call(ctx, &LLMRequest{
-				Model: model, Stream: true,
+				Model: model, Stream: true, ReasoningEffort: "xhigh",
 				Session:  SessionContext{ThreadID: "main-thread", RootID: "main-thread", TurnID: "main-turn"},
 				Metadata: map[string]any{"session_id": "main-thread", "prompt_cache_key": "main-key"},
-				Messages: []types.Message{*types.NewUserMessage("only main")},
+				Messages: []types.Message{*types.NewSystemMessage("main-instructions"), *types.NewUserMessage("only main")},
 				Tools:    []types.ToolDefinition{{Name: "shell"}, {Name: "view"}, {Name: "mcp_test"}},
 			})
 			require.NoError(t, err)
@@ -312,14 +363,36 @@ func TestSessionTitleCodexWebSocket(t *testing.T) {
 			require.NotEqual(t, main.Connection, title.Connection)
 			require.Equal(t, "main-thread", main.Header.Get("Thread-Id"))
 			require.NotContains(t, fmt.Sprint(main.Body), "submit_title")
+			mainTools := main.Body["tools"]
+			require.Equal(t, "xhigh", decodeMapAny(title.Body["reasoning"])["effort"])
+			if tc.lite {
+				require.NotContains(t, main.Body, "tools")
+				require.NotContains(t, main.Body, "instructions")
+				require.Equal(t, title.Body["reasoning"], main.Body["reasoning"])
+				require.Equal(t, "true", decodeMapAny(main.Body["client_metadata"])["ws_request_header_x_openai_internal_codex_responses_lite"])
+				items := decodeSliceOfMaps(main.Body["input"])
+				require.Len(t, items, 3)
+				require.Equal(t, "additional_tools", items[0]["type"])
+				require.Equal(t, "developer", items[1]["role"])
+				require.Equal(t, "user", items[2]["role"])
+				declarations := decodeSliceOfMaps(items[0]["tools"])
+				require.Len(t, declarations, 2)
+				require.Equal(t, "functions", declarations[0]["name"])
+				require.Len(t, declarations[0]["tools"], 3)
+				require.Equal(t, "image_generation", declarations[1]["type"])
+				mainTools = declarations
+			} else {
+				require.Equal(t, "main-instructions", main.Body["instructions"])
+				require.NotContains(t, main.Body["reasoning"], "context")
+			}
 			for _, name := range []string{"image_generation", "shell", "view", "mcp_test"} {
-				require.Contains(t, fmt.Sprint(main.Body["tools"]), name)
+				require.Contains(t, fmt.Sprint(mainTools), name)
 				require.NotContains(t, fmt.Sprint(title.Body), name)
 			}
 			require.NotContains(t, fmt.Sprint(title.Body), "main-")
 			require.NotContains(t, fmt.Sprint(title.Body), "only main")
 			require.Equal(t, model, title.Body["model"])
-			requireCodexTitle(t, title)
+			requireCodexTitle(t, title, tc.lite)
 		})
 	}
 }
@@ -332,6 +405,7 @@ func TestSessionTitleCodexWire(t *testing.T) {
 		{"direct provider default", "", "", "", lunaModelForTest, lunaModelForTest},
 		{"direct explicit model", "chat", "", "mini", "gpt-chat", "gpt-mini"},
 		{"gateway follows route", "chat", "gpt-routed", "", "gpt-routed", "gpt-routed"},
+		{"gateway lite", "chat", "pirten/gpt-6.3-astra", "", "pirten/gpt-6.3-astra", "pirten/gpt-6.3-astra"},
 		{"gateway explicit model", "chat", "gpt-routed", "mini", "gpt-routed", "gpt-mini"},
 		{"gateway only route supplies model", "", "gpt-routed", "", "gpt-routed", "gpt-routed"},
 	} {
@@ -381,7 +455,7 @@ func TestSessionTitleCodexWire(t *testing.T) {
 			}
 			saved := make(chan string, 1)
 			ctx := WithSessionTitle(t.Context(), "s", "检查 PRIVATE", func(_ context.Context, title string) { saved <- title })
-			resp, err := call(ctx, &LLMRequest{Model: tc.requested, Stream: true, Metadata: map[string]any{"session_id": "s"}, Messages: []types.Message{*types.NewUserMessage("main only")}})
+			resp, err := call(ctx, &LLMRequest{Model: tc.requested, Stream: true, Metadata: map[string]any{"session_id": "s", "reasoning_effort": "xhigh"}, Messages: []types.Message{*types.NewUserMessage("main only")}})
 			require.NoError(t, err)
 			require.Equal(t, "main answer", resp.Content)
 			select {
@@ -393,11 +467,17 @@ func TestSessionTitleCodexWire(t *testing.T) {
 			require.EqualValues(t, 2, calls.Load())
 			main, title := <-bodies, <-bodies
 			require.Equal(t, tc.wantMain, main.Body["model"])
-			require.Empty(t, main.Header.Get("X-OpenAI-Internal-Codex-Responses-Lite"))
+			lite := tc.wantMain == lunaModelForTest || tc.wantMain == "pirten/gpt-6.3-astra"
+			require.Equal(t, lite, main.Header.Get("X-OpenAI-Internal-Codex-Responses-Lite") == "true")
 			body := title.Body
+			if tc.wantMain == tc.wantTitle {
+				require.Equal(t, "xhigh", decodeMapAny(body["reasoning"])["effort"])
+			} else {
+				require.NotContains(t, body, "reasoning")
+			}
 			require.Equal(t, tc.wantTitle, body["model"])
 			require.NotEqual(t, main.Body["prompt_cache_key"], body["prompt_cache_key"])
-			requireCodexTitle(t, title)
+			requireCodexTitle(t, title, lite)
 			require.Contains(t, fmt.Sprint(body["input"]), "检查 masked")
 			require.NotContains(t, fmt.Sprint(body), "PRIVATE")
 			require.NotContains(t, fmt.Sprint(body), "main only")

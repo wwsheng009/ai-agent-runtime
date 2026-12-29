@@ -4,10 +4,39 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestAdapterRequestConfig_CodexLite(t *testing.T) {
+	t.Setenv("AICLI_MAX_OUTPUT_TOKENS", "")
+	t.Setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "")
+	s := &ChatSession{
+		Model: "local", Adapter: adapter.GetAdapterOrDefault("codex"), ReasoningEffort: "xhigh",
+		Provider: config.Provider{Protocol: "codex", ModelCapabilities: map[string]config.ModelCapabilitySpec{
+			"local": {UseResponsesLite: new(true)},
+		}},
+	}
+	messages := []map[string]any{{"role": "system", "content": "prompt"}, {"role": "user", "content": "hi"}}
+	req := runtimechatcore.ProviderTurnRequest{Stream: true, Tools: []types.ToolDefinition{{Name: "view"}}}
+	build := func() map[string]any { return s.Adapter.BuildRequest(adapterRequestConfig(s, messages, req)) }
+	body := build()
+	require.NotContains(t, body, "tools")
+	require.NotContains(t, body, "instructions")
+	require.NotContains(t, body, "max_output_tokens")
+	require.Equal(t, "additional_tools", body["input"].([]map[string]any)[0]["type"])
+	require.Equal(t, map[string]any{"effort": "xhigh", "context": "all_turns"}, body["reasoning"])
+	s.Provider.MaxToken = 1000
+	require.Equal(t, 1000, build()["max_output_tokens"])
+	s.Provider.ModelCapabilities["local"] = config.ModelCapabilitySpec{UseResponsesLite: new(false)}
+	legacy := build()
+	require.Equal(t, "prompt", legacy["instructions"])
+	require.NotEmpty(t, legacy["tools"])
+	require.NotContains(t, legacy["reasoning"], "context")
+}
 
 // TestAdapterRequestConfig_PopulatesModelCapabilityFields 验证 adapterRequestConfig
 // 从 session.Provider.ModelCapabilities 中正确填充 ReasoningEffortBudgets 与

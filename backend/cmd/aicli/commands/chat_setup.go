@@ -822,6 +822,7 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 	// one-shot calls already have input and use the normal first-turn policy.
 	var startup llm.SessionContext
 	provider, model := strings.TrimSpace(session.ProviderName), strings.TrimSpace(session.Model)
+	effort := runtimetypes.NormalizeReasoningEffort(session.ReasoningEffort)
 	if opts != nil && !opts.NoInteractive && opts.Message == "" && len(opts.ScriptLines) == 0 &&
 		session.Stream && session.Provider.GetProtocol() == "codex" {
 		// A resumed session may already have a non-zero prompt-cache epoch.
@@ -883,7 +884,7 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 		if err == nil && discovery != nil && startup.ThreadID != "" {
 			if runtime := aicliHostLLMRuntime(discovery.localRuntimeHost); runtime != nil {
 				cacheKey := sharedChatPromptCacheKeyForEpoch(startup.ThreadID, startup.Epoch)
-				runtime.StartCodexPrewarm(startupCtx, provider, model, startup, cacheKey)
+				runtime.StartCodexPrewarmWithEffort(startupCtx, provider, model, startup, cacheKey, effort)
 			}
 		}
 		return discovery, err

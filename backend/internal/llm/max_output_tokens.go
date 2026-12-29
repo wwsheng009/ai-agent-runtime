@@ -39,6 +39,8 @@ const (
 	// still wins; this flag only prevents the 8k/model-default fallback from
 	// being injected into the provider request.
 	MetadataKeyOmitMaxTokens = "omit_max_tokens"
+	// Compare the reservation to the live budget so retry overrides remain explicit.
+	MetadataKeyOutputReservation = "output_token_reservation"
 )
 
 // ModelMaxOutputTokens describes a model's default request budget and hard

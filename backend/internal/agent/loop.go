@@ -2998,6 +2998,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		}
 	}
 	addRemainingBudgetMetadata(req.Metadata, remainingBudget)
+	if remainingBudget <= 0 && req.MaxTokens > 0 && req.MaxTokens == loop.agent.config.InferredMaxTokens {
+		req.Metadata[llm.MetadataKeyOutputReservation] = req.MaxTokens
+	}
 	loop.applyRememberedProviderRequestDowngrades(req)
 	if loop.config.EnableParallelTools && loop.config.MaxParallelToolCalls > 1 && len(availableTools) > 1 && !loop.parallelToolCallsUnsupported.Load() {
 		req.Metadata[llm.MetadataKeyParallelToolCalls] = true

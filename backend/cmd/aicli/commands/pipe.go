@@ -256,6 +256,10 @@ func sendPipeRequest(session *PipeSession, message string, stream bool) (*pipeCo
 		MaxTokens:   session.MaxTokens,
 		Temperature: 0.7,
 	}
+	if session.Adapter.Name() == "codex" {
+		spec, _ := runtimellm.ResolveModelCapabilitySpec(session.Model, session.Provider.ModelCapabilities)
+		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, false)
+	}
 	requestBody := session.Adapter.BuildRequest(config)
 	requestBody = preparePipeSessionRequestBody(session, requestBody)
 
@@ -273,10 +277,11 @@ func sendPipeRequest(session *PipeSession, message string, stream bool) (*pipeCo
 
 	// 设置 headers
 	adapterConfig := adapter.AdapterConfig{
-		Type:    session.Provider.GetProtocol(),
-		APIKey:  session.Provider.GetAPIKey(),
-		Timeout: 120 * time.Second,
-		Headers: session.Provider.Headers,
+		UseResponsesLite: config.UseResponsesLite,
+		Type:             session.Provider.GetProtocol(),
+		APIKey:           session.Provider.GetAPIKey(),
+		Timeout:          120 * time.Second,
+		Headers:          session.Provider.Headers,
 	}
 	headers := session.Adapter.BuildHeaders(adapterConfig)
 	headers = runtimellm.ApplyModelCapabilityHeaders(headers, config.Model, session.Provider.ModelCapabilities)

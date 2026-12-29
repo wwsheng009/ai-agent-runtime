@@ -935,6 +935,23 @@ cards:
       native_tools:
         images_generations_api: true
 
+  - id: openai.responses-lite.codex
+    title: Codex Responses Lite
+    priority: 10
+    # Supplement an existing Codex route, not evidence of protocol support.
+    match:
+      protocols: [codex]
+      model_ids:
+        - gpt-6.3-astra
+        - gpt-6.2-sol
+        - gpt-6.2-astra
+        - gpt-6.1-sol
+        - gpt-6.1-terra
+        - gpt-6-sol
+        - gpt-6-luna
+    capability:
+      use_responses_lite: true
+
   - id: openai.gpt-6-astra.codex
     title: GPT-6-Astra Codex
     priority: 130

@@ -27,6 +27,9 @@ func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) a
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
 		card.SupportsRemoteCompact = nil
 	}
+	if existing.UseResponsesLite != nil {
+		card.UseResponsesLite = nil
+	}
 	return MergeCapability(card, existing, agentconfig.ModelCapabilitySpec{}, agentconfig.ModelCapabilitySpec{})
 }
 
@@ -82,6 +85,9 @@ func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.Mode
 		prefer := *input.PreferWebsockets
 		input.PreferWebsockets = &prefer
 	}
+	if input.UseResponsesLite != nil {
+		input.UseResponsesLite = new(*input.UseResponsesLite)
+	}
 	if input.SupportsRemoteCompact != nil {
 		input.SupportsRemoteCompact = new(*input.SupportsRemoteCompact)
 	}
@@ -128,6 +134,9 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	if target.PreferWebsockets == nil && source.PreferWebsockets != nil {
 		value := *source.PreferWebsockets
 		target.PreferWebsockets = &value
+	}
+	if target.UseResponsesLite == nil && source.UseResponsesLite != nil {
+		target.UseResponsesLite = new(*source.UseResponsesLite)
 	}
 	fillInlineReasoningConfigMissing(target, source.InlineReasoning)
 	if len(target.ReasoningEfforts) == 0 && len(source.ReasoningEfforts) > 0 {
@@ -248,6 +257,9 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.PreferWebsockets != nil {
 		fields = append(fields, "prefer_websockets")
 	}
+	if spec.UseResponsesLite != nil {
+		fields = append(fields, "use_responses_lite")
+	}
 	if !agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) {
 		fields = append(fields, "inline_reasoning")
 	}
@@ -311,7 +323,8 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	if strings.TrimSpace(a.UserAgentMode) != strings.TrimSpace(b.UserAgentMode) ||
 		strings.TrimSpace(a.UserAgent) != strings.TrimSpace(b.UserAgent) ||
 		strings.TrimSpace(a.CodexVersion) != strings.TrimSpace(b.CodexVersion) ||
-		!boolPointersEqual(a.PreferWebsockets, b.PreferWebsockets) {
+		!boolPointersEqual(a.PreferWebsockets, b.PreferWebsockets) ||
+		!boolPointersEqual(a.UseResponsesLite, b.UseResponsesLite) {
 		return false
 	}
 	if !inlineReasoningConfigsEqual(a.InlineReasoning, b.InlineReasoning) {
@@ -421,6 +434,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		!spec.HasUserAgentConfig() &&
 		spec.PrivacyEnabled == nil &&
 		spec.PreferWebsockets == nil &&
+		spec.UseResponsesLite == nil &&
 		agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&

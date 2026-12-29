@@ -269,6 +269,7 @@ type ModelCapabilitySpec struct {
 	// this model. A pointer keeps an omitted value distinct from an explicit
 	// false so model-card fallbacks and provider overrides can be merged safely.
 	PreferWebsockets      *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
+	UseResponsesLite      *bool   `yaml:"use_responses_lite,omitempty" mapstructure:"use_responses_lite" json:"use_responses_lite,omitempty"`
 	MaxContextTokens      int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
 	MaxTokens             int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
 	AutoCompactRatio      float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`

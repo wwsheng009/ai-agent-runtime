@@ -77,6 +77,9 @@ func CloneModelCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig
 		prefer := *input.PreferWebsockets
 		cloned.PreferWebsockets = &prefer
 	}
+	if input.UseResponsesLite != nil {
+		cloned.UseResponsesLite = new(*input.UseResponsesLite)
+	}
 	if input.SupportsRemoteCompact != nil {
 		cloned.SupportsRemoteCompact = new(*input.SupportsRemoteCompact)
 	}

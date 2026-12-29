@@ -43,6 +43,7 @@ type codexWebSocketRoute struct {
 	config                            agentconfig.CodexWebSocketConfig
 	idle                              time.Duration
 	prewarm                           bool
+	responsesLite                     bool
 	client                            *http.Client
 	keyID                             string
 	lease                             *codexLease
@@ -101,6 +102,9 @@ func (p *ProviderWrapper) openCodexWebSocketResponse(ctx context.Context, rawURL
 }
 
 func (route codexWebSocketRoute) openWebSocket(ctx context.Context, body []byte, headers http.Header, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*http.Response, error) {
+	// The Lite switch is per response.create, not per connection. Keep the
+	// original HTTP header intact in case the upgrade falls back to SSE.
+	route.responsesLite = headers.Get(adapter.CodexResponsesLiteHeader) == "true"
 	shared, status, err := route.borrow(ctx, headers, proxy, timeout)
 	if err != nil {
 		return nil, err
@@ -138,6 +142,8 @@ func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, 
 	dialer.WriteBufferSize = 1 << 20
 	dialer.WriteBufferPool = &codexWriteBuffers
 	handshakeHeaders := cloneHTTPHeaders(headers)
+	// Applies to all handshakes, including speculative connect and prewarm.
+	handshakeHeaders.Del(adapter.CodexResponsesLiteHeader)
 	if token := route.token(); token != "" && !route.reuse {
 		handshakeHeaders.Set(codexTurnHeader, token)
 	}
@@ -245,17 +251,22 @@ func (route codexWebSocketRoute) send(ctx context.Context, shared *codexSharedCo
 		route.reportTransport(ctx, "incremental", HTTPDebugEvent{HasPreviousID: hasPreviousID})
 	}
 	payload["type"] = "response.create"
+	var token string
 	if !route.prewarm {
-		if token := route.token(); token != "" {
-			metadata, _ := payload["client_metadata"].(map[string]interface{})
-			if metadata == nil {
-				metadata = make(map[string]interface{})
-			}
-			if token != "" {
-				metadata["x-codex-turn-state"] = token
-			}
-			payload["client_metadata"] = metadata
+		token = route.token()
+	}
+	if token != "" || route.responsesLite {
+		metadata, _ := payload["client_metadata"].(map[string]interface{})
+		if metadata == nil {
+			metadata = make(map[string]interface{})
 		}
+		if token != "" {
+			metadata["x-codex-turn-state"] = token
+		}
+		if route.responsesLite {
+			metadata["ws_request_header_x_openai_internal_codex_responses_lite"] = "true"
+		}
+		payload["client_metadata"] = metadata
 	}
 	frame, err := marshalProtocolRequestBody(ctx, "codex", payload)
 	if err != nil || ctx.Err() != nil {

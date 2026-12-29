@@ -38,16 +38,18 @@ type Config struct {
 	MaxRepeatedToolCalls int           `yaml:"maxRepeatedToolCalls" json:"maxRepeatedToolCalls"`
 	// MaxRepeatedPollCalls bounds consecutive identical polling/control calls
 	// (P1-7). 0 uses the built-in default; negative disables the soft advisory.
-	MaxRepeatedPollCalls int                    `yaml:"maxRepeatedPollCalls" json:"maxRepeatedPollCalls"`
-	DefaultMaxTokens     int                    `yaml:"defaultMaxTokens" json:"defaultMaxTokens"`
-	Temperature          float64                `yaml:"temperature" json:"temperature"`
-	SystemPrompt         string                 `yaml:"systemPrompt" json:"systemPrompt"`
-	EnableMemory         bool                   `yaml:"enableMemory" json:"enableMemory"`
-	EnablePlanning       bool                   `yaml:"enablePlanning" json:"enablePlanning"`
-	EnableSelfReflect    bool                   `yaml:"enableSelfReflect" json:"enableSelfReflect"`
-	MemoryMaxSize        int                    `yaml:"memoryMaxSize" json:"memoryMaxSize"`
-	ArtifactStorePath    string                 `yaml:"artifactStorePath" json:"artifactStorePath"`
-	Options              map[string]interface{} `yaml:"options" json:"options"`
+	MaxRepeatedPollCalls int `yaml:"maxRepeatedPollCalls" json:"maxRepeatedPollCalls"`
+	DefaultMaxTokens     int `yaml:"defaultMaxTokens" json:"defaultMaxTokens"`
+	// A model-derived reservation is used for preflight, not an explicit wire cap.
+	InferredMaxTokens int                    `yaml:"-" json:"-"`
+	Temperature       float64                `yaml:"temperature" json:"temperature"`
+	SystemPrompt      string                 `yaml:"systemPrompt" json:"systemPrompt"`
+	EnableMemory      bool                   `yaml:"enableMemory" json:"enableMemory"`
+	EnablePlanning    bool                   `yaml:"enablePlanning" json:"enablePlanning"`
+	EnableSelfReflect bool                   `yaml:"enableSelfReflect" json:"enableSelfReflect"`
+	MemoryMaxSize     int                    `yaml:"memoryMaxSize" json:"memoryMaxSize"`
+	ArtifactStorePath string                 `yaml:"artifactStorePath" json:"artifactStorePath"`
+	Options           map[string]interface{} `yaml:"options" json:"options"`
 }
 
 // Agent AI Agent

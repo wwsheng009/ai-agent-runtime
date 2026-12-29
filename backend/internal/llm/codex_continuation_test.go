@@ -23,7 +23,7 @@ func incrementalConfig() agentconfig.CodexConfig {
 
 func TestBuildCodexPrewarmBodyFiltersDynamicProperties(test *testing.T) {
 	source := []byte(`{"model":"gpt-test","stream":true,"input":[{"role":"user","content":"secret"}],"client_metadata":{"thread_id":"thread","turn_id":"turn","x-codex-turn-metadata":"private"}}`)
-	body, ok := buildCodexPrewarmBody(source, true)
+	body, ok := buildCodexPrewarmBody(source, true, false)
 	require.True(test, ok)
 	var payload map[string]any
 	require.NoError(test, json.Unmarshal(body, &payload))
@@ -36,13 +36,16 @@ func TestBuildCodexPrewarmBodyFiltersDynamicProperties(test *testing.T) {
 	require.NotContains(test, metadata, "x-codex-turn-metadata")
 	require.NotContains(test, metadata, "x-codex-turn-state")
 
-	body, ok = buildCodexPrewarmBody(source, false)
+	body, ok = buildCodexPrewarmBody(source, false, false)
 	require.True(test, ok)
 	require.JSONEq(test, `{"model":"gpt-test","stream":true,"input":[],"generate":false,"client_metadata":{"request_kind":"prewarm"}}`, string(body))
-	_, ok = buildCodexPrewarmBody([]byte(`{"model":"gpt-test","stream":true,"attachments":["secret"]}`), true)
+	_, ok = buildCodexPrewarmBody([]byte(`{"model":"gpt-test","stream":true,"attachments":["secret"]}`), true, false)
 	require.False(test, ok)
-	_, ok = buildCodexPrewarmBody([]byte(`{"model":"gpt-test","stream":true,"previous_response_id":"response_1"}`), true)
+	_, ok = buildCodexPrewarmBody([]byte(`{"model":"gpt-test","stream":true,"previous_response_id":"response_1"}`), true, false)
 	require.False(test, ok)
+	body, ok = buildCodexPrewarmBody([]byte(`{"model":"test","input":[{"type":"additional_tools","tools":["private"]}],"tool_choice":{"name":"private"},"text":{"verbosity":"low","format":{"name":"private"}}}`), true, true)
+	require.True(test, ok)
+	require.JSONEq(test, `{"model":"test","input":[],"generate":false,"text":{"verbosity":"low"},"client_metadata":{"request_kind":"prewarm"}}`, string(body))
 }
 
 func continuationRequest(step int) *LLMRequest {

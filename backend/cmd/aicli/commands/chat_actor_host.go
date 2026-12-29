@@ -1832,6 +1832,9 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 		resolved := runtimellm.ResolveRequestMaxTokens(protocol, model, 0, capability, hasCapability, providerLimit)
 		if resolved.Default > 0 {
 			agentConfig.DefaultMaxTokens = resolved.Default
+			if !resolved.EnvOverride && providerLimit <= 0 {
+				agentConfig.InferredMaxTokens = resolved.Default
+			}
 		}
 	}
 	if requestedProvider != "" {

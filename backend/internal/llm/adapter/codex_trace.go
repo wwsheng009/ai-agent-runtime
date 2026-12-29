@@ -13,8 +13,7 @@ func (a *CodexAdapter) ValidateRequest(config RequestConfig) error {
 	if err := config.Identity.Validate(config.Metadata); err != nil {
 		return err
 	}
-	stripReasoningItems, _ := requestMetadataBool(config.Metadata, codexStripReasoningClientStateMetadataKey)
-	_, input := a.buildCodexInstructionsAndInput(config.Messages, stripReasoningItems)
+	_, input := a.requestInput(config)
 	return ValidateCodexToolCallTrace(input)
 }
 

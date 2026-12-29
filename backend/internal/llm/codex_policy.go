@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 )
 
 type codexKeyID struct{}
@@ -212,7 +213,8 @@ func (route codexWebSocketRoute) execute(req *http.Request, body []byte, config 
 var errCodexStartupYield = errors.New("foreground turn queued before prewarm write")
 
 func (route codexWebSocketRoute) prewarmOnce(ctx context.Context, headers http.Header, body []byte, proxy *agentconfig.ProxyConfig, timeout time.Duration, fullIdentity bool) error {
-	prewarmBody, ok := buildCodexPrewarmBody(body, fullIdentity)
+	route.responsesLite = headers.Get(adapter.CodexResponsesLiteHeader) == "true"
+	prewarmBody, ok := buildCodexPrewarmBody(body, fullIdentity, route.responsesLite)
 	if !ok {
 		return nil
 	}

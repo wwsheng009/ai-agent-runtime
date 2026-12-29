@@ -54,6 +54,7 @@ type ModelMetadata struct {
 	UserAgent              string                        `json:"user_agent,omitempty"`
 	CodexVersion           string                        `json:"codex_version,omitempty"`
 	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
+	UseResponsesLite       *bool                         `json:"use_responses_lite,omitempty"`
 	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
 	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
@@ -130,6 +131,7 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 			UserAgent:              view.UserAgent,
 			CodexVersion:           view.CodexVersion,
 			PreferWebsockets:       view.PreferWebsockets,
+			UseResponsesLite:       view.UseResponsesLite,
 			InlineReasoning:        config.CloneInlineReasoningConfig(view.InlineReasoning),
 			InputModalities:        view.InputModalities,
 			NativeTools:            view.NativeTools,

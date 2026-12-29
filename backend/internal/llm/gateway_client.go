@@ -592,12 +592,13 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 
 	// 设置请求头
 	adaptConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        protocol,
-		APIKey:      selected.KeyValue,
-		Timeout:     c.defaultTimeout,
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             protocol,
+		APIKey:           selected.KeyValue,
+		Timeout:          c.defaultTimeout,
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
 	}
 	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
@@ -856,12 +857,13 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	}
 
 	adaptConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        protocol,
-		APIKey:      selected.KeyValue,
-		Timeout:     0,
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             protocol,
+		APIKey:           selected.KeyValue,
+		Timeout:          0,
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
 	}
 	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
@@ -1201,12 +1203,13 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 
 	// 设置请求头
 	adaptConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        protocol,
-		APIKey:      selected.KeyValue,
-		Timeout:     0, // 流式请求不设超时，由 Context 控制
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             protocol,
+		APIKey:           selected.KeyValue,
+		Timeout:          0, // 流式请求不设超时，由 Context 控制
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
 	}
 	headers := ApplyModelCapabilityHeaders(adpt.BuildHeaders(adaptConfig), adapterRequest.Model, selectedProviderModelCapabilities(selected))
 	for key, value := range headers {
@@ -1530,6 +1533,9 @@ func scopeGatewayPromptCacheKey(requestBody map[string]interface{}, selected *Se
 		Protocol:     strings.ToLower(strings.TrimSpace(protocol)),
 		Model:        strings.TrimSpace(model),
 		Tools:        requestBody["tools"],
+	}
+	if scope.Protocol == "codex" {
+		scope.Tools = adapter.CodexToolDeclarations(requestBody)
 	}
 	encoded, err := json.Marshal(scope)
 	if err != nil {

@@ -63,7 +63,7 @@ func NewCodexTitleIdentity(s SessionContext, policy agentconfig.CodexConfig, tem
 	filtered := make(map[string]string, len(templates))
 	for key, value := range templates {
 		key = strings.TrimSpace(key)
-		if reservedIdentityKey(key) {
+		if reservedIdentityKey(key) || strings.EqualFold(key, CodexResponsesLiteHeader) {
 			continue
 		}
 		switch strings.ToLower(key) {

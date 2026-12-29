@@ -39,6 +39,7 @@ type ChatWebConfigModel struct {
 	UserAgent              string                        `json:"user_agent,omitempty"`
 	CodexVersion           string                        `json:"codex_version,omitempty"`
 	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
+	UseResponsesLite       *bool                         `json:"use_responses_lite,omitempty"`
 	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
 	InputModalities        []string                      `json:"input_modalities,omitempty"`
 	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
@@ -66,6 +67,7 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		UserAgent:              strings.TrimSpace(spec.UserAgent),
 		CodexVersion:           strings.TrimSpace(spec.CodexVersion),
 		PreferWebsockets:       cloneOptionalBool(spec.PreferWebsockets),
+		UseResponsesLite:       cloneOptionalBool(spec.UseResponsesLite),
 		InlineReasoning:        config.CloneInlineReasoningConfig(spec.InlineReasoning),
 		InputModalities:        append([]string(nil), spec.InputModalities...),
 		NativeTools:            spec.NativeTools,
@@ -120,6 +122,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.ReplayReasoningContent == nil &&
 		!spec.HasUserAgentConfig() &&
 		spec.PreferWebsockets == nil &&
+		spec.UseResponsesLite == nil &&
 		config.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""
 }

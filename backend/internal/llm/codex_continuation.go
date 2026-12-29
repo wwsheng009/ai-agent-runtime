@@ -57,7 +57,7 @@ func codexContinuationProperties(payload map[string]any) []byte {
 	return encoded
 }
 
-func buildCodexPrewarmBody(body []byte, fullIdentity bool) ([]byte, bool) {
+func buildCodexPrewarmBody(body []byte, fullIdentity, lite bool) ([]byte, bool) {
 	var payload map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -83,6 +83,18 @@ func buildCodexPrewarmBody(body []byte, fullIdentity bool) ([]byte, bool) {
 	}
 	prewarm["input"] = []any{}
 	prewarm["generate"] = false
+	if lite {
+		// Keep only safe scalar controls. A named choice or a structured
+		// output schema must not leak into the speculative frame.
+		if payload["tool_choice"] == "auto" {
+			prewarm["tool_choice"] = "auto"
+		}
+		text, _ := payload["text"].(map[string]any)
+		switch text["verbosity"] {
+		case "low", "medium", "high":
+			prewarm["text"] = map[string]any{"verbosity": text["verbosity"]}
+		}
+	}
 	// Legacy and headers modes need only the marker, never identity fields
 	// supplied by the request. Full identity can carry stable session data.
 	metadata := map[string]any{"request_kind": "prewarm"}

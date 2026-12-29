@@ -5064,6 +5064,7 @@ func (h *Handler) newAPIAgentWithRuntime(cfg *agent.Config, runtime *agentRuntim
 	// 模型被 4096 兜底拖入「推理烧完预算→工具参数截断→重试」的循环。
 	if cfg != nil && cfg.DefaultMaxTokens <= 0 && llmRuntime != nil {
 		cfg.DefaultMaxTokens = resolveAgentRequestMaxTokens(llmRuntime, cfg.Provider, cfg.Model)
+		cfg.InferredMaxTokens = cfg.DefaultMaxTokens
 	}
 
 	var apiAgent *agent.Agent

@@ -145,13 +145,18 @@ func NewCodexStreamState() *CodexStreamState {
 	}
 }
 
-// BuildRequest 构建请求体
-// Codex Responses API 使用 input 字段替代 messages
-// 需要将 OpenAI 格式的 messages 转换为 Codex 格式的 input 数组
-func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{} {
-	// Responses API prefers system/developer guidance in top-level instructions.
+func (a *CodexAdapter) requestInput(config RequestConfig) (string, []map[string]any) {
 	stripReasoningItems, _ := requestMetadataBool(config.Metadata, codexStripReasoningClientStateMetadataKey)
-	instructions, input := a.buildCodexInstructionsAndInput(config.Messages, stripReasoningItems)
+	if config.UseResponsesLite {
+		// Lite keeps developer instructions in input, after additional_tools.
+		return "", a.convertMessagesToCodexInputWithOptions(config.Messages, codexInputOptions{StripReasoningItems: stripReasoningItems})
+	}
+	return a.buildCodexInstructionsAndInput(config.Messages, stripReasoningItems)
+}
+
+// BuildRequest converts chat messages to a Responses request.
+func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{} {
+	instructions, input := a.requestInput(config)
 	promptCacheKey := a.resolvePromptCacheKey(config)
 
 	request := map[string]interface{}{
@@ -188,13 +193,15 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 			request["max_output_tokens"] = explicit
 		} else if config.MaxTokens > 0 {
 			request["max_output_tokens"] = config.MaxTokens
-		} else {
+		} else if !config.UseResponsesLite {
 			request["max_output_tokens"] = 4096
 		}
 	}
 
-	effort := NormalizeCodexReasoningEffort(config.ReasoningEffort)
-	if effort != "" {
+	applyCodexResponseTextFormat(request, config)
+	if config.UseResponsesLite {
+		applyCodexLiteControls(request, config)
+	} else if effort := NormalizeCodexReasoningEffort(config.ReasoningEffort); effort != "" {
 		request["reasoning"] = map[string]interface{}{
 			"effort":  effort,
 			"summary": "auto",
@@ -202,28 +209,30 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 		request["include"] = []string{"reasoning.encrypted_content"}
 	}
 
-	// 添加 Function Call
-	if config.Functions != nil {
-		// Functions already contains the session-frozen, protocol-converted tool
-		// surface. Do not inject, filter, or reorder tools again in the adapter.
-		tools := mergeCodexTools(config.Functions)
-		if len(tools) > 0 {
+	// Only project the frozen tool surface; never inject additional callables.
+	tools := mergeCodexTools(config.Functions)
+	if len(tools) > 0 {
+		if config.UseResponsesLite {
+			declaration := map[string]any{
+				"type": "additional_tools", "role": "developer", "tools": codexLiteTools(tools),
+			}
+			request["input"] = append([]map[string]any{declaration}, input...)
+		} else {
 			request["tools"] = tools
-			if config.ToolChoice != nil {
-				request["tool_choice"] = normalizeCodexToolChoice(config.ToolChoice)
-			} else {
-				request["tool_choice"] = "auto"
-			}
-			if parallel, ok := requestMetadataBool(config.Metadata, "parallel_tool_calls"); ok {
-				request["parallel_tool_calls"] = parallel
-			}
-			if codexToolsContainType(tools, codexImageGenerationToolType) {
-				request["parallel_tool_calls"] = false
-			}
+		}
+	}
+	if len(tools) > 0 || config.UseResponsesLite {
+		request["tool_choice"] = "auto"
+		if config.ToolChoice != nil {
+			request["tool_choice"] = normalizeCodexToolChoice(config.ToolChoice)
+		}
+		if config.UseResponsesLite || codexToolsContainType(tools, codexImageGenerationToolType) {
+			request["parallel_tool_calls"] = false
+		} else if parallel, ok := requestMetadataBool(config.Metadata, "parallel_tool_calls"); ok {
+			request["parallel_tool_calls"] = parallel
 		}
 	}
 
-	applyCodexResponseTextFormat(request, config)
 	applyCodexSamplingParams(request, config)
 	applyCodexStreamOptions(request, config)
 	applyCodexStop(request, config)
@@ -390,6 +399,9 @@ func applyCodexTruncation(request map[string]interface{}, config RequestConfig) 
 // 行为一致:不覆盖已存在的键,便于调用方透传官方 SDK 未建模的扩展字段。
 func applyCodexExtraBody(request map[string]interface{}, config RequestConfig) {
 	extraBody, _ := openAICompatibleMetadataObject(config.Metadata, "extra_body")
+	if config.UseResponsesLite {
+		extraBody = codexLiteExtraBody(extraBody)
+	}
 	if config.Identity.full {
 		config.Identity.applyBody(request, extraBody, config.Metadata[codexResponseMetadataKey])
 		for key, value := range extraBody {
@@ -786,7 +798,9 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 		}
 	}
 
-	return deduplicateExactCodexToolTrace(input)
+	// Compare original results before masking, so two conflicting outputs
+	// cannot become an apparently identical replay.
+	return redactCodexToolReferences(deduplicateExactCodexToolTrace(input))
 }
 
 // deduplicateExactCodexToolTrace removes byte-equivalent replay copies of a
@@ -917,6 +931,8 @@ func codexToolNameForCallID(kinds map[string]string, callID string) string {
 	return strings.TrimSpace(kinds[strings.TrimSpace(callID)+"#name"])
 }
 
+const CodexResponsesLiteHeader = "X-OpenAI-Internal-Codex-Responses-Lite"
+
 // BuildHeaders 构建请求头
 func (a *CodexAdapter) BuildHeaders(cfg AdapterConfig) map[string]string {
 	headers := map[string]string{
@@ -929,12 +945,18 @@ func (a *CodexAdapter) BuildHeaders(cfg AdapterConfig) map[string]string {
 		headers["Session-Id"] = key
 	}
 	if cfg.Identity.thread != "" || cfg.Identity.headers != nil {
-		return cfg.Identity.buildHeaders(headers)
+		headers = cfg.Identity.buildHeaders(headers)
+	} else {
+		if thread := getHeaderValueCaseInsensitive(cfg.Headers, "Thread-Id"); validCodexHeaderID(thread) {
+			headers["X-Client-Request-Id"] = thread
+		}
+		headers = mergeHeaderMaps(headers, cfg.Headers)
 	}
-	if thread := getHeaderValueCaseInsensitive(cfg.Headers, "Thread-Id"); validCodexHeaderID(thread) {
-		headers["X-Client-Request-Id"] = thread
+	// An empty prewarm or tool-free Lite turn has no additional_tools item.
+	if cfg.RequestBody["tools"] == nil && (cfg.UseResponsesLite || CodexToolDeclarations(cfg.RequestBody) != nil) {
+		setHeaderValueCaseInsensitive(headers, CodexResponsesLiteHeader, "true")
 	}
-	return mergeHeaderMaps(headers, cfg.Headers)
+	return headers
 }
 
 func validCodexHeaderID(value string) bool {

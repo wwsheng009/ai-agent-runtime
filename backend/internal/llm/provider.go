@@ -687,13 +687,14 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 
 	// 设置请求头
 	adapterConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        p.config.Type,
-		APIKey:      p.config.APIKey,
-		Timeout:     p.config.Timeout,
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
-		Headers:     p.config.Headers,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             p.config.Type,
+		APIKey:           p.config.APIKey,
+		Timeout:          p.config.Timeout,
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
+		Headers:          p.config.Headers,
 	}
 	headers := ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
@@ -958,13 +959,14 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 
 	// 设置请求头
 	adapterConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        p.config.Type,
-		APIKey:      p.config.APIKey,
-		Timeout:     p.config.Timeout,
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
-		Headers:     p.config.Headers,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             p.config.Type,
+		APIKey:           p.config.APIKey,
+		Timeout:          p.config.Timeout,
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
+		Headers:          p.config.Headers,
 	}
 	headers := ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities())
 	for key, value := range headers {
@@ -1553,13 +1555,14 @@ func (p *ProviderWrapper) buildStreamingBody(ctx context.Context, chatReq ChatRe
 		return adapter.RequestConfig{}, nil, nil, nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
 	adapterConfig := adapter.AdapterConfig{
-		Identity:    adapterRequest.Identity,
-		Type:        p.config.Type,
-		APIKey:      p.config.APIKey,
-		Timeout:     p.config.Timeout,
-		Model:       adapterRequest.Model,
-		RequestBody: requestBody,
-		Headers:     p.config.Headers,
+		UseResponsesLite: adapterRequest.UseResponsesLite,
+		Identity:         adapterRequest.Identity,
+		Type:             p.config.Type,
+		APIKey:           p.config.APIKey,
+		Timeout:          p.config.Timeout,
+		Model:            adapterRequest.Model,
+		RequestBody:      requestBody,
+		Headers:          p.config.Headers,
 	}
 	return adapterRequest, requestBody, bodyBytes, ApplyModelCapabilityHeaders(p.adapter.BuildHeaders(adapterConfig), adapterRequest.Model, p.modelCapabilities()), nil
 }

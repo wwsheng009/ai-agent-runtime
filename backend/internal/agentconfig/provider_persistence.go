@@ -575,6 +575,9 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	if spec.PreferWebsockets != nil {
 		upsertYAMLMappingValue(node, "prefer_websockets", boolYAMLNode(*spec.PreferWebsockets))
 	}
+	if spec.UseResponsesLite != nil {
+		upsertYAMLMappingValue(node, "use_responses_lite", boolYAMLNode(*spec.UseResponsesLite))
+	}
 	if !InlineReasoningConfigIsEmpty(spec.InlineReasoning) {
 		inlineNode := &yaml.Node{Kind: yaml.MappingNode}
 		if mode := strings.ToLower(strings.TrimSpace(spec.InlineReasoning.Mode)); mode != "" {
@@ -628,6 +631,7 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		!spec.HasUserAgentConfig() &&
 		spec.PrivacyEnabled == nil &&
 		spec.PreferWebsockets == nil &&
+		spec.UseResponsesLite == nil &&
 		InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&
 		len(spec.ReasoningEffortBudgets) == 0 &&

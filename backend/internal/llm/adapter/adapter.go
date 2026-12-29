@@ -11,6 +11,7 @@ import (
 // RequestConfig 请求配置
 type RequestConfig struct {
 	Identity               CodexIdentityMetadata `json:"-"`
+	UseResponsesLite       bool                  `json:"-"`
 	Model                  string
 	Messages               []map[string]interface{} // 支持复杂消息格式（Function Call 等）
 	Stream                 bool
@@ -29,13 +30,14 @@ type RequestConfig struct {
 
 // AdapterConfig 适配器配置
 type AdapterConfig struct {
-	Identity    CodexIdentityMetadata  `json:"-"`
-	Type        string                 // provider 类型
-	APIKey      string                 // API key
-	Timeout     time.Duration          // 请求超时
-	Model       string                 // 最终发送到上游的模型
-	RequestBody map[string]interface{} // 已构建的请求体，用于 header 派生逻辑
-	Headers     map[string]string      // 调用方附加的自定义 headers
+	UseResponsesLite bool                   `json:"-"`
+	Identity         CodexIdentityMetadata  `json:"-"`
+	Type             string                 // provider 类型
+	APIKey           string                 // API key
+	Timeout          time.Duration          // 请求超时
+	Model            string                 // 最终发送到上游的模型
+	RequestBody      map[string]interface{} // 已构建的请求体，用于 header 派生逻辑
+	Headers          map[string]string      // 调用方附加的自定义 headers
 }
 
 // StreamCallbacks 统一流式增量回调。

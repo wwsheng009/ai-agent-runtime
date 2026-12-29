@@ -2,11 +2,13 @@ package llm
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/modelcard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -36,6 +38,39 @@ type providerAdapterRequestInput struct {
 	MaxTokens              int
 	Temperature            float64
 	Timeout                time.Duration
+}
+
+// Older providers may not have persisted the wire capabilities yet. Never
+// import tools or change routing when looking up Responses defaults.
+var codexModelCards = sync.OnceValue(func() *modelcard.Catalog {
+	catalog, _, _ := modelcard.LoadSources([]modelcard.Source{modelcard.BuiltinSource()}, false)
+	return catalog
+})
+
+// ConfigureCodexResponses is shared by runtime, gateway and direct CLI turns.
+// A local output reservation is not a request to limit Responses generation.
+func ConfigureCodexResponses(config *adapter.RequestConfig, spec agentconfig.ModelCapabilitySpec, supportsMax *bool, implicitBudget bool) {
+	if supportsMax != nil && !*supportsMax {
+		if config.Metadata == nil {
+			config.Metadata = make(map[string]any)
+		}
+		config.Metadata[codexSupportsMaxOutputTokensMetadataKey] = false
+	}
+	lite := spec.UseResponsesLite
+	if lite == nil {
+		card, _ := codexModelCards().Resolve(modelcard.Context{RuntimeProtocol: "codex"}, config.Model)
+		lite = card.UseResponsesLite
+	}
+	config.UseResponsesLite = lite != nil && *lite
+	if !config.UseResponsesLite {
+		return
+	}
+	if strings.TrimSpace(config.ReasoningEffort) == "" {
+		config.ReasoningEffort = strings.TrimSpace(spec.DefaultReasoningEffort)
+	}
+	if implicitBudget && supportsMax == nil && config.Metadata[codexSupportsMaxOutputTokensMetadataKey] == nil {
+		config.MaxTokens = 0
+	}
 }
 
 func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.RequestConfig {
@@ -134,11 +169,18 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 	// and leave max_tokens absent from the wire request. An explicit positive
 	// budget still wins over the omit flag.
 	maxTokens := 0
+	reservation, _ := metadata[MetadataKeyOutputReservation].(int)
+	implicitBudget := isTitle
+	if reservation > 0 && reservation == input.MaxTokens {
+		_, envOverride := readMaxOutputTokensEnv()
+		implicitBudget = !envOverride
+	}
 	if input.MaxTokens > 0 || !metadataOmitsMaxTokens(metadata) {
 		maxTokens = CapRequestMaxTokens(input.Protocol, input.Model, input.MaxTokens, capability, hasCapability, 0)
 		if maxTokens <= 0 {
 			resolved := ResolveRequestMaxTokens(input.Protocol, input.Model, 0, capability, hasCapability, 0)
 			maxTokens = resolved.Default
+			implicitBudget = !resolved.EnvOverride
 		}
 	}
 
@@ -149,7 +191,7 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		input.HeaderContext.Provider, input.HeaderContext.Model = input.ProviderName, input.Model
 		identity = adapter.NewCodexIdentity(input.Session, input.Codex, input.Templates, input.HeaderContext)
 	}
-	return adapter.RequestConfig{
+	config := adapter.RequestConfig{
 		Identity:               identity,
 		Model:                  input.Model,
 		Messages:               messages,
@@ -166,6 +208,10 @@ func buildProviderAdapterRequest(input providerAdapterRequestInput) adapter.Requ
 		Timeout:                input.Timeout,
 		Metadata:               metadata,
 	}
+	if protocol == "codex" {
+		ConfigureCodexResponses(&config, capability, input.SupportsMaxOutputTokens, implicitBudget)
+	}
+	return config
 }
 
 const defaultClaudeMaxOutputTokens = 128000

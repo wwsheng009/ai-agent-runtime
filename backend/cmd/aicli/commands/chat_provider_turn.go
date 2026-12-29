@@ -116,6 +116,7 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	headerConfig := adapterAdapterConfig(route)
 	if route.Adapter.Name() == "codex" {
 		headerConfig.Identity = config.Identity
+		headerConfig.UseResponsesLite = config.UseResponsesLite
 		headerConfig.RequestBody = requestBody
 	}
 	headers := route.Adapter.BuildHeaders(headerConfig)
@@ -424,28 +425,11 @@ func hasIncompleteToolCallMarkup(content string) bool {
 	return !strings.Contains(content, "</tool_call>")
 }
 
-func resolveMaxTokens(session *ChatSession) int {
-	if session == nil {
-		return runtimellm.CappedDefaultMaxTokens
-	}
-	protocol := session.Provider.GetProtocol()
-	model := strings.TrimSpace(session.Model)
-	providerLimit := session.Provider.GetMaxTokensLimit()
-	capability, hasCapability := reasoningEffortCapabilityForRequest(session)
-	// Prefer an explicit session override when present; otherwise use the
-	// Claude Code-style capped model default instead of the full provider ceiling.
-	resolved := runtimellm.ResolveRequestMaxTokens(protocol, model, 0, capability, hasCapability, providerLimit)
-	if resolved.Default > 0 {
-		return resolved.Default
-	}
-	if providerLimit > 0 {
-		return minInt(providerLimit, runtimellm.CappedDefaultMaxTokens)
-	}
-	return runtimellm.CappedDefaultMaxTokens
-}
-
 func adapterRequestConfig(session *ChatSession, messages []map[string]interface{}, req runtimechatcore.ProviderTurnRequest) adapter.RequestConfig {
 	reasoningCapability, hasCapability := reasoningEffortCapabilityForRequest(session)
+	protocol := session.Provider.GetProtocol()
+	providerLimit := session.Provider.GetMaxTokensLimit()
+	budget := runtimellm.ResolveRequestMaxTokens(protocol, session.Model, 0, reasoningCapability, hasCapability, providerLimit)
 	reasoningModel := reasoningCapability.ReasoningModel
 	if session.Adapter != nil {
 		reasoningModel = reasoningModel || session.Adapter.IsReasoningModel(session.Model)
@@ -456,7 +440,7 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 		Model:                  session.Model,
 		Messages:               messages,
 		Stream:                 req.Stream,
-		MaxTokens:              resolveMaxTokens(session),
+		MaxTokens:              budget.Default,
 		ReasoningEffort:        requestReasoningEffort,
 		ReasoningModel:         reasoningModel,
 		ReasoningEffortBudgets: nil,
@@ -507,28 +491,14 @@ func adapterRequestConfig(session *ChatSession, messages []map[string]interface{
 	if session.FastMode && chatSessionSupportsFastMode(session) {
 		config.Metadata["service_tier"] = codexServiceTierPriority
 	}
-	if defs := req.Tools; len(defs) > 0 {
-		if strings.EqualFold(strings.TrimSpace(session.Provider.GetProtocol()), "codex") {
-			config.Functions = runtimellm.BuildToolDefinitionsForRequest(
-				defs,
-				session.Provider.GetProtocol(),
-				session.Model,
-				session.Provider.ModelCapabilities,
-				false,
-			)
-		} else {
-			catalog := ensureFunctionCatalog(session)
-			builder := catalog.Builder(session.Provider.GetProtocol())
-			config.Functions = builder.BuildFunctions(toolDefinitionsToSchemas(defs))
-		}
-	} else if strings.EqualFold(strings.TrimSpace(session.Provider.GetProtocol()), "codex") {
-		config.Functions = runtimellm.BuildToolDefinitionsForRequest(
-			nil,
-			session.Provider.GetProtocol(),
-			session.Model,
-			session.Provider.ModelCapabilities,
-			false,
-		)
+	if strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		cards := chatSessionModelCapabilities(session)
+		spec, _ := runtimellm.ResolveModelCapabilitySpec(session.Model, cards)
+		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, !budget.EnvOverride && providerLimit <= 0)
+		config.Functions = runtimellm.BuildToolDefinitionsForRequest(req.Tools, protocol, session.Model, cards, false)
+	} else if len(req.Tools) > 0 {
+		builder := ensureFunctionCatalog(session).Builder(protocol)
+		config.Functions = builder.BuildFunctions(toolDefinitionsToSchemas(req.Tools))
 	}
 	return config
 }
