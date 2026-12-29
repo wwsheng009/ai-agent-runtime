@@ -106,6 +106,8 @@ export function useConfigEditorState() {
     switch (modeValue) {
       case "providers":
         return t("editor.counts.providers", { count: providers.length });
+      case "privacy":
+        return "";
       case "agentRouting":
         return getAgentRoutingStatusLabel();
       case "agentExecution":
@@ -213,6 +215,8 @@ export function useConfigEditorState() {
     switch (modeValue) {
       case "providers":
         return t("editor.summary.providers");
+      case "privacy":
+        return t("editor.providers.privacy.globalHint");
       case "agentRouting":
         return t("editor.summary.agentRouting");
       case "agentExecution":

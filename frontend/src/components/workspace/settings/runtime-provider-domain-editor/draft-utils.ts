@@ -8,6 +8,7 @@ import {
 import { type ProviderDraftInput } from "../runtime-provider-domain-form-utils";
 import { readRuntimeProxyConfig } from "../runtime-proxy-domain-utils";
 import { providerModelDraftsFromRecord } from "./model-capability-draft";
+import { readPrivacy } from "./privacy-draft";
 
 export function providerSearchText(provider: RuntimeProviderSummary): string {
   return [
@@ -42,6 +43,7 @@ export const KNOWN_PROVIDER_KEYS = new Set([
   "headers",
   "model_mappings",
   "model_capabilities",
+  "privacy",
   "session_title",
   "proxy",
   "site_type",
@@ -96,6 +98,7 @@ export function createProviderDraftInput(
       proxyNoProxy: "",
       headersJson: JSON.stringify(defaults.headers ?? {}, null, 2),
       modelCapabilityDrafts: {},
+      privacy: readPrivacy(null),
       sessionTitle: { enabled: true, model: "" },
       modelMappingsJson: JSON.stringify(defaults.model_mappings ?? {}, null, 2),
       extraJson: "{}",
@@ -120,6 +123,7 @@ export function createProviderDraftInput(
   return {
     name: provider.name,
     enabled: provider.enabled,
+    privacy: readPrivacy(provider.raw.privacy),
     sessionTitle: {
       enabled: title.enabled !== false,
       model: typeof title.model === "string" ? title.model : "",

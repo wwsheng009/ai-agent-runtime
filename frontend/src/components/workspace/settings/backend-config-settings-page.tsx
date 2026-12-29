@@ -29,6 +29,7 @@ import { ConfigUnsavedBar } from "./backend-config-settings-page/sections/unsave
 import { ConfigDraftValidationPanel } from "./backend-config-settings-page/sections/validation-panel";
 
 import { ProvidersModeSection } from "./backend-config-settings-page/sections/modes/providers";
+import { PrivacyModeSection } from "./backend-config-settings-page/sections/modes/privacy";
 import { AgentRoutingModeSection } from "./backend-config-settings-page/sections/modes/agentRouting";
 import { ShellModeSection } from "./backend-config-settings-page/sections/modes/shell";
 import { ProviderGroupsModeSection } from "./backend-config-settings-page/sections/modes/providerGroups";
@@ -81,6 +82,7 @@ export function BackendConfigSettingsPage() {
             <ConfigDraftValidationPanel core={core} />
             {core.mode === "agentExecution" ? <AgentMaxStepsPolicyCard /> : null}
             {core.mode === "connectors" ? <ConnectorsPage embedded /> : null}
+            {core.mode === "privacy" && !core.configUnavailable ? <PrivacyModeSection core={core} /> : null}
             {core.mode === "providers" ? (
               <ProvidersModeSection core={core} domain={providersDomain} />
             ) : null}

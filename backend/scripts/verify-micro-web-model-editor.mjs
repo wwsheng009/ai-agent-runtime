@@ -58,12 +58,13 @@ const snapshot = {
   providers: [
     {
       name: "alpha", protocol: "openai", enabled: true,
+      privacy: { inherit_rules: false, rules: [{ kind: "literal", pattern: " <private> ", replacement: "safe" }] },
       base_url: "https://api.example.com", api_path: "/v1/chat/completions",
       forward_url: "", default_model: "m-a",
       supported_models: ["m-a", "m-b", "m-c"],
       models: [
         {
-          name: "m-a", user_agent: "saved-model-agent/1", prefer_websockets: true,
+          name: "m-a", user_agent: "saved-model-agent/1", prefer_websockets: true, privacy_enabled: true,
           reasoning_model: true, reasoning_efforts: ["low", "high"],
           reasoning_effort_budgets: { high: 16000 }, default_reasoning_effort: "high",
           compact_reasoning_effort: "low", max_context_tokens: 200000, max_tokens: 32000,
@@ -170,6 +171,17 @@ check("unconfigured model inherits without editable UA",
   field("m-b", "user_agent").disabled && field("m-b", "codex_version").disabled);
 check("Codex mode and version echoed", field("m-c", "user_agent_mode").value === "codex" &&
   field("m-c", "codex_version").value === "0.170.0" && field("m-c", "user_agent").disabled);
+check("privacy override echoed", field("m-a", "privacy_enabled").value === "true");
+check("privacy inherits by default", field("m-b", "privacy_enabled").value === "");
+const privacyList = document.getElementById("cfg-privacy-rules");
+check("literal rule echoed as text", privacyList.querySelector("[data-pattern]").value === " <private> ");
+document.getElementById("cfg-privacy-add").click();
+privacyList.lastElementChild.querySelector("[data-kind]").value = "regex";
+privacyList.lastElementChild.querySelector("[data-pattern]").value = "EMP-[0-9]+";
+privacyList.lastElementChild.querySelector("[data-up]").click();
+document.getElementById("cfg-privacy-add").click();
+privacyList.lastElementChild.querySelector("[data-delete]").click();
+field("m-c", "privacy_enabled").value = "false";
 check("Codex WebSocket enabled echoed", field("m-a", "prefer_websockets").value === "true", field("m-a", "prefer_websockets").value);
 check("Codex WebSocket false echoed", field("m-c", "prefer_websockets").value === "false", field("m-c", "prefer_websockets").value);
 check("Codex WebSocket unset echoed", field("m-b", "prefer_websockets").value === "", field("m-b", "prefer_websockets").value);
@@ -273,6 +285,11 @@ nativeMode = "off";
 check("save issued", lastSaveBody !== null, "no POST");
 if (lastSaveBody) {
   const caps = lastSaveBody.model_capabilities;
+  check("ordered redaction rules saved", JSON.stringify(lastSaveBody.privacy) === JSON.stringify({
+    inherit_rules: false, rules: [{ kind: "regex", pattern: "EMP-[0-9]+", replacement: "" }, ...snapshot.providers[0].privacy.rules]
+  }), lastSaveBody.privacy);
+  check("privacy overrides saved", caps["m-a"].privacy_enabled === true &&
+    caps["m-b"].privacy_enabled === null && caps["m-c"].privacy_enabled === false);
   const search = caps["m-a"].native_tools.web_search;
   check("native search enabled and protocol preserved", search.enabled && search.supported && search.protocol === "responses", search);
   check("model_capabilities payload used", !!caps && !lastSaveBody.reasoning, Object.keys(lastSaveBody));

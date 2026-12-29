@@ -1,4 +1,6 @@
+import { i18n } from "@/i18n";
 import type { ProviderAccountCache } from "@/types/runtime";
+import type { PrivacyDraft } from "./runtime-provider-domain-editor/privacy-draft";
 
 import {
   isConfigRecord,
@@ -28,6 +30,7 @@ export type ProviderDraftInput = {
   headersJson: string;
   /** 每模型能力草稿（model_capabilities.<model> 的编辑态），保存时按非空字段序列化。 */
   modelCapabilityDrafts: Record<string, ProviderModelDraft>;
+  privacy: PrivacyDraft;
   sessionTitle: { enabled: boolean; model: string };
   modelMappingsJson: string;
   name: string;
@@ -101,9 +104,21 @@ export function buildProviderRecordFromDraft(
       };
     }
   }
+  if (draft.privacy.inherit_rules === false) {
+    const missing = draft.privacy.rules.findIndex((rule) => !rule.pattern);
+    if (missing >= 0) {
+      return {
+        error: i18n.t("runtimeConfig:editor.providers.privacy.missing", { number: String(missing + 1) }),
+        record: null,
+      };
+    }
+  }
   const modelCapabilities = buildProviderModelCapabilitiesRecord(
     draft.modelCapabilityDrafts,
   );
+  const privacy = draft.privacy.inherit_rules === false
+    ? { inherit_rules: false, rules: draft.privacy.rules }
+    : undefined;
 
   return {
     error: null,
@@ -116,6 +131,7 @@ export function buildProviderRecordFromDraft(
             ...(draft.sessionTitle.model.trim() ? { model: draft.sessionTitle.model.trim() } : {}),
           } }
         : {}),
+      ...(privacy ? { privacy } : {}),
       protocol: draft.protocol.trim(),
       base_url: draft.baseUrl.trim(),
       api_path: draft.apiPath.trim(),

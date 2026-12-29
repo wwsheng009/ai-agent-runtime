@@ -1701,6 +1701,7 @@ func buildSkillsProviderConfigs(cfg *config.Config) map[string]*runtimellm.Provi
 
 		providerConfigs[name] = &runtimellm.ProviderConfig{
 			SessionTitle:          provider.SessionTitle,
+			Privacy:               provider.Privacy.Effective(cfg.Providers.Privacy),
 			Type:                  providerType,
 			APIKey:                provider.GetAPIKey(),
 			BaseURL:               provider.BaseURL,

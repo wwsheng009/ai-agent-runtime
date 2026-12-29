@@ -71,6 +71,7 @@ export const zhRuntimeConfigEditorShell = {
     blocked: "草稿有 {{count}} 个结构错误，已阻断写入；请先修正再保存或预览。",
     rootNotMapping: "根节点必须是映射（对象），当前是其他类型。",
     providersNotMapping: "providers 段必须是映射。",
+    privacyPatternRequired: "请填写全局脱敏规则 {{number}} 的匹配内容，或删除该规则。",
     providersItemsNotMapping: "providers.items 必须是「provider 名 → 配置」的映射。",
     providerNotMapping: "provider「{{name}}」的配置必须是映射。",
     providerFieldNotString: "字段「{{field}}」必须是字符串。",

@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -108,7 +109,7 @@ func parseSessionTitle(text string) string {
 
 // No turn context: a completed turn cancels its context, and its callbacks,
 // tool surface, project memory, response chain and trace belong to chat only.
-func (task *sessionTitleTask) start(protocol, model string, call func(context.Context, *LLMRequest) (*LLMResponse, error)) {
+func (task *sessionTitleTask) start(protocol, model string, call func(context.Context, *LLMRequest) (*LLMResponse, error), policies ...privacy.Config) {
 	if model == "" {
 		return
 	}
@@ -120,7 +121,15 @@ func (task *sessionTitleTask) start(protocol, model string, call func(context.Co
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		response, err := call(ctx, newTitleRequest(protocol, model, task.prompt))
+		// Redact before truncation: clipping a token can defeat the rule
+		// matching it. A model override must not weaken the chat policy.
+		input := map[string]any{"input": task.prompt}
+		for _, policy := range policies {
+			if err := policy.RedactMessages(input); err != nil {
+				return
+			}
+		}
+		response, err := call(ctx, newTitleRequest(protocol, model, input["input"].(string)))
 		if err != nil || response == nil || len(response.ToolCalls) != 0 || ctx.Err() != nil {
 			return
 		}
@@ -134,7 +143,7 @@ func (p *ProviderWrapper) startSessionTitle(ctx context.Context, req *LLMRequest
 	if task := takeSessionTitle(ctx, req); task != nil {
 		// Keep the requested alias so the provider applies its mapping exactly once.
 		model := sessionTitleModel(p.config.SessionTitle, cmp.Or(req.Model, p.config.DefaultModel))
-		task.start(p.config.Type, model, p.Call)
+		task.start(p.config.Type, model, p.Call, p.messagePrivacy(req.Model, p.resolveModel(req.Model)), p.messagePrivacy(model, p.resolveModel(model)))
 	}
 }
 
@@ -164,5 +173,6 @@ func (c *GatewayClient) startSessionTitle(ctx context.Context, req *LLMRequest, 
 	}
 	task.start(resource.Type, model, func(ctx context.Context, title *LLMRequest) (*LLMResponse, error) {
 		return c.callProvider(ctx, &route, model, title)
-	})
+	}, gatewayMessagePrivacy(selected, current, resolveGatewaySelectedModel(selected, current)),
+		gatewayMessagePrivacy(&route, model, resolveGatewaySelectedModel(&route, model)))
 }

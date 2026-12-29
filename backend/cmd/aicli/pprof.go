@@ -597,6 +597,7 @@ func registerChatWebRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersAutoImportPath, commands.HandleChatWebAPIConfigProvidersAutoImport)
 	mux.HandleFunc(commands.ChatWebAPIConfigChatPath, commands.HandleChatWebAPIConfigChat)
 	mux.HandleFunc(commands.ChatWebAPIConfigMemoryPath, commands.HandleChatWebAPIConfigMemory)
+	mux.HandleFunc(commands.ChatWebAPIConfigPrivacyPath, commands.HandleChatWebAPIConfigPrivacy)
 	mux.Handle("/web/api/config/web-search", http.NewCrossOriginProtection().Handler(searchconfig.Handler(http.MethodPost)))
 	// /web/api/export 会话导出下载：内容与 /export、`aicli export` 同源
 	//（同一份格式归一化与写出实现），供顶部菜单栏「文件 → 导出会话」直接下载。

@@ -51,6 +51,7 @@
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-schedule">任务页签</button>
         <button class="menu-item" type="button" role="menuitem" data-menu-action="tab-log">日志页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-config">配置页签</button>
+        <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-privacy">隐私/脱敏</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-memory">记忆页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-connectors">机器人页签</button>
         <button class="menu-item mobile-only" type="button" role="menuitem" data-menu-action="tab-cache">缓存分析页签</button>
@@ -194,6 +195,7 @@
       <button class="tab-btn" id="tab-schedule-btn" type="button" title="自动化任务：跨会话定时提醒目录（/web/api/schedule/*，与 frontend 面板、TUI /schedule 同源）">任务</button>
       <button class="tab-btn" id="tab-log-btn" type="button">日志</button>
       <button class="tab-btn" id="tab-config-btn" type="button" title="provider / model / reasoning effort 配置管理">配置</button>
+      <button class="tab-btn" id="tab-privacy-btn" type="button">隐私/脱敏</button>
       <button class="tab-btn" id="tab-memory-btn" type="button" title="项目记忆：记忆列表 / 项目摘要 / 抽取模型配置（/web/api/memory，与 TUI /memory 同源）">记忆</button>
       <button class="tab-btn" id="tab-connectors-btn" type="button" title="IM 连接器（飞书 / QQ / 微信 / Telegram）：配置 / 启停 / 扫码登录 / 日志（与 /api/connectors 同源）">机器人</button>
       <button class="tab-btn" id="tab-cache-btn" type="button" title="LLM 请求与缓存分析（cache.analytics.v1，含 reasoning effort）">缓存</button>
@@ -923,6 +925,24 @@
       <div id="event-log"></div>
     </div>
 
+    <div id="tab-privacy" class="tab-panel">
+      <form class="config-section" id="global-privacy-form" autocomplete="off">
+        <div class="config-section-title">全局隐私/脱敏</div>
+        <p class="cfg-hint">全局开关开启时默认对所有 Provider 生效；关闭时仅显式开启的模型生效。Provider 只选择继承全局规则或使用本地规则，模型开关优先。预置规则匹配消息中的 Bearer、skey、API Key 和 sk- 密钥，实际请求认证头保持不变。</p>
+        <fieldset class="config-form-block cfg-privacy" id="global-privacy-fields" disabled>
+          <div class="cfg-label-row">
+            <label><input id="global-privacy-enabled" type="checkbox"> 全局开关：默认对所有 Provider 启用脱敏</label>
+            <button type="button" id="global-privacy-add" class="cfg-btn">添加规则</button>
+            <button type="button" id="global-privacy-restore" class="cfg-btn">恢复预置规则</button>
+          </div>
+          <p class="cfg-hint">规则从上到下执行，留空替换内容将生成编号占位符。规则明文保存，建议用正则匹配敏感值。</p>
+          <div id="global-privacy-rules"></div>
+          <p class="cfg-hint" id="global-privacy-empty">尚无规则。开启后也不会替换任何内容。</p>
+          <button type="submit" class="cfg-btn primary-btn">保存全局配置</button>
+        </fieldset>
+        <span id="global-privacy-status" class="cfg-status" role="status"></span>
+      </form>
+    </div>
     <div id="tab-config" class="tab-panel">
       <div class="config-toolbar">
         <h2 class="config-title">配置管理</h2>
@@ -1213,6 +1233,23 @@
                 </div>
                 <p class="cfg-hint" id="cfg-title-cost">每个新会话会用首条消息额外请求一次此供应商，可能产生费用。</p>
                 <p class="cfg-hint" id="cfg-title-hint">留空时使用当前会话的模型，也可选择或输入此供应商的其他模型。</p>
+              </section>
+              <section class="config-form-block cfg-privacy" aria-label="隐私/脱敏">
+                <div class="cfg-label-row">
+                  <strong>隐私/脱敏</strong>
+                  <label><input id="cfg-privacy-inherit" type="checkbox"> 继承全局规则</label>
+                </div>
+                <p class="cfg-hint">这里只决定规则来源：勾选后使用全局「隐私/脱敏」页签的规则，取消勾选则使用下方本地规则。是否启用由全局开关和模型开关决定：全局开启时默认对所有 Provider 生效。</p>
+                <fieldset id="cfg-privacy-local">
+                <div class="cfg-label-row">
+                  <span class="cfg-hint">本地规则（未继承全局规则时生效）</span>
+                  <button type="button" id="cfg-privacy-add" class="cfg-btn">添加规则</button>
+                </div>
+                <p class="cfg-hint">可在下方模型编辑器中单独开启或关闭。仅处理发往模型的文本，包括系统指令、历史、工具参数和结果。本地历史保留原文。</p>
+                <p class="cfg-hint">规则按顺序执行，替换内容按原文写入。留空会生成 [PRIVATE_1] 等占位符，同一请求中相同内容共用编号。规则明文保存，建议用正则匹配敏感值。</p>
+                <div id="cfg-privacy-rules"></div>
+                <p class="cfg-hint" id="cfg-privacy-empty">尚无规则。开启后也不会替换任何内容。</p>
+                </fieldset>
               </section>
               <div class="config-form-block">
                 <div class="cfg-label">Headers（providers.items.&lt;name&gt;.headers）</div>

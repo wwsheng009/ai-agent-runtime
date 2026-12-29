@@ -8,6 +8,10 @@ import (
 
 func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	var merged agentconfig.ModelCapabilitySpec
+	// Outbound privacy is local policy, never a capability advertised by a model.
+	if existing.PrivacyEnabled != nil {
+		merged.PrivacyEnabled = new(*existing.PrivacyEnabled)
+	}
 	fillCapabilityMissing(&merged, existing)
 	fillCapabilityMissing(&merged, remote)
 	fillCapabilityMissing(&merged, card)
@@ -18,6 +22,7 @@ func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilityS
 // MergeCapabilityPreferCard makes card-managed fields authoritative, then keeps
 // any remaining provider-local fields that the card does not set.
 func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	card.PrivacyEnabled = existing.PrivacyEnabled
 	// Refresh may discover support, but must not undo a local opt-out.
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
 		card.SupportsRemoteCompact = nil
@@ -37,6 +42,7 @@ func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) a
 // 与 login 语义（MergeCapability 的 existing 优先）相反：login 期间不动用户
 // 已保存的显式配置，刷新命令才做覆盖。
 func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	remote.PrivacyEnabled = existing.PrivacyEnabled
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
 		remote.SupportsRemoteCompact = nil
 	}
@@ -44,6 +50,9 @@ func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpe
 }
 
 func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	if input.PrivacyEnabled != nil {
+		input.PrivacyEnabled = new(*input.PrivacyEnabled)
+	}
 	if len(input.InputModalities) > 0 {
 		input.InputModalities = append([]string(nil), input.InputModalities...)
 	}
@@ -233,6 +242,9 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if strings.TrimSpace(spec.CodexVersion) != "" {
 		fields = append(fields, "codex_version")
 	}
+	if spec.PrivacyEnabled != nil {
+		fields = append(fields, "privacy_enabled")
+	}
 	if spec.PreferWebsockets != nil {
 		fields = append(fields, "prefer_websockets")
 	}
@@ -292,7 +304,8 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	if a.ReasoningModel != b.ReasoningModel {
 		return false
 	}
-	if !boolPointersEqual(a.ReplayReasoningContent, b.ReplayReasoningContent) {
+	if !boolPointersEqual(a.PrivacyEnabled, b.PrivacyEnabled) ||
+		!boolPointersEqual(a.ReplayReasoningContent, b.ReplayReasoningContent) {
 		return false
 	}
 	if strings.TrimSpace(a.UserAgentMode) != strings.TrimSpace(b.UserAgentMode) ||
@@ -406,6 +419,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
 		!spec.HasUserAgentConfig() &&
+		spec.PrivacyEnabled == nil &&
 		spec.PreferWebsockets == nil &&
 		agentconfig.InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&

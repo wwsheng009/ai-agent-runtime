@@ -28,6 +28,7 @@ export type ProviderModelDraftSummary = {
   reasoningModel: boolean;
   replayReasoningContent: boolean | null;
   supportsRemoteCompact: boolean;
+  privacyEnabled: boolean | null;
   userAgentMode: "inherit" | "codex" | "custom";
 };
 
@@ -47,6 +48,7 @@ export function summarizeProviderModelDraft(
     autoCompactTokenLimit: Number(draft.autoCompactTokenLimitText) || 0,
     autoCompactMode: draft.autoCompactMode,
     supportsRemoteCompact: draft.supportsRemoteCompact,
+    privacyEnabled: draft.privacyEnabled,
     replayReasoningContent: draft.replayReasoningContent,
     inlineReasoningMode: effectiveInlineReasoningMode(draft),
     inputModalities: [...draft.inputModalities],

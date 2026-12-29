@@ -12,6 +12,7 @@ import (
 
 	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/api/runtimeapi"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -68,6 +69,7 @@ func (s *LocalConfigDocumentService) LoadDocument() (*runtimeapi.ConfigDocument,
 	)
 
 	doc := &runtimeapi.ConfigDocument{
+		PrivacyDefaults:        new(privacy.Defaults()),
 		Path:                   resolveAbsolutePath(documentPath),
 		Format:                 format,
 		Raw:                    string(raw),
@@ -144,6 +146,7 @@ func (s *LocalConfigDocumentService) PreviewDocument(
 	)
 
 	preview := &runtimeapi.ConfigDocument{
+		PrivacyDefaults:        new(privacy.Defaults()),
 		Path:                   resolveAbsolutePath(documentPath),
 		Format:                 format,
 		Raw:                    string(content),
@@ -448,10 +451,13 @@ func (s *LocalConfigDocumentService) resolveDocumentBytesWithCurrent(
 	}
 
 	normalizedParsed := normalizeConfigDocumentValue(req.Parsed)
-	mergedSparseStructured := shouldRecoverSparseSnapshot(
-		currentParsed,
-		normalizedParsed,
-	)
+	// The workspace editor submits the complete structured document. In that
+	// request shape, omitting a previously declared optional field is an
+	// intentional clear (for example, selecting Codex WebSocket "undeclared"),
+	// not evidence that the snapshot is sparse. Keep sparse recovery for older
+	// callers that explicitly send only a partial structured subtree.
+	mergedSparseStructured := !isAuthoritativeStructuredSave(req) &&
+		shouldRecoverSparseSnapshot(currentParsed, normalizedParsed)
 	if mergedSparseStructured {
 		normalizedParsed = mergeConfigDocumentValues(currentParsed, normalizedParsed)
 	}
@@ -461,6 +467,10 @@ func (s *LocalConfigDocumentService) resolveDocumentBytesWithCurrent(
 		return nil, false, err
 	}
 	return normalizeDocumentBytes(content, format), mergedSparseStructured, nil
+}
+
+func isAuthoritativeStructuredSave(req runtimeapi.ConfigDocumentSaveRequest) bool {
+	return strings.EqualFold(strings.TrimSpace(req.ChangedBy), "workspace_frontend")
 }
 
 func detectConfigDocumentFormat(path string) string {

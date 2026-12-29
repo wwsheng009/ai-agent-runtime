@@ -41,6 +41,7 @@ func BuildRuntimeProviderConfigs(cfg *agentconfig.Config) map[string]*runtimellm
 
 		providerConfigs[name] = &runtimellm.ProviderConfig{
 			SessionTitle:            provider.SessionTitle,
+			Privacy:                 provider.Privacy.Effective(cfg.Providers.Privacy),
 			Type:                    providerType,
 			APIKey:                  provider.GetAPIKey(),
 			BaseURL:                 provider.BaseURL,

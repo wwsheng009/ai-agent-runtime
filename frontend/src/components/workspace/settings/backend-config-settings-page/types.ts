@@ -7,6 +7,7 @@
 export type Translator = any;
 export type EditorMode =
   | "providers"
+  | "privacy"
   | "providerGroups"
   | "networkProxy"
   | "routing"

@@ -24,17 +24,18 @@ import (
 
 // PipeSession 管道会话状态
 type PipeSession struct {
-	ProviderName string
-	Provider     config.Provider
-	Adapter      adapter.ProtocolAdapter
-	Model        string
-	BaseURL      string
-	HTTPClient   *http.Client
-	Prompt       string
-	BufferSize   int
-	MaxTokens    int
-	OutputFormat string
-	JSONEnvelope bool
+	ProviderName   string
+	Provider       config.Provider
+	RequestedModel string
+	Adapter        adapter.ProtocolAdapter
+	Model          string
+	BaseURL        string
+	HTTPClient     *http.Client
+	Prompt         string
+	BufferSize     int
+	MaxTokens      int
+	OutputFormat   string
+	JSONEnvelope   bool
 }
 
 type pipeCommandOptions struct {
@@ -127,17 +128,18 @@ func runPipeCommand(cfg *config.Config, opts pipeCommandOptions) (*PipeSession, 
 
 	baseURL := buildProviderURL(resolved.Provider, resolved.Adapter.GetAPIPath(), resolved.Model)
 	return &PipeSession{
-		ProviderName: resolved.ProviderName,
-		Provider:     resolved.Provider,
-		Adapter:      resolved.Adapter,
-		Model:        resolved.Model,
-		BaseURL:      baseURL,
-		HTTPClient:   httpclient.GetHTTPClientWithProvider(cfg, &resolved.Provider),
-		Prompt:       prompt,
-		BufferSize:   opts.BufferSize,
-		MaxTokens:    opts.MaxTokens,
-		OutputFormat: opts.OutputFormat,
-		JSONEnvelope: opts.JSONEnvelope,
+		ProviderName:   resolved.ProviderName,
+		Provider:       resolved.Provider,
+		Adapter:        resolved.Adapter,
+		Model:          resolved.Model,
+		RequestedModel: resolved.RequestedModel,
+		BaseURL:        baseURL,
+		HTTPClient:     httpclient.GetHTTPClientWithProvider(cfg, &resolved.Provider),
+		Prompt:         prompt,
+		BufferSize:     opts.BufferSize,
+		MaxTokens:      opts.MaxTokens,
+		OutputFormat:   opts.OutputFormat,
+		JSONEnvelope:   opts.JSONEnvelope,
 	}, details, nil
 }
 
@@ -257,7 +259,8 @@ func sendPipeRequest(session *PipeSession, message string, stream bool) (*pipeCo
 	requestBody := session.Adapter.BuildRequest(config)
 	requestBody = preparePipeSessionRequestBody(session, requestBody)
 
-	bodyBytes, err := runtimellm.MarshalProviderRequestBody(requestBody)
+	policy := runtimellm.ProviderMessagePrivacy(&session.Provider, session.RequestedModel, session.Model)
+	bodyBytes, err := runtimellm.MarshalOutboundRequest(context.Background(), session.Adapter.Name(), requestBody, policy)
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求失败: %w", err)
 	}

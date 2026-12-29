@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/supervision"
 	"gopkg.in/yaml.v3"
 )
@@ -79,6 +80,7 @@ type GatewayConfig struct {
 
 // ProvidersConfig holds the provider collection configuration.
 type ProvidersConfig struct {
+	Privacy         *privacy.Config   `yaml:"privacy,omitempty" mapstructure:"privacy" json:"privacy,omitempty"`
 	DefaultProvider string            `yaml:"default_provider" mapstructure:"default_provider" env:"PROVIDERS_DEFAULT"`
 	Headers         map[string]string `yaml:"headers" mapstructure:"headers"`
 	Timeout         time.Duration     `yaml:"timeout" mapstructure:"timeout" env:"PROVIDERS_TIMEOUT"`
@@ -229,6 +231,9 @@ type NativeToolCapabilities struct {
 
 // ModelCapabilitySpec declares per-model input modalities and native tool support.
 type ModelCapabilitySpec struct {
+	// PrivacyEnabled overrides the global privacy switch for this model.
+	// Nil follows the global switch.
+	PrivacyEnabled  *bool                  `yaml:"privacy_enabled,omitempty" mapstructure:"privacy_enabled" json:"privacy_enabled,omitempty"`
 	InputModalities []string               `yaml:"input_modalities" mapstructure:"input_modalities" json:"input_modalities"`
 	NativeTools     NativeToolCapabilities `yaml:"native_tools" mapstructure:"native_tools" json:"native_tools"`
 	// ReasoningModel 显式声明该模型是否属于 reasoning/thinking 模型。
@@ -310,6 +315,9 @@ func (s ModelCapabilitySpec) EffectiveNativeWebSearch() NativeWebSearchCapabilit
 
 // Provider holds provider configuration.
 type Provider struct {
+	// Bound on configuration load for standalone CLI and gateway routes.
+	GlobalPrivacy      *privacy.Config                `yaml:"-" mapstructure:"-" json:"-"`
+	Privacy            privacy.ProviderConfig         `yaml:"privacy,omitempty" mapstructure:"privacy" json:"privacy,omitzero"`
 	SessionTitle       SessionTitleConfig             `yaml:"session_title,omitempty" mapstructure:"session_title" json:"session_title,omitzero"`
 	Enabled            bool                           `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
 	Type               string                         `yaml:"type" mapstructure:"type" json:"type"`
@@ -1724,7 +1732,19 @@ func ValidateConfig(cfg *Config) error {
 	if cfg == nil {
 		return nil
 	}
+	if cfg.Providers.Privacy != nil {
+		if err := cfg.Providers.Privacy.Validate(); err != nil {
+			return fmt.Errorf("providers.%w", err)
+		}
+	}
 	for name, provider := range cfg.Providers.Items {
+		if provider.GlobalPrivacy != cfg.Providers.Privacy {
+			provider.GlobalPrivacy = cfg.Providers.Privacy
+			cfg.Providers.Items[name] = provider
+		}
+		if err := provider.Privacy.Validate(); err != nil {
+			return fmt.Errorf("providers.items.%s: %w", name, err)
+		}
 		if err := validateProviderCompatibilityConfig(name, provider); err != nil {
 			return err
 		}

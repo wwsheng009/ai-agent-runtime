@@ -253,7 +253,7 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	}
 	requestBody := buildCodexRemoteCompactRequest(resolvedModel, req.History, req.SessionID)
 	url := resolveCompactURL(selected.Provider.BaseURL, selected.Provider.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
-	bodyBytes, marshalErr := json.Marshal(requestBody)
+	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, protocol, requestBody, gatewayMessagePrivacy(selected, model, resolvedModel))
 	if marshalErr != nil {
 		return nil, fmt.Errorf("failed to marshal remote compact request body: %w", marshalErr)
 	}
@@ -550,7 +550,7 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
 	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
-	bodyBytes, err := marshalProtocolRequestBody(ctx, adpt.Name(), requestBody)
+	bodyBytes, err := MarshalOutboundRequest(ctx, adpt.Name(), requestBody, gatewayMessagePrivacy(selected, model, adapterRequest.Model))
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -814,7 +814,7 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
 	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
-	bodyBytes, err := marshalProtocolRequestBody(ctx, adpt.Name(), requestBody)
+	bodyBytes, err := MarshalOutboundRequest(ctx, adpt.Name(), requestBody, gatewayMessagePrivacy(selected, model, adapterRequest.Model))
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -1123,7 +1123,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
 	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
-	bodyBytes, err := marshalProtocolRequestBody(ctx, adpt.Name(), requestBody)
+	bodyBytes, err := MarshalOutboundRequest(ctx, adpt.Name(), requestBody, gatewayMessagePrivacy(selected, model, adapterRequest.Model))
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}

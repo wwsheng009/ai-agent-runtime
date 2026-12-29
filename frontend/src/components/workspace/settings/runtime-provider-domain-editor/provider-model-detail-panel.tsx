@@ -207,6 +207,25 @@ export function ProviderModelDetailPanel({
               </ConfigFormField>
             ) : null}
             <ConfigFormField
+              label={t("editor.providers.privacy.title")}
+              description={t("editor.providers.privacy.overrideHint")}
+            >
+              <Select
+                ariaLabel={t("editor.providers.privacy.title")}
+                className="w-full"
+                triggerClassName={editorControlClassName}
+                value={String(draft.privacyEnabled ?? "")}
+                onChange={(value) => update({
+                  privacyEnabled: value === "" ? null : value === "true",
+                })}
+                options={[
+                  { value: "", label: t("editor.providers.privacy.inherit") },
+                  { value: "true", label: t("editor.providers.privacy.on") },
+                  { value: "false", label: t("editor.providers.privacy.off") },
+                ]}
+              />
+            </ConfigFormField>
+            <ConfigFormField
               label={t("editor.providers.models.editor.fields.preferWebsockets")}
               description={t(
                 "editor.providers.models.editor.fields.preferWebsocketsHint",

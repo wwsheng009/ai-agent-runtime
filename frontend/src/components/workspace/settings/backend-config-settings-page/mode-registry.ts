@@ -17,6 +17,12 @@ export const modeMenuEntries: Array<{
     icon: BotIcon,
   },
   {
+    mode: "privacy",
+    labelKey: "editor.providers.privacy.title",
+    descriptionKey: "editor.providers.privacy.globalHint",
+    icon: Settings2Icon,
+  },
+  {
     mode: "agentRouting",
     labelKey: "editor.modes.agentRouting.label",
     descriptionKey: "editor.modes.agentRouting.description",

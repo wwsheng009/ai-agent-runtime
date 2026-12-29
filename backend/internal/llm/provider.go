@@ -16,6 +16,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	runtimehttpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -163,6 +164,7 @@ type ChoiceChunk struct {
 // ProviderConfig 提供者配置
 type ProviderConfig struct {
 	SessionTitle agentconfig.SessionTitleConfig `json:"-"`
+	Privacy      privacy.Config                 `json:"-"`
 	// Name is the stable configured provider identity. It is distinct from Type,
 	// which identifies the protocol adapter.
 	Name                    string                                     `json:"name,omitempty"`
@@ -391,7 +393,7 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 	}
 	requestBody := buildCodexRemoteCompactRequest(model, req.History, req.SessionID)
 	url := resolveCompactURL(p.config.BaseURL, p.config.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
-	bodyBytes, marshalErr := json.Marshal(requestBody)
+	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, "codex", requestBody, p.messagePrivacy(requested, model))
 	if marshalErr != nil {
 		return nil, fmt.Errorf("failed to marshal remote compact request body: %w", marshalErr)
 	}
@@ -451,6 +453,9 @@ func NewProvider(config *ProviderConfig) (LegacyChatProvider, error) {
 	}
 	if err := agentconfig.ValidateCompatibilityProfile(config.Type, config.CompatibilityProfile); err != nil {
 		return nil, fmt.Errorf("invalid provider compatibility profile: %w", err)
+	}
+	if err := config.Privacy.Validate(); err != nil {
+		return nil, err
 	}
 
 	// 创建 ProtocolAdapter
@@ -643,7 +648,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	requestBody := p.adapter.BuildRequest(adapterRequest)
 	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
-	bodyBytes, err := marshalProtocolRequestBody(ctx, p.adapter.Name(), requestBody)
+	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(request.Model, adapterRequest.Model))
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -909,7 +914,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	requestBody := p.adapter.BuildRequest(adapterRequest)
 	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
-	bodyBytes, err := marshalProtocolRequestBody(ctx, p.adapter.Name(), requestBody)
+	bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(request.Model, adapterRequest.Model))
 	if err != nil {
 		return fmt.Errorf("failed to marshal request body: %w", err)
 	}
@@ -1530,7 +1535,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		requestBody := p.adapter.BuildRequest(adapterRequest)
 		requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
 		propagatePromptCacheKey(requestBody, chatReq.Metadata, p.config.Type)
-		bodyBytes, err := marshalProtocolRequestBody(ctx, p.adapter.Name(), requestBody)
+		bodyBytes, err := MarshalOutboundRequest(ctx, p.adapter.Name(), requestBody, p.messagePrivacy(chatReq.Model, adapterRequest.Model))
 		if err != nil {
 			return adapter.RequestConfig{}, nil, nil, nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}

@@ -8,9 +8,11 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/errors"
 	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 )
 
 type ConfigDocument struct {
+	PrivacyDefaults        *privacy.Config              `json:"privacy_defaults,omitempty"`
 	Path                   string                       `json:"path"`
 	Format                 string                       `json:"format"`
 	Raw                    string                       `json:"raw"`

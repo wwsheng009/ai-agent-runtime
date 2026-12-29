@@ -566,6 +566,7 @@ func cloneProviderConfig(input *llm.ProviderConfig) *llm.ProviderConfig {
 	if len(input.Headers) > 0 {
 		cloned.Headers = cloneStringMap(input.Headers)
 	}
+	cloned.Privacy = input.Privacy.Clone()
 	if len(input.HeaderMappings) > 0 {
 		cloned.HeaderMappings = cloneStringMap(input.HeaderMappings)
 	}

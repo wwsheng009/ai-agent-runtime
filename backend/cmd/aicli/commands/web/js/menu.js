@@ -149,6 +149,7 @@ function handleAction(action) {
     case "tab-schedule":
     case "tab-log":
     case "tab-config":
+    case "tab-privacy":
     case "tab-memory":
     case "tab-connectors":
     case "tab-cache":

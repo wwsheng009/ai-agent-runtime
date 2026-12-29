@@ -325,7 +325,8 @@ func sendContextRequest(cfg *config.Config, provider config.Provider, llmAdapter
 	fullURL := buildProviderURL(provider, llmAdapter.GetAPIPath(), modelName)
 
 	// 序列化请求体
-	bodyBytes, err := runtimellm.MarshalProviderRequestBody(requestBody)
+	policy := runtimellm.ProviderMessagePrivacy(&provider, modelName, "")
+	bodyBytes, err := runtimellm.MarshalOutboundRequest(context.Background(), llmAdapter.Name(), requestBody, policy)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}

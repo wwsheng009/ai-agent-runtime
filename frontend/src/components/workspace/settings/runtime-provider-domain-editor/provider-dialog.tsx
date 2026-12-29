@@ -23,9 +23,10 @@ import {
   type ProviderModelsAction,
 } from "./provider-models-section";
 import { ProviderNetworkFields } from "./provider-network-fields";
+import { ProviderPrivacyFields } from "./provider-privacy-fields";
 import { CheckboxInput } from "@/components/ui/checkbox";
 
-type ProviderDialogTab = "basic" | "connection" | "models" | "advanced";
+type ProviderDialogTab = "basic" | "connection" | "models" | "privacy" | "advanced";
 
 type ProviderDialogProps = {
   accountBusy: AccountAction;
@@ -118,6 +119,7 @@ export function ProviderDialog({
       label: t("editor.providers.dialogTabs.models"),
       badge: modelCount > 0 ? String(modelCount) : undefined,
     },
+    { id: "privacy", label: t("editor.providers.privacy.title") },
     { id: "advanced", label: t("editor.providers.dialogTabs.advanced") },
   ];
 
@@ -226,6 +228,13 @@ export function ProviderDialog({
                 setDraft={setDraft}
               />
             </div>
+          ) : null}
+
+          {activeTab === "privacy" ? (
+            <ProviderPrivacyFields
+              value={draft.privacy}
+              onChange={(privacy) => setDraft((current) => ({ ...current, privacy }))}
+            />
           ) : null}
 
           {activeTab === "advanced" ? (

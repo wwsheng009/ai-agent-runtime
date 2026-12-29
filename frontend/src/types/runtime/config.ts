@@ -26,6 +26,7 @@ export type RuntimeConfigDocumentLayer = {
 };
 
 export type RuntimeConfigDocument = {
+  privacy_defaults?: { enabled: boolean; rules: { kind: string; pattern: string; replacement?: string }[] };
   path: string;
   format: string;
   raw: string;

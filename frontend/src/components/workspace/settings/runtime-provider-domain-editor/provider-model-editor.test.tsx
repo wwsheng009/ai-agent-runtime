@@ -293,6 +293,25 @@ describe("ProviderModelEditor", () => {
     expect(row?.textContent).toContain("ctx 32K");
   });
 
+  it("switches privacy for one model without changing its neighbor", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    act(() => root?.render(<Harness models={["private", "ordinary"]} />));
+    await act(async () => { findModelRow(container, "private")!.click(); });
+    const control = () => findButtonByAriaLabel(container, t("editor.providers.privacy.title"))!;
+    for (const key of ["on", "off", "inherit"]) {
+      act(() => control().click());
+      const label = t(`editor.providers.privacy.${key}`);
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((item) => item.textContent === label)!;
+      act(() => option.click());
+      expect(control().textContent).toBe(label);
+      await act(async () => { findModelRow(container, "ordinary")!.click(); });
+      expect(control().textContent).toBe(t("editor.providers.privacy.inherit"));
+      await act(async () => { findModelRow(container, "private")!.click(); });
+      expect(control().textContent).toBe(label);
+    }
+  });
+
   it("edits the compact mode and shows the matching hint and summary", async () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     const key = "editor.providers.models.editor";

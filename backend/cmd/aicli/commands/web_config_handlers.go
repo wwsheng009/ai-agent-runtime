@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memoryconfig"
 	httpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerops"
 	"github.com/wwsheng009/ai-agent-runtime/internal/useragent"
 )
@@ -73,6 +75,7 @@ type chatWebConfigLayer struct {
 
 type chatWebConfigProvider struct {
 	SessionTitle agentconfig.SessionTitleConfig `json:"session_title,omitzero"`
+	Privacy      privacy.ProviderConfig         `json:"privacy,omitzero"`
 	Name         string                         `json:"name"`
 	Protocol     string                         `json:"protocol"`
 	Enabled      bool                           `json:"enabled"`
@@ -129,6 +132,7 @@ type chatWebConfigChat struct {
 // 空字段表示不修改；Resonaning 按模型合并（只改提交的模型与字段）。
 type chatWebProviderWriteRequest struct {
 	SessionTitle *agentconfig.SessionTitleConfig `json:"session_title,omitempty"`
+	Privacy      *privacy.ProviderConfig         `json:"privacy,omitempty"`
 	Name         string                          `json:"name"`
 	Protocol     string                          `json:"protocol"`
 	BaseURL      string                          `json:"base_url"`
@@ -187,7 +191,8 @@ func (u chatWebModelReasoningUpdate) asCapabilityUpdate() chatWebModelCapability
 // （false / 0 / "" / 空数组 / false 三态指针）。前端「模型编辑器」面板一次
 // 提交面板内的全部字段，所以非 nil 零值是正常的清空意图而不是遗漏。
 type chatWebModelCapabilityUpdate struct {
-	ReasoningModel         *bool           `json:"reasoning_model"`
+	PrivacyEnabled         chatWebNullableBoolUpdate `json:"privacy_enabled,omitzero"`
+	ReasoningModel         *bool                     `json:"reasoning_model"`
 	ReasoningEfforts       *[]string       `json:"reasoning_efforts"`
 	ReasoningEffortBudgets *map[string]int `json:"reasoning_effort_budgets"`
 	DefaultReasoningEffort *string         `json:"default_reasoning_effort"`
@@ -211,6 +216,17 @@ type chatWebModelCapabilityUpdate struct {
 	InlineReasoning        *chatWebModelInlineReasoningUpdate `json:"inline_reasoning"`
 	InputModalities        *[]string                          `json:"input_modalities"`
 	NativeTools            *chatWebModelNativeToolsUpdate     `json:"native_tools"`
+}
+
+// 普通 *bool 无法区分省略（保留旧值）与显式 null（恢复未声明）。
+type chatWebNullableBoolUpdate struct {
+	present bool
+	value   *bool
+}
+
+func (u *chatWebNullableBoolUpdate) UnmarshalJSON(data []byte) error {
+	u.present = true
+	return json.Unmarshal(data, &u.value)
 }
 
 // chatWebModelInlineReasoningUpdate 是单模型 inline_reasoning 的按字段更新。
@@ -392,14 +408,16 @@ func refreshChatWebSessionConfigFromRuntime(session *ChatSession) {
 // “更新 api-key 后继续对话报错、切换 provider 后正常”的根因。
 func chatWebInvalidateRuntimeProvider(name string) {
 	session := chatWebSession()
-	if session == nil || session.LocalRuntimeHost == nil || session.LocalRuntimeHost.Bootstrap == nil {
+	if session == nil {
 		return
 	}
-	rt := session.LocalRuntimeHost.Bootstrap.LLMRuntime()
-	if rt == nil {
-		return
+	var rt *runtimellm.LLMRuntime
+	if session.LocalRuntimeHost != nil && session.LocalRuntimeHost.Bootstrap != nil {
+		rt = session.LocalRuntimeHost.Bootstrap.LLMRuntime()
+		if rt != nil {
+			rt.UnregisterProvider(name)
+		}
 	}
-	rt.UnregisterProvider(name)
 
 	// 仅当被更新的 provider 正是会话当前使用的 provider，且仍存在于最新配置
 	// 并处于启用状态时重建注册表条目：删除 / 禁用 / 非活动 provider 保持注销
@@ -416,7 +434,9 @@ func chatWebInvalidateRuntimeProvider(name string) {
 	// 重载 session.Config（config.yaml / Key Store），但 session.Provider 仍是
 	// 旧实例，直接重建会继续携带旧 key。
 	session.Provider = current
-	_ = ensureLocalRuntimeProvider(rt, session)
+	if rt != nil {
+		_ = ensureLocalRuntimeProvider(rt, session)
+	}
 }
 
 // mergeModelCapabilities 把前端提交的每模型 reasoning 更新合并进现有
@@ -487,6 +507,9 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			spec.ReplayReasoningContent = &value
 		}
 		upd.applyUserAgent(&spec)
+		if upd.PrivacyEnabled.present {
+			spec.PrivacyEnabled = upd.PrivacyEnabled.value
+		}
 		if upd.InlineReasoning != nil {
 			spec.InlineReasoning = mergeInlineReasoningConfigUpdate(spec.InlineReasoning, upd.InlineReasoning)
 		}
@@ -755,6 +778,7 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 				strings.TrimSpace(provider.AuthRef), agentconfig.AuthKeyTypeOAuth)
 		}
 		entry := chatWebConfigProvider{
+			Privacy:         provider.Privacy,
 			SessionTitle:    provider.SessionTitle,
 			Name:            name,
 			Protocol:        strings.TrimSpace(provider.Protocol),
@@ -830,7 +854,13 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	update := agentconfig.ProviderConfigUpdate{Name: req.Name, SessionTitle: req.SessionTitle}
+	if req.Privacy != nil {
+		if err := req.Privacy.Validate(); err != nil {
+			chatWebWriteError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	update := agentconfig.ProviderConfigUpdate{Name: req.Name, Privacy: req.Privacy, SessionTitle: req.SessionTitle}
 	// 在写入 Key Store 之前校验合并后的模型配置。旧 reasoning 字段先合并。
 	if len(req.Reasoning) > 0 || len(req.ModelCapabilities) > 0 {
 		var base map[string]agentconfig.ModelCapabilitySpec

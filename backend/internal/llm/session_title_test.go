@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -122,8 +123,9 @@ func TestSessionTitleCodexWire(t *testing.T) {
 				fmt.Fprintf(w, `data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":%q}]}]}}`+"\n\n", text)
 			}))
 			defer server.Close()
+			policy := privacy.Config{Enabled: true, Rules: []privacy.Rule{{Kind: "literal", Pattern: "PRIVATE", Replacement: "masked"}}}
 			cfg := &ProviderConfig{
-				Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: lunaModelForTest,
+				Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: lunaModelForTest, Privacy: policy,
 				SupportedModels: []string{lunaModelForTest, "gpt-chat", "gpt-mini", "gpt-routed"},
 				ModelMappings:   map[string]string{"chat": "gpt-chat", "mini": "gpt-mini"},
 				SessionTitle:    agentconfig.SessionTitleConfig{Model: tc.override},
@@ -137,12 +139,13 @@ func TestSessionTitleCodexWire(t *testing.T) {
 					Config: &agentconfig.Provider{
 						DefaultModel: cfg.DefaultModel, SupportedModels: cfg.SupportedModels,
 						ModelMappings: cfg.ModelMappings, SessionTitle: cfg.SessionTitle,
+						Privacy: privacy.ProviderConfig{}, GlobalPrivacy: &policy,
 					},
 				}}
 				call = NewGatewayClient(staticGatewayResourceManager{selected}, "").Call
 			}
 			saved := make(chan string, 1)
-			ctx := WithSessionTitle(t.Context(), "s", "检查连接", func(_ context.Context, title string) { saved <- title })
+			ctx := WithSessionTitle(t.Context(), "s", "检查 PRIVATE", func(_ context.Context, title string) { saved <- title })
 			resp, err := call(ctx, &LLMRequest{Model: tc.requested, Stream: true, Metadata: map[string]any{"session_id": "s"}, Messages: []types.Message{*types.NewUserMessage("main only")}})
 			require.NoError(t, err)
 			require.Equal(t, "main answer", resp.Content)
@@ -161,7 +164,8 @@ func TestSessionTitleCodexWire(t *testing.T) {
 			require.Equal(t, "none", body["tool_choice"])
 			require.Contains(t, fmt.Sprint(body["client_metadata"]), "thread_title")
 			require.Contains(t, fmt.Sprint(body["text"]), "json_schema")
-			require.Contains(t, fmt.Sprint(body["input"]), "检查连接")
+			require.Contains(t, fmt.Sprint(body["input"]), "检查 masked")
+			require.NotContains(t, fmt.Sprint(body), "PRIVATE")
 			require.NotContains(t, fmt.Sprint(body), "main only")
 		})
 	}

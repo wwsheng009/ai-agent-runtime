@@ -1,6 +1,9 @@
 package llm
 
-import agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+import (
+	agentconfig "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
+)
 
 // ResourceManager 抽象接口，由宿主（如 ai-gateway）实现并注入。
 // 解耦 llm 包对 gateway/loadbalancer 具体实现的直接依赖。
@@ -31,6 +34,7 @@ type KeyResource struct {
 
 // ProviderResource Provider 资源信息
 type ProviderResource struct {
+	Privacy                 privacy.Config
 	GroupName               string
 	Name                    string
 	Type                    string

@@ -32,6 +32,7 @@ type ChatWebConfigModel struct {
 	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
 	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
 	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
+	PrivacyEnabled         *bool                         `json:"privacy_enabled,omitempty"`
 	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
 	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
 	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
@@ -58,6 +59,7 @@ func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebCo
 		AutoCompactRatio:       spec.AutoCompactRatio,
 		AutoCompactTokenLimit:  spec.AutoCompactTokenLimit,
 		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
+		PrivacyEnabled:         cloneOptionalBool(spec.PrivacyEnabled),
 		SupportsRemoteCompact:  cloneOptionalBool(spec.SupportsRemoteCompact),
 		ReplayReasoningContent: spec.ReplayReasoningContent,
 		UserAgentMode:          strings.TrimSpace(spec.UserAgentMode),
@@ -113,6 +115,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
+		spec.PrivacyEnabled == nil &&
 		spec.SupportsRemoteCompact == nil &&
 		spec.ReplayReasoningContent == nil &&
 		!spec.HasUserAgentConfig() &&

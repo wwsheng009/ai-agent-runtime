@@ -395,6 +395,7 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
   return (
     draft.userAgent.trim() !== "" ||
     Boolean(draft.userAgentMode) ||
+    draft.privacyEnabled !== null ||
     draft.preferWebsockets !== null ||
     draft.reasoningModel ||
     draft.replayReasoningContent !== null ||

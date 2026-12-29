@@ -3,6 +3,7 @@
 
 import { refreshScreen } from "./chat.js";
 import { loadConfigAdmin } from "./config-admin.js";
+import { loadGlobalPrivacy } from "./provider-privacy.js";
 import { loadConnectors } from "./connectors.js";
 import { loadAnalysis, stopAnalysisAuto } from "./analysis.js";
 import { loadLSP, stopLSPAuto } from "./lsp.js";
@@ -119,6 +120,10 @@ function activateTab(tabName) {
   var isSchedule = tabName === "schedule";
   var isLog = tabName === "log";
   var isConfig = tabName === "config";
+  const privacy = tabName === "privacy";
+  document.getElementById("tab-privacy-btn")?.classList.toggle("active", privacy);
+  document.getElementById("tab-privacy")?.classList.toggle("active", privacy);
+  if (privacy) { loadGlobalPrivacy(); }
   var isMemory = tabName === "memory";
   var isConnectors = tabName === "connectors";
   var isCache = tabName === "cache";
@@ -452,6 +457,7 @@ export function initTabs() {
   if (tabScheduleBtn) { tabScheduleBtn.addEventListener("click", function () { activateTab("schedule"); }); }
   tabLogBtn.addEventListener("click", function () { activateTab("log"); });
   if (tabConfigBtn) { tabConfigBtn.addEventListener("click", function () { activateTab("config"); }); }
+  document.getElementById("tab-privacy-btn")?.addEventListener("click", () => activateTab("privacy"));
   if (tabMemoryBtn) { tabMemoryBtn.addEventListener("click", function () { activateTab("memory"); }); }
   if (tabConnectorsBtn) { tabConnectorsBtn.addEventListener("click", function () { activateTab("connectors"); }); }
   if (tabCacheBtn) { tabCacheBtn.addEventListener("click", function () { activateTab("cache"); }); }

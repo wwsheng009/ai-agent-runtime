@@ -111,6 +111,13 @@ export function ModelListRow({
 function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
   const { t } = useTranslation("runtimeConfig");
   const chips: Array<{ key: string; label: string; highlight?: boolean }> = [];
+  if (summary.privacyEnabled !== null) {
+    chips.push({
+      key: "privacy",
+      label: t(summary.privacyEnabled ? "editor.providers.privacy.masked" : "editor.providers.privacy.unmasked"),
+      highlight: summary.privacyEnabled,
+    });
+  }
   if (summary.maxContextTokens > 0) {
     chips.push({
       key: "context",

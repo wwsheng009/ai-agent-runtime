@@ -4,6 +4,7 @@
 import { configData, loadConfigAdmin, providerByName, setCfgStatus } from "./config-admin.js";
 import { configEl, esc, showToast } from "./util.js";
 import { loadSearchMode, searchPolicies } from "./web-search.js";
+import { openPrivacyEditor, readPrivacyEditor } from "./provider-privacy.js";
 
 // cfgModelDraft: model -> 完整 model_capabilities 草稿（面板内所有可编辑字段）。
 // 草稿是「未保存」的唯一真相：模型列表文本域改动、fetch-models 覆盖、面板编辑
@@ -120,6 +121,7 @@ function headersFromText(text) {
 
 export function openProviderEditor(name) {
   var p = name ? providerByName(name) : null;
+  openPrivacyEditor(p?.privacy);
   var titleEnabled = configEl("cfg-title-enabled");
   var titleModel = configEl("cfg-title-model");
   titleEnabled.checked = p?.session_title?.enabled !== false;
@@ -421,6 +423,7 @@ function emptyModelDraft() {
     user_agent: "",
     codex_version: "",
     prefer_websockets: null,
+    privacy_enabled: null,
     reasoning_model: false,
     reasoning_efforts: [],
     reasoning_effort_budgets: {},
@@ -580,6 +583,7 @@ function providerModelDraft(provider, model) {
     if (m && m.name === model) {
       var draft = emptyModelDraft();
       readModelUserAgent(draft, m);
+      draft.privacy_enabled = m.privacy_enabled ?? null;
       draft.prefer_websockets = (m.prefer_websockets === true || m.prefer_websockets === false)
         ? m.prefer_websockets
         : null;
@@ -772,6 +776,7 @@ function uniqueModels(models) {
 // `model_capabilities: {model: {}}` 噪音节点。
 function modelDraftIsEmpty(d) {
   if (!d) { return true; }
+  if (d.privacy_enabled != null) { return false; }
   if (d.user_agent_mode || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
   if (d.reasoning_model || d.supports_remote_compact || d.web_search || d.image_generation || d.images_generations_api) { return false; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { return false; }
@@ -813,6 +818,7 @@ function modelSummaryChips(model, d) {
   if (d.user_agent_mode === "codex") { add("Codex UA", "contract"); }
   else if (d.user_agent_mode === "custom") { add("自定义 UA", "contract"); }
   else if (d.user_agent_mode === "inherit") { add("继承 UA", "contract"); }
+  if (d.privacy_enabled != null) { add(d.privacy_enabled ? "脱敏开" : "脱敏关", "contract"); }
   if (d.prefer_websockets === true) { add("WebSocket", "contract"); }
   else if (d.prefer_websockets === false) { add("HTTP", "contract"); }
   if (!chips.length) {
@@ -1147,6 +1153,11 @@ function renderModelEditorPanel() {
         ]) +
         textField("codex_version", "Codex CLI 版本", d.codex_version, "如 0.180.0") +
         textField("user_agent", "自定义 User-Agent", d.user_agent, "如 MyClient/1.0") +
+        selectField("privacy_enabled", "隐私/脱敏", d.privacy_enabled == null ? "" : String(d.privacy_enabled), [
+          { value: "", label: "跟随全局开关" },
+          { value: "true", label: "开启" },
+          { value: "false", label: "关闭" }
+        ], "跟随全局开关，或为此模型显式开启/关闭；规则来自所属 Provider 的规则来源") +
         selectField("prefer_websockets", "Codex WebSocket", d.prefer_websockets === null || d.prefer_websockets === undefined
           ? ""
           : String(d.prefer_websockets), [
@@ -1243,6 +1254,7 @@ function modelConfiguredCount(d) {
   var n = 0;
   if (d.user_agent_mode) { n++; }
   if (d.prefer_websockets === true || d.prefer_websockets === false) { n++; }
+  if (d.privacy_enabled != null) { n++; }
   if (d.reasoning_model) { n++; }
   if (d.reasoning_efforts && d.reasoning_efforts.length) { n++; }
   if (d.reasoning_effort_budgets && Object.keys(d.reasoning_effort_budgets).length) { n++; }
@@ -1285,7 +1297,7 @@ function collectModelDrafts() {
         if (d.web_search.enabled) d.web_search.supported = true;
       }
     }
-    else if (field === "replay_reasoning_content" || field === "prefer_websockets") {
+    else if (field === "privacy_enabled" || field === "replay_reasoning_content" || field === "prefer_websockets") {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
       d[field] = listFromText(el.value);
@@ -1354,6 +1366,7 @@ function saveProvider(ev) {
     var d = cfgModelDraft[model];
     if (!d) { return; }
     capabilities[model] = {
+      privacy_enabled: d.privacy_enabled,
       user_agent_mode: d.user_agent_mode,
       user_agent: d.user_agent_mode === "custom" ? d.user_agent : undefined,
       codex_version: d.user_agent_mode === "codex" ? d.codex_version : undefined,
@@ -1392,6 +1405,7 @@ function saveProvider(ev) {
     default_model: (configEl("cfg-provider-default-model").value || "").trim(),
     supported_models: models,
     enabled: configEl("cfg-provider-enabled").checked,
+    privacy: readPrivacyEditor(),
     session_title: {
       enabled: configEl("cfg-title-enabled").checked,
       model: configEl("cfg-title-model").value.trim(),
@@ -1574,11 +1588,20 @@ function replaceFetchedModels(fetched, metadata, metadataAuthoritative) {
   ta.value = models.join("\n");
   // 覆盖语义：旧模型 / 旧草稿不再保留。先清选中项，否则 rebuildModelEditors
   // 开头的 collectModelDrafts() 会把即将丢弃的草稿写回草稿表。
+  collectModelDrafts();
+  const previous = cfgModelDraft;
   cfgModelSelected = "";
   cfgModelDraft = {};
   fetchedModelMetadata = metadata || {};
   var orig = (configEl("cfg-provider-original-name").value || "").trim();
   rebuildModelEditors(models, orig ? providerByName(orig) : null, fetchedModelMetadata, !!metadataAuthoritative);
+  // Privacy is a local preference and is never advertised by /models.
+  const provider = orig ? providerByName(orig) : null;
+  models.forEach((model) => {
+    const local = previous[model] || providerModelDraft(provider, model);
+    if (local) cfgModelDraft[model].privacy_enabled = local.privacy_enabled;
+  });
+  renderModelList(models);
   return models.length;
 }
 

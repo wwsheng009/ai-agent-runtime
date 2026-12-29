@@ -82,6 +82,21 @@ export function validateRuntimeConfigStructuredDraft(
     return issues;
   }
 
+  const privacy = providers.privacy;
+  if (isConfigRecord(privacy) && Array.isArray(privacy.rules)) {
+    privacy.rules.forEach((rule, index) => {
+      // A literal made of whitespace is valid. Leave regex parsing to Go.
+      if (!isConfigRecord(rule) || typeof rule.pattern !== "string" || rule.pattern === "") {
+        issues.push({
+          messageKey: "privacyPatternRequired",
+          params: { number: index + 1 },
+          path: ["providers", "privacy", "rules", index, "pattern"],
+          severity: "error",
+        });
+      }
+    });
+  }
+
   const items = providers.items;
   if (items !== undefined && items !== null && !isConfigRecord(items)) {
     issues.push({

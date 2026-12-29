@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/privacy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -13,6 +14,7 @@ import (
 // Nil fields are not touched, allowing callers to preserve unrelated provider keys.
 type ProviderConfigUpdate struct {
 	SessionTitle         *SessionTitleConfig
+	Privacy              *privacy.ProviderConfig
 	Name                 string
 	SetDefaultProvider   bool
 	Enabled              *bool
@@ -129,6 +131,24 @@ func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate)
 			removeYAMLMappingValue(title, "model")
 		}
 	}
+	if cfg := update.Privacy; cfg != nil {
+		if err := cfg.Validate(); err != nil {
+			return err
+		}
+		normalized := cfg.Clone()
+		if normalized.InheritsGlobalRules() {
+			normalized.Rules = nil
+		}
+		if normalized.InheritRules == nil && len(normalized.Rules) == 0 {
+			removeYAMLMappingValue(node, "privacy")
+		} else {
+			var encoded yaml.Node
+			if err := encoded.Encode(normalized); err != nil {
+				return err
+			}
+			upsertYAMLMappingValue(node, "privacy", &encoded)
+		}
+	}
 	if update.Enabled != nil {
 		upsertYAMLMappingValue(node, "enabled", boolYAMLNode(*update.Enabled))
 	}
@@ -212,6 +232,22 @@ func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate)
 		upsertYAMLMappingValue(node, "account", providerAccountSnapshotYAMLNode(*update.Account))
 	}
 	return nil
+}
+
+// UpdateGlobalPrivacy keeps provider fragments and unrelated YAML intact.
+func UpdateGlobalPrivacy(path string, cfg privacy.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	path = routeConfigWritePath(path, "providers.privacy")
+	return updateConfigFileDocument(path, configDocumentWriteOptions{createStarterWhenMissing: true}, func(_ *yaml.Node, root *yaml.Node) error {
+		var node yaml.Node
+		if err := node.Encode(cfg); err != nil {
+			return err
+		}
+		upsertYAMLMappingValue(ensureChildMapping(root, "providers"), "privacy", &node)
+		return nil
+	})
 }
 
 // providerProxyYAMLNode builds a providers.items.<name>.proxy YAML node.
@@ -486,6 +522,9 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	upsertNonZeroStringYAMLValue(node, "user_agent_mode", spec.UserAgentMode)
 	upsertNonZeroStringYAMLValue(node, "user_agent", spec.UserAgent)
 	upsertNonZeroStringYAMLValue(node, "codex_version", spec.CodexVersion)
+	if spec.PrivacyEnabled != nil {
+		upsertYAMLMappingValue(node, "privacy_enabled", boolYAMLNode(*spec.PrivacyEnabled))
+	}
 	if spec.PreferWebsockets != nil {
 		upsertYAMLMappingValue(node, "prefer_websockets", boolYAMLNode(*spec.PreferWebsockets))
 	}
@@ -540,6 +579,7 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		!spec.ReasoningModel &&
 		spec.ReplayReasoningContent == nil &&
 		!spec.HasUserAgentConfig() &&
+		spec.PrivacyEnabled == nil &&
 		spec.PreferWebsockets == nil &&
 		InlineReasoningConfigIsEmpty(spec.InlineReasoning) &&
 		len(spec.ReasoningEfforts) == 0 &&

@@ -70,6 +70,9 @@ func CloneModelCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig
 	if input.InlineReasoning != nil {
 		cloned.InlineReasoning = agentconfig.CloneInlineReasoningConfig(input.InlineReasoning)
 	}
+	if input.PrivacyEnabled != nil {
+		cloned.PrivacyEnabled = new(*input.PrivacyEnabled)
+	}
 	if input.PreferWebsockets != nil {
 		prefer := *input.PreferWebsockets
 		cloned.PreferWebsockets = &prefer

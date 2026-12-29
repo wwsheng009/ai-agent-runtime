@@ -685,6 +685,7 @@ func (t *OpenAIImageGenerateTool) newCodexNativeProvider(provider agentconfig.Pr
 	}
 	cfg := t.resolveProviderConfig()
 	return llm.NewProvider(&llm.ProviderConfig{
+		Privacy:                 provider.Privacy.Effective(provider.GlobalPrivacy),
 		Type:                    provider.GetProtocol(),
 		APIKey:                  provider.GetAPIKey(),
 		BaseURL:                 provider.BaseURL,

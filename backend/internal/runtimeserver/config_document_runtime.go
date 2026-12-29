@@ -79,6 +79,7 @@ var (
 		"providers.backoff",
 		"providers.headers",
 		"providers.proxy",
+		"providers.privacy",
 		"providers.items",
 		"retry",
 	}
@@ -439,7 +440,9 @@ func classifyProviderItemPath(path string) runtimeConfigPathDisposition {
 	case hasConfigPathPrefix(fieldPath, "enabled"),
 		hasConfigPathPrefix(fieldPath, "type"),
 		hasConfigPathPrefix(fieldPath, "protocol"),
+		hasConfigPathPrefix(fieldPath, "privacy"),
 		hasConfigPathPrefix(fieldPath, "session_title"),
+		hasConfigPathPrefix(fieldPath, "model_capabilities"),
 		hasConfigPathPrefix(fieldPath, "base_url"),
 		hasConfigPathPrefix(fieldPath, "api_key"),
 		hasConfigPathPrefix(fieldPath, "api_keys"),

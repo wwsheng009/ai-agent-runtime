@@ -75,6 +75,7 @@ export const enRuntimeConfigEditorShell = {
     rootNotMapping:
       "The root node must be a mapping (object); it currently has another type.",
     providersNotMapping: "The providers section must be a mapping.",
+    privacyPatternRequired: "Enter a pattern for global redaction rule {{number}} or delete the rule.",
     providersItemsNotMapping:
       "providers.items must be a mapping of provider name to config.",
     providerNotMapping:

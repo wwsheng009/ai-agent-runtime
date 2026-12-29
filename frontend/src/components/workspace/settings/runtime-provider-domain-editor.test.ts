@@ -28,6 +28,7 @@ function createDraft(overrides?: Partial<ProviderDraftInput>): ProviderDraftInpu
     truncationAdapter: "openai_local",
     headersJson: JSON.stringify({ "x-org": "runtime" }),
     modelCapabilityDrafts: {},
+    privacy: { enabled: false, inherit_rules: true, rules: [] },
     sessionTitle: { enabled: true, model: "" },
     modelMappingsJson: JSON.stringify({ "*": "deepseek-chat" }),
     extraJson: JSON.stringify({ retries: 3 }),
@@ -73,6 +74,33 @@ describe("runtime-provider-domain-editor", () => {
     expect(buildProviderRecordFromDraft(draft).record?.session_title).toEqual(session_title);
     draft.sessionTitle = { enabled: true, model: "  " };
     expect(buildProviderRecordFromDraft(draft).record).not.toHaveProperty("session_title");
+  });
+
+  it("preserves provider-local rules and per-model opt-outs across edits", () => {
+    expect(buildProviderRecordFromDraft(createDraft()).record).not.toHaveProperty("privacy");
+    const sample = {
+      privacy: { inherit_rules: false, rules: [
+        { kind: "literal", pattern: " 项目 X ", replacement: "Project" },
+        { kind: "regex", pattern: "EMP-[0-9]+", replacement: "" },
+      ] },
+      model_capabilities: {
+        test: { privacy_enabled: true },
+        other: { privacy_enabled: false },
+      },
+    };
+    const [provider] = listRuntimeProviderSummaries({ providers: { items: { sample } } });
+    const draft = createProviderDraftInput(provider, "sample");
+    expect(draft.extraJson).not.toContain("项目 X");
+    expect(buildProviderRecordFromDraft(draft).record).toMatchObject(sample);
+    draft.modelCapabilityDrafts.test.privacyEnabled = null;
+    draft.privacy.rules[0].pattern = "";
+    expect(buildProviderRecordFromDraft(draft).error).toBeTruthy();
+    draft.privacy.rules[0].pattern = " 项目 X ";
+    draft.privacy.inherit_rules = true;
+    const saved = buildProviderRecordFromDraft(draft);
+    expect(saved.error).toBeNull();
+    expect(saved.record?.model_capabilities).toEqual({ other: { privacy_enabled: false } });
+    expect(saved.record).not.toHaveProperty("privacy");
   });
 
   it("builds a provider record from the modal draft", () => {

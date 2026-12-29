@@ -47,6 +47,7 @@ export type ProviderModelDraft = {
   userAgent: string;
   codexVersion: string;
   preferWebsockets: boolean | null;
+  privacyEnabled: boolean | null;
   reasoningModel: boolean;
   /** 三态：null=未声明（回退启发式）；true=强制回传；false=禁止注入。 */
   replayReasoningContent: boolean | null;
@@ -81,6 +82,7 @@ const KNOWN_CAPABILITY_KEYS = new Set([
   "user_agent",
   "codex_version",
   "prefer_websockets",
+  "privacy_enabled",
   "inline_reasoning",
   "reasoning_efforts",
   "reasoning_effort_budgets",
@@ -104,6 +106,7 @@ export function emptyProviderModelDraft(): ProviderModelDraft {
     userAgent: "",
     codexVersion: "",
     preferWebsockets: null,
+    privacyEnabled: null,
     reasoningModel: false,
     replayReasoningContent: null,
     inlineReasoningMode: "",
@@ -317,6 +320,7 @@ export function providerModelDraftFromCapabilityFields(
     draft.codexVersion = readText(fields.codex_version);
   }
   const preferWebsockets = fields.prefer_websockets;
+  draft.privacyEnabled = typeof fields.privacy_enabled === "boolean" ? fields.privacy_enabled : null;
   draft.preferWebsockets =
     preferWebsockets === true || preferWebsockets === false
       ? preferWebsockets
@@ -413,6 +417,7 @@ export function mergeProviderModelDraft(
       incoming.preferWebsockets !== null
         ? incoming.preferWebsockets
         : base.preferWebsockets,
+    privacyEnabled: base.privacyEnabled,
     reasoningModel: base.reasoningModel || incoming.reasoningModel,
     replayReasoningContent:
       incoming.replayReasoningContent !== null
@@ -511,6 +516,7 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
   if (
     Boolean(draft.userAgentMode) ||
     draft.userAgent.trim() !== "" ||
+    draft.privacyEnabled !== null ||
     draft.preferWebsockets !== null
   ) {
     return false;
@@ -558,6 +564,9 @@ export function providerModelDraftToSpec(
     return null;
   }
   const spec: Record<string, unknown> = { ...draft.extraFields };
+  if (draft.privacyEnabled !== null) {
+    spec.privacy_enabled = draft.privacyEnabled;
+  }
   // UA 字段是一个原子组：即使旧调用方把已知 UA key 留在 extraFields，
   // 也不能让它们跨模式串入最终配置。
   delete spec.user_agent_mode;

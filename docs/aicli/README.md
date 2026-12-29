@@ -10,6 +10,8 @@ Recommended entry points:
   - Full install/config guide: configuration loading order, starter bootstrap, `aicli init`, `aicli login`, default `aicli` / `aicli chat` startup, session/resume flags, MCP / skill / plugin / agent CLI overview, shell/background notes, current chat slash commands, subagent difficulty routing dry-run/debug notes, and uninstall.
 - [faq.md](./faq.md)
   - Common troubleshooting: empty providers, login models validation, `/model` switch failures, HTTP 401, Windows PATH, config overrides, logs, and doctor usage.
+- [隐私/脱敏](../config/outbound-privacy.md)
+  - 在两个前端设置出站替换规则、按模型启用脱敏，以及 YAML 示例和处理范围。
 - [../user-guide/shell-auto-detection.md](../user-guide/shell-auto-detection.md)
   - Shell auto-detection defaults, `doctor shell` diagnostics, config-layer overrides (`path` / `prefer` / `autoDetect` / `strictProbe`), WSL opt-in, Web/TUI/API entry points, and `SHELL_UNAVAILABLE` troubleshooting.
 - [storage-maintenance.md](./storage-maintenance.md)

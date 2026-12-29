@@ -1892,7 +1892,14 @@ body.sidebar-collapsed #sidebar {
 }
 
 /* ---- 配置页签：provider / model / reasoning effort 管理 ---- */
-#tab-config { padding-top: 8px; overflow: auto; }
+#tab-config, #tab-privacy { padding-top: 8px; overflow: auto; }
+#cfg-privacy-local { border: 0; padding: 0; margin: 0; min-width: 0; }
+#global-privacy-fields { min-width: 0; margin: 12px 0; }
+#global-privacy-fields .primary-btn { margin-top: 14px; background: var(--userMsgBg); color: var(--userMsgFg); }
+#tab-privacy .cfg-hint, .cfg-privacy .cfg-hint { font-size: 12px; color: var(--fg3); line-height: 1.55; }
+#global-privacy-status { font-size: 12px; overflow-wrap: anywhere; }
+#global-privacy-status.err { color: var(--red, #e5534b); }
+#global-privacy-status.ok { color: var(--accent); }
 .config-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .config-title { font-size: 13px; margin: 0; color: var(--fg2); }
 .config-path { font-size: 11px; color: var(--fg4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
@@ -1988,6 +1995,21 @@ body.sidebar-collapsed #sidebar {
 .config-form-grid .cfg-item { display: flex; flex-direction: column; gap: 3px; }
 .config-form-grid .cfg-check { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); }
 .config-form-block { margin-bottom: 10px; }
+.cfg-privacy { padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.cfg-privacy .cfg-label-row { flex-wrap: wrap; }
+.cfg-privacy .cfg-hint { margin: 5px 0; }
+.cfg-privacy-rule { display: grid; gap: 7px; grid-template-columns: 110px 1fr 1fr auto; align-items: center; margin-top: 8px; }
+.cfg-privacy-rule select { color: var(--fg); background: var(--bg); padding: 5px; border: 1px solid var(--border); border-radius: 4px; }
+.cfg-privacy-rule label { display: grid; min-width: 0; gap: 4px; }
+.cfg-privacy .cfg-btn { min-height: 28px; }
+.cfg-privacy-rule .cfg-btn { min-width: 28px; padding-inline: 6px; }
+.cfg-privacy :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 800px) {
+  .cfg-privacy-rule { grid-template-columns: minmax(0, 1fr); }
+  .cfg-privacy-rule + .cfg-privacy-rule { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+  .cfg-privacy .cfg-btn, .cfg-privacy-rule select { min-width: 44px; min-height: 44px; }
+  .cfg-privacy-rule > div { display: flex; gap: 8px; justify-content: flex-end; }
+}
 .config-form-block .cfg-label { display: block; font-size: 11px; color: var(--fg4); margin-bottom: 4px; }
 .config-form-block textarea { width: 100%; resize: vertical; }
 

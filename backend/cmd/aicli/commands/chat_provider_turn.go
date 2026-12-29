@@ -48,7 +48,8 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 	requestBody = prepareChatSessionRequestBody(session, requestBody)
 	requestContextTokens := countChatContextTokensForMessages(session, req.Messages)
 
-	bodyBytes, err := runtimellm.MarshalProviderRequestBody(requestBody)
+	policy := runtimellm.ProviderMessagePrivacy(&session.Provider, session.RequestedModel, session.Model)
+	bodyBytes, err := runtimellm.MarshalOutboundRequest(ctx, session.Adapter.Name(), requestBody, policy)
 	if err != nil {
 		return nil, fmt.Errorf("序列化请求失败: %w", err)
 	}
