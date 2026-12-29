@@ -7,8 +7,8 @@ profile:
 prompts:
   mode: replace
 
-# 只读工具集：检索/读取类内置工具 + shell（仅允许只读命令）。
-# read_only: true 拒绝写操作；shell 的每次调用仍由运行时只读命令白名单逐条判定。
+# 评审时仅用 shell 做只读验证，具体命令仍受会话权限策略约束。
+# 允许按 job_id 读取输出，禁止启动独立作业、写入终端或取消作业。
 tools:
   allowlist:
     - view
@@ -18,6 +18,7 @@ tools:
     - web_search
     - fetch
     - shell
+    - job_output
   # 子代理/团队等控制面工具自 2026-10-16 起不再有 essential 豁免：上面的
   # allowlist 本身就会裁掉它们；这里的 denylist 是防御性双保险（deny 恒优先，
   # 即便日后有人放宽 allowlist，deny 仍能拦住；也覆盖 MCP/宿主侧同名工具）。

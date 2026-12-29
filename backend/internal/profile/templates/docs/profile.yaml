@@ -19,6 +19,9 @@ tools:
     - append_write
     - apply_patch
     - shell
+    # 文档构建可在等待超时后读取结果或取消，无需独立启动后台任务。
+    - job_output
+    - job_cancel
     - web_search
     - fetch
   read_only: false

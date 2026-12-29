@@ -205,12 +205,38 @@ chat 启动摘要与前端只消费同一结果，不各自换算。
 ## 7. 参考样例与内置模板
 
 - 内置模板：`backend/internal/profile/templates/<name>/`（随二进制嵌入，`aicli profile create` 使用）。
-- `solo` 适合由当前代理独立完成任务。它沿用 `default` 的工具、技能和 MCP 配置，仅移除并显式拒绝 `subagent_*` 及其别名（包括 `spawn_subagents`），保留 `job_*` 后台任务。
 - 参考样例：`examples/profiles/coding/`（含 default + explore 两个 agent）。
 - 一致性由测试保证：`backend/internal/profile/consistency_test.go` 校验"每个模板渲染后
   可解析/可校验/可被两个消费者读取"，以及"每个样例与当前 schema 一致"。
 - `default` 和 `solo` 模板不在 `agents/default/agent.yaml` 顶层声明 `sandbox: workspace`，工作区外的访问由会话目录准入决定。
-- 已有配置不会被自动重写。用只读预览查看当前 Profile 的 sandbox 声明来源与新旧模板差异：
+
+### 按任务选择模板
+
+| 模板 | 适用场景 | 本地作业工具 |
+| --- | --- | --- |
+| `minimal` | 小幅修改与验证，关闭技能和 MCP | `job_output` |
+| `review` | 只读评审、检索与查证，关闭 MCP | `job_output` |
+| `docs` | 编写文档、核对资料与运行构建 | `job_output`、`job_cancel` |
+| `default` | 日常开发、计划与目标、子代理委派 | `job_output`、`job_cancel`、`job_list`、`job_start`、`job_input` |
+| `solo` | 沿用 `default`，显式拒绝 `subagent_*` 及其别名 | 与 `default` 相同 |
+| `coding` | 使用编码提示词和全部可用工具，省略白名单 | 全部，含 `job_search`、`job_monitor`、`job_control` |
+| `full` | 用 `allowlist: ["*"]` 显式放行全部可用工具 | 全部 |
+| `remote` | 操作单个远端，使用前配置 `mcp.use_servers` 和远端执行范围 | 禁用本地 shell 和作业工具，远端工具由 MCP 提供 |
+
+`minimal` 的白名单只有 `view`、`grep`、`apply_patch`、`shell`、`job_output` 五项。`apply_patch` 支持新增、修改和删除文件。运行时还可提供读取大段输出所需的 `artifact_read`，因此实际工具数可能多于白名单项数。
+
+模型调用 `shell` 时，后台管理器会登记作业。前台等待超时后，使用原 `job_id` 和输出偏移量调用 `job_output`，避免重复执行。只有主动创建后台任务时才需要 `job_start`。自定义白名单时也建议同时列出 `shell` 和 `job_output`，以便 CLI 和 Runtime Server 都能读取结果。
+
+### 更新已有配置
+
+升级后二进制中的模板会更新。`aicli profile seed --force` 只补缺失文件，会保留原有 `profile.yaml`。要比较新版模板，可另建一份再查看白名单。
+
+```bash
+aicli profile create minimal-v2 --template minimal --root ./profiles/minimal-v2
+aicli profile show ./profiles/minimal-v2
+```
+
+要核对当前 Profile 的沙箱声明来源和新旧模板差异，可在 TUI 中运行下列预览命令。
 
 ```bash
 /profile migration-preview

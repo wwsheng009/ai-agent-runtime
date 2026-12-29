@@ -264,12 +264,10 @@ func TestRunProfileShowCommandEffectiveSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show minimal: %v", err)
 	}
-	// minimal 已从"只读 view/grep"重新校准为"读取 + 基础编辑 + 命令执行"：
-	// view/grep/glob/list_dir + write/edit/apply_patch + shell = 8 个生效工具。
-	// （a5755f62 放开 minimal 模板的 shell，本断言此前仍写 7，导致
-	// release-gate 的 go test ./... 在 cmd/aicli/commands 包稳定失败。）
-	if minimal.ToolPolicy.EffectiveAllowCount != 8 {
-		t.Fatalf("minimal allowlist 生效数量应为 8（view/grep/glob/list_dir/write/edit/apply_patch/shell），got %d", minimal.ToolPolicy.EffectiveAllowCount)
+	// 只保留一种文件编辑入口，shell 超时后仍能按 job_id 读取输出。
+	wantMinimal := []string{"view", "grep", "apply_patch", "shell", "job_output"}
+	if minimal.ToolPolicy.EffectiveAllowCount != len(wantMinimal) {
+		t.Fatalf("minimal allowlist = %v, want %v", minimal.ToolPolicy.Allowlist, wantMinimal)
 	}
 	// read_only 取消：agent 需能完成基础的文件编辑。
 	if minimal.ToolPolicy.ReadOnly != nil && *minimal.ToolPolicy.ReadOnly {
@@ -279,9 +277,9 @@ func TestRunProfileShowCommandEffectiveSurface(t *testing.T) {
 	for _, name := range minimal.ToolPolicy.Allowlist {
 		allowed[name] = true
 	}
-	for _, want := range []string{"view", "grep", "glob", "list_dir", "write", "edit", "apply_patch", "shell"} {
+	for _, want := range wantMinimal {
 		if !allowed[want] {
-			t.Fatalf("minimal allowlist 缺少基础编辑工具 %q：%v", want, minimal.ToolPolicy.Allowlist)
+			t.Fatalf("minimal allowlist 缺少工具 %q：%v", want, minimal.ToolPolicy.Allowlist)
 		}
 	}
 	if len(minimal.Skills.Effective) != 0 {
@@ -349,7 +347,7 @@ func TestRenderedReviewTemplateDeniesDelegationTools(t *testing.T) {
 
 // TestRenderedBuiltinTemplatesAllowShell 钉住内置 profile 的公共基线：除
 // remote 模板有意 deny 本地 shell（远端 shell 仍由 MCP server 提供）外，
-// 其余内置模板都必须让 shell 工具通过执行策略。
+// 其余内置模板都必须直接允许执行命令和读取超时结果，不依赖宿主补入。
 func TestRenderedBuiltinTemplatesAllowShell(t *testing.T) {
 	cfg := &config.Config{SkillsRuntime: &config.SkillsRuntimeConfig{}}
 	for _, template := range profilesys.TemplateNames() {
@@ -367,8 +365,10 @@ func TestRenderedBuiltinTemplatesAllowShell(t *testing.T) {
 			if state.ToolPolicy == nil {
 				t.Fatalf("%s 应解析出工具策略", template)
 			}
-			if err := state.ToolPolicy.AllowTool("shell"); err != nil {
-				t.Fatalf("%s 必须允许 shell：%v", template, err)
+			for _, tool := range []string{"shell", "job_output"} {
+				if err := state.ToolPolicy.AllowTool(tool); err != nil {
+					t.Fatalf("%s 必须允许 %s：%v", template, tool, err)
+				}
 			}
 		})
 	}

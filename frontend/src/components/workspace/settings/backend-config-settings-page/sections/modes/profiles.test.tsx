@@ -1,15 +1,6 @@
 // @vitest-environment jsdom
 
-// Profiles 设置页交互测试：mock 全局 fetch（走真实 API 客户端），覆盖列表页与
-// Batch 8 后端契约的关键交互：
-//   * ref 含 `:`/空格时，单资源端点整段 encodeURIComponent；
-//   * 只读条目（writable=false）的写操作按钮禁用而不隐藏；
-//   * 过滤只收窄可见行，页头汇总胶囊仍报总数；
-//   * 新建向导：非法名称不能进入下一步；提交体是后端契约字段（snake_case）；
-//   * rename 响应是 new_ref/root（不是 ref/name/path）：列表必须换成新句柄（回归）；
-//   * move 只换层级与根目录：层级徽标要跟着响应更新（回归）；
-//   * delete 被引用 409：回填阻断数并禁用确认，勾选强制后才允许，且第二次带 ?force=true；
-//   * apply 在本页只做引导：按钮禁用且不发请求（真实切换在会话内用 /profile）。
+// Profiles 设置页交互测试通过真实 API 客户端发送请求，在 fetch 层模拟后端。
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -356,7 +347,8 @@ describe("ProfilesModeSection", () => {
     expect(summaryValues()).toEqual(totals);
   });
 
-  it("新建向导：非法名称不能下一步，提交体使用后端契约字段", async () => {
+  const templates = ["minimal", "default", "solo", "docs", "review", "coding", "full", "remote"];
+  it.each(templates)("新建向导校验名称、确认并提交 %s 模板", async (template) => {
     installFetchMock([entry(REF_SPACED)]);
 
     await renderSection();
@@ -372,7 +364,14 @@ describe("ProfilesModeSection", () => {
     expect(testidButton("profiles-create-next")?.disabled).toBe(false);
 
     await click(testidButton("profiles-create-next"));
+    // minimal 是向导初始值，其余模板通过下拉列表切换。
+    if (template !== "minimal") {
+      await click(dialogElement()?.querySelector('[aria-haspopup="listbox"]') ?? null);
+      const options = Array.from(document.querySelectorAll('[role="option"]'));
+      await click(options.find((option) => option.textContent?.startsWith(template)) ?? null);
+    }
     await click(testidButton("profiles-create-next"));
+    expect(dialogElement()?.textContent).toContain(template);
     await click(testidButton("profiles-create-submit"));
 
     const create = calls.find((call) => call.method === "POST" && call.url === PROFILES_URL);
@@ -381,7 +380,7 @@ describe("ProfilesModeSection", () => {
       name: "reviewer-v2",
       layer: "user",
       root: "",
-      template: "minimal",
+      template,
       from_ref: "",
       // D24/D36：save-as 的会话固化走同一创建端点（三模式合一入口），
       // 契约字段与 from_ref/template 一样常驻，空串 = 未指定（后端 TrimSpace 后忽略）。

@@ -20,6 +20,8 @@
 
 ## 2. 选择与生效
 
+新建 Profile 时可参考[内置模板与作业工具对照表](../aicli/profiles.md#按任务选择模板)。小幅修改选 `minimal`，日常开发选 `default`，需要当前代理独立完成时选 `solo`。Web 新建向导默认选中 `minimal`，可在确认页核对所选模板。
+
 | 优先级 | 来源 | 例子 |
 | --- | --- | --- |
 | 高 | CLI `--profile` | `aicli chat --profile coding` |

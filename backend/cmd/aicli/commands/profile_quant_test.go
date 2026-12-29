@@ -20,9 +20,7 @@ import (
 // 豁免已于 2026-10-16 移除——allowlist 现在完全裁剪工具面（含控制面），需要
 // 控制面的模板用通配（["*"] / ["subagent_*"]）或显式名单放行；本测试按
 // `KnownToolTaxonomyNames()` 的全量清单计量，两个模板的生效工具面均
-// 远低于 40%：
-//   - minimal 生效 8（view/grep/glob/list_dir/write/edit/apply_patch/shell，读取 + 基础文件编辑 + 命令执行）；
-//   - review 生效 7（fetch/glob/grep/list_dir/shell/view/web_search，只读检索 + 只读命令）。
+// 远低于 40%。计数包含显式声明的 job_output。
 //
 // 两个模板被排除的目录工具均未出现在 tools[]（extra=0，无"假裁剪"）。
 func TestBuiltinTemplateToolSurfaceQuantifiedBound(t *testing.T) {

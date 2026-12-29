@@ -6,9 +6,32 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	profilesys "github.com/wwsheng009/ai-agent-runtime/internal/profile"
 )
+
+func TestBuiltinProfileShellOutputOnAPIAgent(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	_, _, err := profilesys.EnsureBuiltinProfiles(root, false)
+	require.NoError(t, err)
+	h := newProfileInheritanceHandler(t)
+	for _, name := range profilesys.TemplateNames() {
+		t.Run(name, func(t *testing.T) {
+			state, err := h.resolveProfileSessionState(filepath.Join(root, name), "", workspace)
+			require.NoError(t, err)
+			require.NotNil(t, state)
+			a := h.newAPIAgent(&agent.Config{Name: "test-agent"})
+			h.applyAgentExecutionPolicy(a, workspace, state.RuntimeConfig, state.ToolPolicy)
+			p := a.GetToolExecutionPolicy()
+			require.NotNil(t, p)
+			for _, tool := range []string{"shell", "job_output"} {
+				require.Equal(t, name != "remote", p.AllowTool(tool) == nil, "tool %q", tool)
+			}
+		})
+	}
+}
 
 func TestResolveProfileMCPAdapter_ProvidesLocalToolkitWithoutConfiguredMCP(t *testing.T) {
 	handler := &Handler{}

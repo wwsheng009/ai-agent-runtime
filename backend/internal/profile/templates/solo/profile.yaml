@@ -30,7 +30,12 @@ tools:
     - get_goal
     - read_goal
     - update_goal
-    - job_*
+    # 与 default 共享常用作业工具，交互任务通过 job_input 继续输入。
+    - job_output
+    - job_cancel
+    - job_list
+    - job_start
+    - job_input
   # 即使以后扩大白名单，也拒绝子代理工具及其别名。
   denylist:
     - subagent_*

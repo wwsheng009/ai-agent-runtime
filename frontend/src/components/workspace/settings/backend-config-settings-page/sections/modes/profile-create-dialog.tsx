@@ -20,14 +20,19 @@ import { profileNamePattern } from "../../profiles/profile-draft";
 
 const TEMPLATE_KEYS = {
   minimal: "profiles.create.templateMinimal",
-  coding: "profiles.create.templateCoding",
+  default: "profiles.create.templateDefault",
+  solo: "profiles.create.templateSolo",
   review: "profiles.create.templateReview",
+  docs: "profiles.create.templateDocs",
+  coding: "profiles.create.templateCoding",
+  full: "profiles.create.templateFull",
+  remote: "profiles.create.templateRemote",
   fromProfile: "profiles.create.templateFromProfile",
 } as const;
 
 type TemplateChoice = keyof typeof TEMPLATE_KEYS;
 
-const TEMPLATE_CHOICES: TemplateChoice[] = ["minimal", "coding", "review", "fromProfile"];
+const TEMPLATE_CHOICES = Object.keys(TEMPLATE_KEYS) as TemplateChoice[];
 
 const LAYER_VALUES = ["user", "project"] as const;
 
@@ -201,6 +206,11 @@ export function ProfileCreateDialog({
 
         {step === 2 ? (
           <>
+            <ProfileField label={t(fromProfile ? "profiles.create.fromRef" : "profiles.create.template")}>
+              <div className="break-words text-sm text-foreground">
+                {fromProfile ? fromRef : t(TEMPLATE_KEYS[template])}
+              </div>
+            </ProfileField>
             <ProfileSelectField
               description={t("profiles.create.layerHint")}
               disabled={isSaving}
