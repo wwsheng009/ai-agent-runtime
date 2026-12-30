@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -72,9 +73,10 @@ func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
 	tools := &fakeToolExecutor{results: map[string]ToolResult{"read": {Content: "ok"}}}
 	var progress historyguard.RequestProgress
 	commits := 0
+	prefix := prompt.SessionUserContext{Workspace: "rules", Environment: "env"}
 	out, err := ExecuteToolLoop(t.Context(), ToolLoopRequest{
 		History: history, Prompt: "three", Provider: provider, ToolExecutor: tools,
-		ResolvedProvider: "p", ResolvedModel: "m", ModelCapabilityAutoCompactRoundLimit: 80,
+		UserContext: prefix, ResolvedProvider: "p", ResolvedModel: "m", ModelCapabilityAutoCompactRoundLimit: 81,
 		OnRequestProgress: func(p historyguard.RequestProgress) { progress = p },
 		HistoryCompactor: func(ctx context.Context, h []types.Message) ([]types.Message, bool, error) {
 			require.Equal(t, "user_turn_limit", HistoryCompactionReason(ctx))
@@ -86,7 +88,7 @@ func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
 			w := historyguard.IndexWindow(h)
 			require.Equal(t, 3, w.Users)
 			require.Equal(t, 77, w.Assistants)
-			next := append([]types.Message{{Role: "user", Metadata: types.Metadata{"context_stage": "compaction"}}}, h[78:]...)
+			next := append([]types.Message{{Role: "user", Content: "summary", Metadata: types.Metadata{"context_stage": "compaction"}}}, h[78:]...)
 			require.True(t, StageHistoryCommit(ctx, func(context.Context) (historyguard.RequestProgress, error) {
 				commits++
 				return progress.Replaced(next), nil
@@ -102,5 +104,8 @@ func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
 	item := progress.Get("p", "m")
 	require.Equal(t, 1, item.AssistantRequests)
 	require.Zero(t, item.UserRequests)
-	require.Equal(t, 3, historyguard.SelectProgress(historyguard.IndexWindow(out.History), item, "turn", 80).Total)
+	// Prefix, summary and retained input are three separate user messages.
+	w := historyguard.IndexWindow(prefix.Inject(out.History))
+	require.Equal(t, 3, w.Users)
+	require.Equal(t, 5, historyguard.SelectProgress(w, item, "turn", 81).Total)
 }

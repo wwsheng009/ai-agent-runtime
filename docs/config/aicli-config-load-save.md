@@ -263,10 +263,12 @@ model_capabilities:
     auto_compact_round_mode: request
 ```
 
-- `auto_compact_round_mode: turn`（省略时默认）：按最近一次压缩检查点之后的用户轮次计数；工具调用不会增加轮次。
+- `auto_compact_round_mode: turn`（省略时默认）：按当前请求中的 **`role: user` 消息数 + 已提交的助手消息数** 计数。以 `user` 发送的上下文、提醒和压缩摘要都算；一条消息中的多个内容块或多个工具调用仍只算 1 条。工具结果不计。
 - `auto_compact_round_mode: request`：按该 provider/model 成功完成的模型请求计数；带工具的回合中每次实际模型请求各计一次，失败请求、工具调用本身和摘要请求不计入。
-- 达到 `auto_compact_round_limit` 后，在下一次模型请求前压缩；压缩成功后重置该模型的本地计数。计数会随 SQLite 会话上下文持久化，按 provider/model 隔离，不代表上游配额。
+- 达到 `auto_compact_round_limit` 后，在下一次业务模型请求前检查压缩。会话压缩成功后，`turn` 按新窗口的请求消息重新计数，所有模型的 `request` 计数归零。计数可随 SQLite 会话恢复，不代表上游配额。
 - `auto_compact_round_limit: 0` 或省略会关闭该触发器，且不影响 token/比例阈值、`auto_compact_mode` 或原生协议压缩能力。
+
+例如，Codex 请求将 `AGENTS.md` 和环境信息合成一条 `role: user` 消息，用户提问是另一条。若助手已提交 12 条消息，上限为 80，状态栏显示 `[2+12] 14/80 turn`。工具续请求再次携带相同上下文时不重复累加。详见[按计数触发](../compact/README.md#按计数触发)。
 
 ## 六、运行中切换：一条命令的三段式处理
 

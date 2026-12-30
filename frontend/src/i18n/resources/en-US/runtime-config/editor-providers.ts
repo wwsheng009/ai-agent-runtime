@@ -377,18 +377,18 @@ export const enRuntimeConfigEditorProviders = {
           autoCompactTokenLimitHint:
             "auto_compact_token_limit: token count that triggers auto compact.",
           autoCompactRoundMode: "Count for compaction",
-          autoCompactRoundModeHint: "auto_compact_round_mode: count user turns or model requests.",
-          autoCompactRoundTurn: "User turns (default)",
+          autoCompactRoundModeHint: "auto_compact_round_mode: count messages or model requests.",
+          autoCompactRoundTurn: "Messages (turn, default)",
           autoCompactRoundRequest: "Model requests",
           autoCompactRoundLimit: "Count threshold (0 = off)",
           autoCompactRoundLimitHint:
             "auto_compact_round_limit: enter 0 or leave blank to disable only this trigger.",
           autoCompactRoundLimitInvalid: "The compaction count threshold must be a nonnegative integer.",
-          autoCompactRoundTurnHint: "Each user message starts one turn. Tool calls do not add turns.",
+          autoCompactRoundTurnHint: "Counts user messages in the current request plus committed assistant messages. Includes context sent as user messages, but not tool results.",
           autoCompactRoundRequestHint:
             "Counts successful chat requests to this provider and model in this session, including follow-ups after tool results. Tool calls themselves, failed requests and summary requests do not count. This is not the provider’s quota.",
           autoCompactRoundTriggerHint:
-            "At the threshold, compaction runs before the next request. Successful compaction resets local progress; it does not change the upstream quota.",
+            "At the threshold, compaction runs before the next request. It recounts messages in the new window and resets the request count to zero without changing the upstream quota.",
           autoCompactMode: "Auto compact mode",
           autoCompactModeHint:
             "Choose how to compact context without changing when compaction starts.",

@@ -134,8 +134,8 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 	}
 
 	history := cloneMessages(prompt.WithoutSessionUserContext(req.History))
-	// Price the model view, but keep the synthetic user out of turn counts,
-	// history compaction and the caller's canonical ToolLoopResult.
+	// Count the prefix for token and turn limits without including it in
+	// history compaction or the caller's canonical ToolLoopResult.
 	if count := req.CountTokens; count != nil && req.UserContext != (prompt.SessionUserContext{}) {
 		req.CountTokens = func(messages []types.Message) int {
 			return count(req.UserContext.Inject(messages))
@@ -333,7 +333,12 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 	}
 	limit := req.ModelCapabilityAutoCompactRoundLimit
 	item := req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel)
-	roundLimitReached := req.HistoryCompactor != nil && req.RequestProgress.LimitReached(history, item, req.ModelCapabilityAutoCompactRoundMode, limit)
+	mode := req.ModelCapabilityAutoCompactRoundMode
+	var projected []types.Message
+	if req.HistoryCompactor != nil && limit > 0 && !historyguard.CountsRequests(mode) {
+		projected = req.UserContext.Inject(history)
+	}
+	roundLimitReached := req.HistoryCompactor != nil && req.RequestProgress.LimitReached(projected, item, mode, limit)
 	if roundLimitReached {
 		reason := "user_turn_limit"
 		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {

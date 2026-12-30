@@ -2832,14 +2832,14 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 	summary := runtimetypes.NewUserMessage("summary")
 	summary.Metadata["context_stage"] = "compaction"
 	session.setPromptMessages([]runtimetypes.Message{*summary})
-	require.Contains(t, status(160), "0/80 turn")
+	require.Contains(t, status(160), "[1+0] 1/80 turn")
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("next"))
-	require.Contains(t, status(160), "1/80 turn")
+	require.Contains(t, status(160), "[2+0] 2/80 turn")
 	for _, width := range []int{24, 40, 60, 80} {
 		line := status(width)
 		require.LessOrEqual(t, ui.DisplayWidth(line), width)
-		if strings.Contains(line, "1/") {
-			require.Contains(t, line, "1/80 turn")
+		if strings.Contains(line, "2/") {
+			require.Contains(t, line, "2/80 turn")
 		}
 	}
 
@@ -2848,12 +2848,12 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 	session.Model = "unknown"
 	require.NotContains(t, status(160), " turn")
 	session.Provider.ModelCapabilities["*"] = config.ModelCapabilitySpec{AutoCompactRoundLimit: 10}
-	require.Contains(t, status(160), "1/10 turn")
+	require.Contains(t, status(160), "2/10 turn")
 	appendRuntimeMessage(session, runtimetypes.Message{
 		Role:     "assistant",
 		Metadata: runtimetypes.Metadata{"active_turn_compaction": true},
 	})
-	require.Contains(t, status(160), "[1+0] 1/10 turn")
+	require.Contains(t, status(160), "[2+0] 2/10 turn")
 }
 
 func TestBuildChatSurfaceStatusLine_IncludesTokenAndWindowSegments(t *testing.T) {

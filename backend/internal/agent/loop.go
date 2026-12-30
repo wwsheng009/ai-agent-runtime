@@ -736,14 +736,15 @@ func (loop *ReActLoop) notifyHistoryCheckpoint(ctx context.Context, messages []t
 	// Transport completion is not an assistant row. Publish the split only
 	// after the session builder accepted the action (including tool-only rows).
 	if loop.roundLimit > 0 && loop.requestProgress.SessionID != "" {
-		previous := loop.requestWindow
-		w := historyguard.IndexWindow(messages)
-		loop.requestWindow = w
-		if previous.Users != w.Users || previous.Assistants != w.Assistants {
+		// A checkpoint lacks request-only user inputs. Keep the last send's
+		// user count until the next request, including across tool results.
+		assistants := historyguard.IndexWindow(messages).Assistants
+		if assistants != loop.requestWindow.Assistants {
+			loop.requestWindow.Assistants = assistants
 			target := loop.requestTarget
 			payload := map[string]any{"provider": target.Provider, "model": target.Model}
 			loop.requestProgress.AddEventSnapshot(payload, target.Provider, target.Model)
-			w.AddEventSnapshot(payload)
+			loop.requestWindow.AddEventSnapshot(payload)
 			loop.emitRuntimeEvent("context.window.updated", loop.requestProgress.SessionID, "", payload)
 		}
 	}
@@ -3408,6 +3409,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// provisional: only a successful response advances the durable counter.
 	binding := loop.requestProgress.BindRequest(loop.requestTarget.Provider, loop.requestTarget.Model, req.Messages)
 	if loop.roundLimit > 0 {
+		// Replace, never accumulate: the same prefix and earlier inputs
+		// usually travel again on every tool continuation.
+		loop.requestWindow.Users = historyguard.IndexWindow(req.Messages).Users
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
 		requestPayload["compact_request_source"] = string(binding.Source())
 		loop.requestProgress.AddEventSnapshot(requestPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
@@ -8060,7 +8064,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	promptTokens, projection := loop.projectPromptTokens(projectedHistory, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
 	turnLimitReached := reason != "context_limit" &&
 		!historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) &&
-		loop.requestProgress.LimitReached(history, loop.requestTarget, "turn", budget.ModelCapabilityAutoCompactRoundLimit)
+		loop.requestProgress.LimitReached(projectedHistory, loop.requestTarget, "turn", budget.ModelCapabilityAutoCompactRoundLimit)
 	roundLimitReached := turnLimitReached || requestLimitReached
 	if (!roundLimitReached && promptTokens <= inputBudget) || !activeTurnSemanticCompactionEligible(budget, observedUsage) {
 		return nil, nil, false, nil

@@ -4800,7 +4800,8 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	history := session.GetMessages()
 	userContext := apiAgent.GetConfig().UserContext
 	count := h.llmRuntime.CountMessagesTokens
-	observed := count(userContext.Inject(sendHistory))
+	projected := userContext.Inject(sendHistory)
+	observed := count(projected)
 	ceiling := userContext.HistoryBudget(inputBudget, count)
 	if ceiling > 0 {
 		ceiling = max(1, ceiling-max(0, observed-count(userContext.Inject(history))))
@@ -4824,7 +4825,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	}
 	if p, m, spec, ok := llm.ResolveRuntimeModelCapability(h.llmRuntime, provider, model); ok {
 		progress := session.RequestProgress()
-		if progress.LimitReached(sendHistory, progress.Get(p, m), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit) {
+		if progress.LimitReached(projected, progress.Get(p, m), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit) {
 			request.Force = true
 			request.TriggerReason = "user_turn_limit"
 			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
@@ -4884,7 +4885,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 
 	result.PublishCommitted()
 	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
-	historyguard.IndexWindow(result.ReplacementHistory).AddEventSnapshot(payload)
+	historyguard.IndexWindow(userContext.Inject(result.ReplacementHistory)).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)

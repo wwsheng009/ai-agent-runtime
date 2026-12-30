@@ -4092,14 +4092,17 @@ func chatSurfaceCompactTurnsStatusSegment(session *ChatSession) chatStatusSegmen
 	if limit <= 0 {
 		return chatStatusSegment{}
 	}
-	requests := chatDisplayRequestCount(session, budget.ResolvedProvider, budget.ResolvedModel)
+	requests, hasPrefix := chatDisplayProgressInputs(session, budget.ResolvedProvider, budget.ResolvedModel)
 	session.promptMessagesMu.Lock()
 	if session.promptWindow.Rows != len(session.Messages) {
 		session.promptWindow = historyguard.IndexWindow(session.Messages)
 	}
 	window := session.promptWindow
 	if session.actorWindow != nil {
+		// Actor snapshots already include the outgoing user-role prefix.
 		window = *session.actorWindow
+	} else if hasPrefix {
+		window = window.WithSessionUserContext()
 	}
 	p := historyguard.SelectProgress(window, requests, budget.ModelCapabilityAutoCompactRoundMode, limit)
 	session.promptMessagesMu.Unlock()

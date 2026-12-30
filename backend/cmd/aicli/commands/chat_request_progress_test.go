@@ -3,16 +3,23 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -164,6 +171,15 @@ func TestChatRequestProgressTurnWindowDuringActorCompaction(t *testing.T) {
 	b.applySessionCompactStatus(event("context.pre_turn_compact.completed", 2, 0, 2, 0))
 	b.applyLLMRequestStatus(update)
 	check("[2+0] 2/80 turn")
+	withReminder := event("context.window.updated", 2, 1, 3, 1)
+	b.applyLLMRequestStatus(withReminder)
+	check("[3+1] 4/80 turn")
+	next := event("llm.request.started", 2, 1, 2, 1)
+	next.Payload["llm_request_id"] = "next"
+	next.Payload["compact_request_number"] = 2
+	b.applyLLMRequestStatus(next)
+	b.applyLLMRequestStatus(withReminder)
+	check("[2+1] 3/80 turn")
 	require.Equal(t, "old", s.Messages[0].Content)
 	s.setPromptMessages([]types.Message{*types.NewUserMessage("actual")})
 	check("[1+0] 1/80 turn")
@@ -289,10 +305,102 @@ func TestChatRequestProgressBreakdownAndWidth(t *testing.T) {
 	}
 }
 
-func TestLegacyRequestWindowExcludesCheckpointAndRetainedTail(t *testing.T) {
+func TestChatRequestProgressProjectedUsers(t *testing.T) {
+	s := &ChatSession{
+		RuntimeSession: runtimechat.NewSession("test"),
+		Model:          "m", ProviderName: "p",
+		Provider: config.Provider{ModelCapabilities: map[string]config.ModelCapabilitySpec{
+			"m": {AutoCompactRoundLimit: 80},
+		}},
+	}
+	check := func(want string) {
+		t.Helper()
+		model := buildChatPersistentStatusModelForWidth(s, 160)
+		require.Contains(t, style.StatusLineDocument(model, 160).PlainText(), want)
+	}
+	prefix := prompt.SessionUserContext{Workspace: "# AGENTS.md instructions", Environment: "<environment_context>test</environment_context>"}
+	s.RuntimeSession.SetContext(sessionmeta.WorkspaceInstructions, prefix.Workspace)
+	s.RuntimeSession.SetContext(sessionmeta.EnvironmentContextBlock, prefix.Environment)
+	check("[0+0] 0/80 turn")
+
+	// Resume a tool chain. Compare the actual Codex input with the TUI's
+	// independent session snapshot, both before and after assistant commit.
+	owner := runtimechat.NewSession("test")
+	owner.ID = s.RuntimeSession.ID
+	owner.AddMessage(*types.NewUserMessage("question"))
+	for i := range 11 {
+		id := fmt.Sprintf("call_%d", i)
+		owner.AddMessage(types.Message{Role: "assistant", ToolCalls: []types.ToolCall{{ID: id, Name: "read"}}})
+		owner.AddMessage(*types.NewToolMessage(id, "result"))
+	}
+	var users []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Role    string
+				Content json.RawMessage
+			}
+			Stream bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		for _, item := range body.Input {
+			if item.Role == "user" {
+				users = append(users, string(item.Content))
+			}
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		fmt.Fprint(w, matrixResponse("codex", body.Stream))
+	}))
+	defer server.Close()
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+		Codex: config.CodexConfig{SupportsWebsockets: new(false)}, ModelCapabilities: s.Provider.ModelCapabilities,
+	})
+	require.NoError(t, err)
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+	defer rt.Responses.Close()
+	require.NoError(t, rt.RegisterProvider("p", provider))
+	a := agent.NewAgentWithLLM(&agent.Config{Name: "test", Provider: "p", Model: "m", UserContext: prefix}, nil, rt)
+	defer a.Close()
+	bus := events.NewBus()
+	a.SetEventBus(bus)
+	var start, update events.Event
+	bus.Subscribe("llm.request.started", func(e events.Event) { start = e })
+	bus.Subscribe("context.window.updated", func(e events.Event) { update = e })
+	_, err = agent.NewReActLoop(a, rt, &agent.LoopReActConfig{}).ContinueWithSession(t.Context(), owner)
+	require.NoError(t, err)
+	server.Close()
+	require.Len(t, users, 2)
+	require.Contains(t, users[0], "AGENTS.md")
+	require.Contains(t, users[0], "environment_context")
+	require.Contains(t, users[1], "question")
+	require.Equal(t, len(users), start.Payload["window_users"])
+	bridge := newChatRuntimeEventBridge(s)
+	bridge.applyLLMRequestStatus(start)
+	check("[2+11] 13/80 turn")
+	for range 2 {
+		bridge.applyLLMRequestStatus(update)
+		check("[2+12] 14/80 turn")
+	}
+	t.Logf("Codex user inputs: %d; status: %s", len(users), chatSurfaceCompactTurnsStatusSegment(s).full)
+	// Both an already projected snapshot and restored history must agree.
+	history := owner.GetMessages()
+	s.setPromptMessages(prefix.Inject(history))
+	check("[2+12] 14/80 turn")
+	s.setPromptMessages(history)
+	check("[2+12] 14/80 turn")
+	appendRuntimeMessage(s, types.Message{Role: "user", Content: "reminder", Metadata: types.Metadata{"system_reminder": true}})
+	check("[3+12] 15/80 turn")
+}
+
+func TestLegacyRequestWindowCountsUserSummaryButNotAsNewSubmission(t *testing.T) {
 	messages := []types.Message{
 		*types.NewAssistantMessage("old"),
-		{Role: "user", Metadata: types.Metadata{"context_stage": "compaction", "replacement_tail_message_id": "tail"}},
+		{Role: "user", Content: "summary", Metadata: types.Metadata{"context_stage": "compaction", "replacement_tail_message_id": "tail"}},
 		*types.NewUserMessage("retained"),
 		{Role: "assistant", Metadata: types.Metadata{"message_id": "tail"}},
 		*types.NewUserMessage("new"),
@@ -301,7 +409,7 @@ func TestLegacyRequestWindowExcludesCheckpointAndRetainedTail(t *testing.T) {
 		*types.NewAssistantMessage("done"),
 	}
 	index := historyguard.IndexWindow(messages[1:])
-	require.Equal(t, 2, index.Users)
+	require.Equal(t, 3, index.Users)
 	require.Equal(t, 3, index.Assistants)
 	require.Equal(t, 1, historyguard.CountUserTurnsSinceCompaction(messages))
 }

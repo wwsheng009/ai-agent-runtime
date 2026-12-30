@@ -205,7 +205,8 @@ func TestActorCompactionAcrossPreTurnToolsAndManual(t *testing.T) {
 		require.Empty(t, progress.Models)
 		history := s.GetMessages()
 		window := historyguard.IndexWindow(history)
-		require.Equal(t, window.Users+window.Assistants, progress.RetainedTurns)
+		// Each replacement contains one user-role summary in addition to the retained dialogue.
+		require.Equal(t, progress.RetainedTurns+1, window.Users+window.Assistants)
 		require.False(t, progress.LimitReached(history, progress.Get("test", "m"), "turn", 1))
 		var checkpoints []string
 		for _, msg := range history {

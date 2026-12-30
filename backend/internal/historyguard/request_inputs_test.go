@@ -34,6 +34,30 @@ func TestRequestBindingFreezesOnlyAdmittedInputs(t *testing.T) {
 	require.Equal(t, next, next.Merge(p))
 }
 
+func TestWindowProjectedUsersAndCompactionWatermark(t *testing.T) {
+	history := []types.Message{
+		{Role: "user", Content: "summary", Metadata: types.Metadata{"context_stage": "compaction"}},
+		*types.NewUserMessage("question"),
+	}
+	types.EnsureHistoryMessageIdentities(history)
+	progress := RequestProgress{SessionID: "s"}.Replaced(history)
+	item := progress.Get("p", "m")
+	require.Equal(t, 1, progress.RetainedTurns)
+
+	prefix := types.NewUserMessage("rules")
+	types.MarkRequestScopedContext(prefix, types.ContextStageSessionUser)
+	view := append([]types.Message{*prefix}, history...)
+	require.Equal(t, 3, IndexWindow(view).WithSessionUserContext().Users)
+	require.False(t, progress.LimitReached(view, item, "turn", 3), "reinjecting context is not a new submission")
+	view = append(view, history[1], *types.NewToolMessage("call", "result"))
+	require.Equal(t, 3, IndexWindow(view).Users, "replay and tool results must not advance the window")
+	require.False(t, progress.LimitReached(view, item, "turn", 3))
+	view = append(view, *types.NewAssistantMessage("done"))
+	require.True(t, progress.LimitReached(view, item, "turn", 4))
+	require.False(t, progress.LimitReached(view, item, "turn", 5))
+	require.False(t, progress.LimitReached(view, item, "request", 1))
+}
+
 func TestPendingReplacementRequiresOrderedIdenticalInputs(t *testing.T) {
 	rows := []types.Message{*types.NewUserMessage("a"), *types.NewUserMessage("a")}
 	rows[0].ContentParts = []types.ContentPart{{Type: types.ContentPartImage, ImageURL: "image"}}

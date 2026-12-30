@@ -32,6 +32,8 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 		{name: "legacy", observed: limit},
 		{name: "over", observed: limit + 1, trigger: "context_limit"},
 		{name: "round", roundLimit: 1, trigger: "round_limit"},
+		{name: "round below", roundLimit: 3},
+		{name: "round with prefix", roundLimit: 3, workspace: "workspace rules", trigger: "round_limit"},
 		{name: "manual", trigger: "manual"},
 		{name: "manual prefix", workspace: "workspace rules", trigger: "manual"},
 		{name: "manual prefix anchored", workspace: "workspace rules", observed: limit - 1, trigger: "manual"},

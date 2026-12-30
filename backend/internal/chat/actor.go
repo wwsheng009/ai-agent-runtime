@@ -3632,12 +3632,12 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		Phase:              compactruntime.PhasePreTurn,
 		Tools:              a.compactToolSurface(ctx, turnID),
 	}
-	a.applyCompactProjection(session, &compactRequest, payload)
+	projected := a.applyCompactProjection(session, &compactRequest, payload)
 	// Prefer the durable pre-turn checkpoint. The loop also checks before
 	// each model call for resumed runs and continuations within one turn.
 	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok && spec.AutoCompactRoundLimit > 0 {
 		progress := session.RequestProgress()
-		compactRequest.Force = progress.LimitReached(history, progress.Get(provider, model), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
+		compactRequest.Force = progress.LimitReached(projected, progress.Get(provider, model), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
 		if compactRequest.Force {
 			compactRequest.TriggerReason = "user_turn_limit"
 			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
@@ -3727,7 +3727,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 
 	result.PublishCommitted()
 	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
-	historyguard.IndexWindow(session.visibleHistory()).AddEventSnapshot(payload)
+	historyguard.IndexWindow(a.agent.GetConfig().UserContext.Inject(session.visibleHistory())).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)
@@ -3767,7 +3767,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 
 // Match the loop's anchor and send budget without putting the frozen user
 // context in the history that gets summarized or committed.
-func (a *SessionActor) applyCompactProjection(session *Session, req *compactruntime.Request, payload map[string]any) {
+func (a *SessionActor) applyCompactProjection(session *Session, req *compactruntime.Request, payload map[string]any) []runtimetypes.Message {
 	req.CountTokens = a.llmRuntime.CountMessagesTokens
 	req.InputBudget, req.ToolSchemaTokens = agent.CompactTriggerBudget(a.llmRuntime, a.agent, req.Tools)
 	prefix := a.agent.GetConfig().UserContext
@@ -3787,6 +3787,7 @@ func (a *SessionActor) applyCompactProjection(session *Session, req *compactrunt
 	payload["tool_schema_tokens"] = req.ToolSchemaTokens
 	payload["replacement_token_limit"] = req.ReplacementTokenLimit
 	payload["token_before_includes_tools"] = req.HasObservedTokens && req.ToolSchemaTokens > 0
+	return projected
 }
 
 // compactReplacementTokenLimit fits a compaction replacement to the provider
@@ -3989,7 +3990,7 @@ func (a *SessionActor) runCompactWithTriggerReason(
 
 	result.PublishCommitted()
 	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
-	historyguard.IndexWindow(session.visibleHistory()).AddEventSnapshot(payload)
+	historyguard.IndexWindow(a.agent.GetConfig().UserContext.Inject(session.visibleHistory())).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
 	payload["compacted_messages"] = result.CompactedMessages
 	payload["message_count_after"] = len(result.ReplacementHistory)

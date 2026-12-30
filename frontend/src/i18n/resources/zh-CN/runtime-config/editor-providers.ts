@@ -363,18 +363,18 @@ export const zhRuntimeConfigEditorProviders = {
           autoCompactTokenLimitHint:
             "auto_compact_token_limit：触发自动压缩的 token 数。",
           autoCompactRoundMode: "压缩计数方式",
-          autoCompactRoundModeHint: "auto_compact_round_mode：选择按用户轮次还是模型请求次数计数。",
-          autoCompactRoundTurn: "用户轮次（默认）",
+          autoCompactRoundModeHint: "auto_compact_round_mode：选择按消息数还是模型请求次数计数。",
+          autoCompactRoundTurn: "消息数（turn，默认）",
           autoCompactRoundRequest: "模型请求次数",
           autoCompactRoundLimit: "计数阈值（0 关闭）",
           autoCompactRoundLimitHint:
             "auto_compact_round_limit：填 0 或留空仅关闭按计数触发的压缩。",
           autoCompactRoundLimitInvalid: "压缩计数阈值必须是非负整数。",
-          autoCompactRoundTurnHint: "每次用户发起对话计一轮，工具调用不会增加轮次。",
+          autoCompactRoundTurnHint: "统计当前请求中的 user 消息和已提交的助手消息。以 user 发送的上下文也计入，工具结果不计。",
           autoCompactRoundRequestHint:
             "只统计本会话中该提供商和模型的成功对话请求，包括工具返回后发给模型的请求。不计工具调用本身、失败请求或摘要请求。此计数不代表上游配额。",
           autoCompactRoundTriggerHint:
-            "达到阈值后，在下一次请求前压缩。压缩成功后重置本地进度，但不改变上游配额。",
+            "达到阈值后，在下一次请求前压缩。压缩成功后按新窗口重新计算消息数，请求次数归零，不影响上游配额。",
           autoCompactMode: "自动压缩模式",
           autoCompactModeHint:
             "选择触发自动压缩后使用的方式，不影响触发阈值。",

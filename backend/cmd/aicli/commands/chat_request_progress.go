@@ -4,6 +4,7 @@ import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 )
 
 func chatRequestProgress(session *ChatSession) historyguard.RequestProgress {
@@ -18,8 +19,13 @@ type chatPendingRequest struct {
 	source    historyguard.RequestSource
 }
 
-func chatDisplayRequestCount(session *ChatSession, provider, model string) historyguard.RequestCount {
+func chatDisplayProgressInputs(session *ChatSession, provider, model string) (historyguard.RequestCount, bool) {
+	var hasPrefix bool
 	count, _ := chatRuntimeSessionRead(session, func(s *runtimechat.Session) historyguard.RequestCount {
+		// Use only frozen data. A repaint must never load AGENTS.md or
+		// probe the environment, especially during a session restore.
+		hasPrefix = sessionmeta.String(s.Metadata.Context, sessionmeta.EnvironmentContextBlock) != "" ||
+			sessionmeta.String(s.Metadata.Context, sessionmeta.WorkspaceInstructions) != ""
 		item := s.RequestProgress().Get(provider, model)
 		// A restored snapshot may already include the response or a newer
 		// checkpoint. Only project +1 on the exact base we started from.
@@ -29,7 +35,7 @@ func chatDisplayRequestCount(session *ChatSession, provider, model string) histo
 		}
 		return item
 	})
-	return count
+	return count, hasPrefix
 }
 
 func saveChatRequestProgress(session *ChatSession, progress historyguard.RequestProgress) {
@@ -124,8 +130,11 @@ func applyChatRequestProgress(session *ChatSession, event events.Event) {
 			assistants := firstPositivePayloadInt(payload, "window_assistants")
 			session.promptMessagesMu.Lock()
 			old := session.actorWindow
-			if generation > progress.WindowID || old == nil ||
-				(users >= old.Users && assistants >= old.Assistants && (users != old.Users || assistants != old.Assistants)) {
+			// User inputs can shrink when a transient reminder expires. At
+			// the same revision and assistant count the next send supersedes
+			// the last checkpoint, not the other way around.
+			if generation > progress.WindowID || old == nil || assistants > old.Assistants ||
+				(assistants == old.Assistants && users != old.Users && (started || revision > progress.Revision)) {
 				session.actorWindow = &historyguard.ConversationWindow{Users: users, Assistants: assistants}
 				changed = true
 			}

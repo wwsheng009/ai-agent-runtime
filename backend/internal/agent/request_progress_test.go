@@ -32,8 +32,9 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 		},
 	}
 	require.NoError(t, runtime.RegisterProvider(p, provider))
-	a := NewAgentWithLLM(&Config{Name: "test", Provider: p, Model: m, DefaultMaxTokens: 256},
-		&MockSequenceMCPManager{output: "evidence"}, runtime)
+	cfg := &Config{Name: "test", Provider: p, Model: m, DefaultMaxTokens: 256}
+	cfg.UserContext.Environment = "workspace prefix"
+	a := NewAgentWithLLM(cfg, &MockSequenceMCPManager{output: "evidence"}, runtime)
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("progress")}
 	bus := events.NewBus()
 	a.SetEventBus(bus)
@@ -52,12 +53,24 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, started, 4)
 	require.Len(t, finished, 4)
+	require.Len(t, provider.requests, len(started))
 	require.NotEmpty(t, updates)
-	require.Equal(t, 2, updates[len(updates)-1].Payload["window_users"])
+	require.Equal(t, 2, updates[0].Payload["window_users"])
+	require.Equal(t, 3, updates[len(updates)-1].Payload["window_users"])
 	require.Equal(t, 4, updates[len(updates)-1].Payload["window_assistants"])
 	users, assistants := 0, 0
 	for i := range started {
-		require.Equal(t, []int{1, 1, 2, 2}[i], started[i].Payload["window_users"])
+		// The prefix counts once in every request view, but is never a
+		// submitted input that could turn a tool continuation into a user req.
+		var inputs []string
+		for _, msg := range provider.requests[i].Messages {
+			if msg.Role == "user" {
+				inputs = append(inputs, msg.Content)
+			}
+		}
+		require.Len(t, inputs, []int{2, 2, 3, 3}[i])
+		require.Equal(t, "workspace prefix", inputs[0])
+		require.Equal(t, len(inputs), started[i].Payload["window_users"])
 		require.Equal(t, i, started[i].Payload["window_assistants"])
 		source := []string{"user", "assistant", "user", "assistant"}[i]
 		require.Equal(t, source, started[i].Payload["compact_request_source"])
@@ -132,7 +145,8 @@ func TestRequestProgressReActResumeAndMidTurn(t *testing.T) {
 		require.Len(t, checkpoints, generation)
 		if generation > 0 {
 			checkpoint := checkpoints[generation-1].Payload
-			require.Equal(t, checkpoint["retained_turns"], checkpoint["window_users"].(int)+checkpoint["window_assistants"].(int))
+			// The summary is sent as a user input but is not newly retained dialogue.
+			require.Equal(t, checkpoint["retained_turns"].(int)+1, checkpoint["window_users"].(int)+checkpoint["window_assistants"].(int))
 			for _, e := range []events.Event{checkpoints[generation-1], started, finished} {
 				require.Equal(t, generation, e.Payload["compact_request_generation"])
 				require.Equal(t, generation, e.Payload["window_id"])

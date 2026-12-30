@@ -1,6 +1,10 @@
 package historyguard
 
-import "github.com/wwsheng009/ai-agent-runtime/internal/types"
+import (
+	"strings"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
+)
 
 // ConversationWindow is a derived index. It owns neither message bodies nor
 // wire data. Rebuild on replacement, append only under the history owner lock.
@@ -8,6 +12,8 @@ type ConversationWindow struct {
 	Users, Assistants int
 	Rows              int
 	seen              map[string]struct{}
+	injectedUsers     int
+	hasSessionUser    bool
 }
 
 // AddEventSnapshot mirrors counts, never the transcript or the wire view.
@@ -28,7 +34,14 @@ func IndexWindow(history []types.Message) ConversationWindow {
 func (w *ConversationWindow) Append(msg types.Message) {
 	w.Rows++
 	role := types.ConversationRole(msg)
-	if role == "" {
+	// Count user-role inputs as sent, without reclassifying host messages
+	// as human submissions for request receipts, replay or memory.
+	user := msg.ToolCallID == "" && strings.EqualFold(strings.TrimSpace(msg.Role), "user")
+	if !user && role == "" {
+		return
+	}
+	prefix := user && msg.Metadata.GetString(types.MetadataKeyContextStage, "") == types.ContextStageSessionUser
+	if prefix && w.hasSessionUser {
 		return
 	}
 	if id := types.MessageID(msg); id != "" {
@@ -40,11 +53,34 @@ func (w *ConversationWindow) Append(msg types.Message) {
 		}
 		w.seen[id] = struct{}{}
 	}
-	if role == "user" {
+	if user {
 		w.Users++
+		if role == "" {
+			w.injectedUsers++
+		}
+		if prefix {
+			w.hasSessionUser = true
+		}
 	} else {
 		w.Assistants++
 	}
+}
+
+// WithSessionUserContext restores the one frozen prefix omitted from stored
+// history. It is never a standalone turn in a newly opened, empty session.
+func (w ConversationWindow) WithSessionUserContext() ConversationWindow {
+	if !w.hasSessionUser && w.Users+w.Assistants > 0 {
+		w.Users++
+		w.injectedUsers++
+		w.hasSessionUser = true
+	}
+	return w
+}
+
+// Keep the durable checkpoint watermark independent of request-only layers.
+// Reinjecting the prefix must not retrigger compaction of the same dialogue.
+func (w ConversationWindow) dialogueTurns() int {
+	return w.Users - w.injectedUsers + w.Assistants
 }
 
 type Progress struct {
@@ -63,8 +99,8 @@ func SelectProgress(w ConversationWindow, item RequestCount, mode string, limit 
 		Left: w.Users, Right: w.Assistants, Total: w.Users + w.Assistants, SplitKnown: true}
 }
 
-// LimitReached uses committed values only. The TUI may independently project
-// a pending call through SelectProgress; that call never gates another send.
+// LimitReached takes the outgoing message view for turn mode and committed
+// request counts for request mode. A pending request never gates another send.
 func (p RequestProgress) LimitReached(history []types.Message, item RequestCount, mode string, limit int) bool {
 	if limit <= 0 || item.Generation != p.WindowID {
 		return false
@@ -74,5 +110,5 @@ func (p RequestProgress) LimitReached(history []types.Message, item RequestCount
 		window = IndexWindow(history)
 	}
 	progress := SelectProgress(window, item, mode, limit)
-	return progress.Total >= limit && (progress.Unit == "req" || progress.Total > p.RetainedTurns)
+	return progress.Total >= limit && (progress.Unit == "req" || window.dialogueTurns() > p.RetainedTurns)
 }

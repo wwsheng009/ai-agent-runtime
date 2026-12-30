@@ -195,8 +195,9 @@ func TestRequestWindowLive(t *testing.T) {
 	send(a, "Reply only with the second ID.", "ICE-83", 4, 1)
 	send(b, "Also remember the third ID: SKY-64. Reply only with the first ID.", "SUN-27", 6, 1)
 	send(a, "Keep all three IDs in the next progress note. For now reply only with the third ID.", "SKY-64", 8, 2)
-	send(a, pendingQuestion, "SUN-27 SKY-64", 2, 1)
-	send(b, "Reply only with the second ID.", "ICE-83", 4, 1)
+	// The new window also sends the provider summary as a user message.
+	send(a, pendingQuestion, "SUN-27 SKY-64", 3, 1)
+	send(b, "Reply only with the second ID.", "ICE-83", 5, 1)
 	require.Equal(t, 1, progress.WindowID)
 	require.Equal(t, 6, successes)
 	old, fresh := llm.PromptCacheKeyForEpoch(thread, 4), llm.PromptCacheKeyForEpoch(thread, 5)
@@ -236,7 +237,7 @@ func TestRequestWindowLive(t *testing.T) {
 	require.Equal(t, "LIME-57", strings.TrimSpace(out.Response.Output))
 	require.Equal(t, []string{"0:1+0", "1:0+0", "1:0+1"}, trace)
 	w := historyguard.IndexWindow(out.History)
-	require.Equal(t, 1, w.Users)
+	require.Equal(t, 2, w.Users) // deterministic summary and original prompt
 	require.Equal(t, 2, w.Assistants)
 	require.Equal(t, []string{thread, llm.PromptCacheKeyForEpoch(thread, 1)}, keys[6:])
 	require.Equal(t, 8, successes)

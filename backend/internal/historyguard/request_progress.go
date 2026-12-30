@@ -72,8 +72,7 @@ func (p RequestProgress) NextWindow() RequestProgress {
 // immediately retrigger the same compression.
 func (p RequestProgress) Replaced(history []types.Message) RequestProgress {
 	next := p.NextWindow()
-	w := IndexWindow(history)
-	next.RetainedTurns = w.Users + w.Assistants
+	next.RetainedTurns = IndexWindow(history).dialogueTurns()
 	next.Inputs = p.Inputs.retained(history)
 	return next
 }

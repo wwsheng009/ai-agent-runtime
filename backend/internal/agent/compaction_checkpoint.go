@@ -70,7 +70,7 @@ func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySess
 		marker.MarkHistoryReplaced()
 	}
 	session.ReplaceHistory(history)
-	loop.requestWindow = historyguard.IndexWindow(history)
+	loop.requestWindow = historyguard.IndexWindow(loop.agent.config.UserContext.Inject(history))
 	setSessionPromptCacheEpoch(session, epoch)
 	loop.publishRequestProgress(progress)
 	return nil
