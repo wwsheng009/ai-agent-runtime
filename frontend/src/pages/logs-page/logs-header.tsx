@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import type { RuntimeLogsConnectionState } from "@/hooks/use-runtime-logs";
 import { cn } from "@/lib/utils";
+import { useWorkspaceReturnPath } from "@/lib/workspace-route";
 import type {
   RuntimeLogLevelFilter,
   RuntimeLogsActiveChip,
@@ -74,6 +75,7 @@ export function LogsHeaderSection({
   streamError,
 }: LogsHeaderSectionProps) {
   const { t } = useTranslation("logs");
+  const workspacePath = useWorkspaceReturnPath();
   const { t: tCommon } = useTranslation("common");
   // The URL is the shareable source of truth, but it updates through React
   // Router's transition. Binding the input directly to it lets a deferred
@@ -135,7 +137,7 @@ export function LogsHeaderSection({
           </div>
           <nav className="flex flex-wrap items-center gap-2" aria-label={t("title")}>
             <Link
-              to="/workspace/chats/new"
+              to={workspacePath}
               className={cn(buttonVariants({ variant: "secondary", size: "sm" }))}
             >
               <ArrowLeftIcon size={14} />

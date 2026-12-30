@@ -6,6 +6,7 @@ import { buttonVariants } from "@/components/ui/button-variants";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { useWorkspaceReturnPath } from "@/lib/workspace-route";
 import type { AnalyticsCoverage } from "@/types/runtime";
 import { AlertTriangleIcon, ArrowLeftIcon, BarChart3Icon, CheckCircle2Icon, DatabaseIcon, RefreshCwIcon, TerminalSquareIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -17,6 +18,7 @@ import { formatPercent, partialReasonKey, qualityKey, shortID } from "./format";
 export function AnalyticsHeader({ onRefresh, refreshing }: { onRefresh: () => void; refreshing: boolean }) {
   const { t } = useTranslation("usageAnalytics");
   const { sessionId } = useParams();
+  const workspacePath = useWorkspaceReturnPath();
   const [searchParams] = useSearchParams();
   const listSearch = new URLSearchParams(searchParams);
   listSearch.delete("tab");
@@ -26,7 +28,7 @@ export function AnalyticsHeader({ onRefresh, refreshing }: { onRefresh: () => vo
   }
   const backTo = sessionId
     ? `/usage${listSearch.size > 0 ? `?${listSearch.toString()}` : ""}`
-    : "/workspace/chats/new";
+    : workspacePath;
   return (
     <header className="surface-panel relative overflow-hidden rounded-panel-lg px-3 py-3 sm:px-4">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,color-mix(in_srgb,var(--accent-primary)_18%,transparent),transparent_28%),radial-gradient(circle_at_right,color-mix(in_srgb,var(--accent-secondary)_12%,transparent),transparent_24%)]" />

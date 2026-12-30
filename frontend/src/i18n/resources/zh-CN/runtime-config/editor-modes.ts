@@ -23,7 +23,7 @@ export const zhRuntimeConfigEditorModes = {
       description: "选择工具执行命令时使用的 shell（自动探测或强制路径）。",
     },
     providerGroups: {
-      label: "Provider Groups",
+      label: "Provider 分组",
       description: "维护路由分组、故障切换、截断策略和成员列表。",
     },
     networkProxy: {
@@ -31,35 +31,35 @@ export const zhRuntimeConfigEditorModes = {
       description: "维护 runtime 上游 HTTP/HTTPS/SOCKS5 代理与 no_proxy。",
     },
     auth: {
-      label: "Auth 配置",
+      label: "身份验证",
       description: "维护 JWT、管理端和 Access Key 鉴权配置。",
     },
     routing: {
-      label: "Routing 配置",
+      label: "路由规则",
       description: "维护 routing 根配置和 routes 列表顺序。",
     },
     rateLimit: {
-      label: "Rate Limit",
+      label: "请求限流",
       description: "维护根限流、API Key 规则和路径级覆盖。",
     },
     resourceManager: {
-      label: "Resource Manager",
+      label: "资源管理",
       description: "维护资源管理开关、默认算法、健康检查和统计保留。",
     },
     providerQueue: {
-      label: "Provider Queue",
+      label: "Provider 队列",
       description: "维护 provider 级槽位、溢出策略、等待心跳和覆盖规则。",
     },
     concurrency: {
-      label: "Concurrency",
+      label: "并发控制",
       description: "维护全局并发上限、队列参数和 provider 级并发限制。",
     },
     retry: {
-      label: "Retry",
+      label: "重试策略",
       description: "维护全局重试默认值、增强策略和规则顺序。",
     },
     monitor: {
-      label: "Monitor",
+      label: "监控与告警",
       description: "维护 metrics、tracing、alert、pprof 和 memory 监控配置。",
     },
     websocket: {
@@ -67,7 +67,7 @@ export const zhRuntimeConfigEditorModes = {
       description: "维护 responses / realtime WebSocket 与 bridge 相关配置。",
     },
     circuitBreaker: {
-      label: "Circuit Breaker",
+      label: "熔断策略",
       description: "维护熔断阈值、时间窗口和半开恢复参数。",
     },
     mcp: {
@@ -76,7 +76,7 @@ export const zhRuntimeConfigEditorModes = {
         "管理 MCP Server：查看连接状态与工具数，支持新增、编辑、删除、启用/停用与热重载。",
     },
     transformer: {
-      label: "Transformer",
+      label: "请求与响应转换",
       description: "维护 HTTPTransformer 开关和 request/response body modifier。",
     },
     profiles: {

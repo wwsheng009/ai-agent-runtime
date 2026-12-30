@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { readAdminToken } from "@/lib/admin-token";
 import { cn } from "@/lib/utils";
+import { useWorkspaceReturnPath } from "@/lib/workspace-route";
 import type {
   ConnectorActionSpec,
   ConnectorBindingView,
@@ -66,6 +67,7 @@ interface PageNotice {
 
 export function ConnectorsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation("connectors");
+  const workspacePath = useWorkspaceReturnPath();
   const adminToken = readAdminToken();
 
   const [schema, setSchema] = useState<ConnectorSchema | null>(null);
@@ -333,7 +335,7 @@ export function ConnectorsPage({ embedded = false }: { embedded?: boolean } = {}
               {!embedded ? (
                 <>
                   <Link
-                    to="/workspace/chats/new"
+                    to={workspacePath}
                     className={cn(buttonVariants({ variant: "secondary", size: "sm" }))}
                   >
                     <ArrowLeftIcon size={14} />

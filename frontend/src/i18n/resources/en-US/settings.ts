@@ -50,11 +50,30 @@ export const enSettings = {
     saving: "Saving…",
     saved: "Saved. Changes apply to the next search.",
     failed: "Could not save search settings.",
+    loadFailed: "Could not load search settings. Try again.",
     retry: "Retry",
   },
   dialog: {
     title: "Settings",
-    backendConfig: "Backend config",
+    menu: "Settings menu",
+    search: "Search settings",
+    noMatch: "No matching settings. Try another keyword.",
+    keywords: {
+      appearance: "Frontend settings, frontend preferences",
+      providers: "Backend configuration, runtime configuration, model providers",
+      automation: "Task settings, scheduled tasks, run history",
+    },
+    discard: "You have unsaved changes. Close settings and discard them?",
+    resumeDraft: "Return to unsaved changes",
+    shortDraft: "View draft",
+    groups: {
+      general: "Preferences",
+      execution: "Tasks & execution",
+      models: "Models & routing",
+      tools: "Tools & integrations",
+      performance: "Performance & reliability",
+      system: "System & network",
+    },
     resetFrontendDefaults: "Reset frontend defaults",
     resetFrontendDefaultsConfirm:
       "Reset all frontend defaults? Current appearance, workspace, and chat preferences will be overwritten immediately.",
@@ -270,7 +289,6 @@ export const enSettings = {
     summaryLoading: "Runtime model catalog is loading.",
     summaryTemplate:
       "Detected {{providerCount}} providers. The default session now routes to {{provider}} / {{model}}.",
-    openBackendConfig: "Open backend config page",
     manageProviders: "Manage Provider list",
     executionMode: "Execution mode",
     executionModeDescription:

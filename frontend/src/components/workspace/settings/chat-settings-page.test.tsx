@@ -132,6 +132,7 @@ function renderPage() {
       <SettingsProvider>
         <ChatSettingsPage
           modelOptions={["gpt-4o-mini"]}
+          onManageProviders={vi.fn()}
           onModelChange={vi.fn()}
           onProviderChange={vi.fn()}
           providerOptions={["openai"]}

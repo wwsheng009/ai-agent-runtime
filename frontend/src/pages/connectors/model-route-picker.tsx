@@ -8,13 +8,18 @@
 //   * 「(全局默认)」选项代表清空该项（回落宿主全局默认）。
 // 候选来自 runtime 模型目录（宿主投影），不推断、不缓存到 localStorage。
 
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { Button } from "@/components/ui/button";
+import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
 import { fieldControlVariants } from "@/components/ui/field-variants";
 import { Input } from "@/components/ui/input";
+import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
+import { useFocusTrap } from "@/components/ui/use-focus-trap";
 import type { ConnectorRoutePolicyView } from "@/types/runtime";
 import {
   advanceAfterModelSelect,
@@ -45,6 +50,18 @@ export interface ModelRoutePickerProps {
 
 const REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 
+// 表单本身可滚动。将选择器放到编辑窗外，短屏只滚动候选，保留返回和关闭。
+function RouteDialog({ onDismiss, ...props }: ComponentProps<typeof DialogPanel> & {
+  onDismiss: () => void;
+}) {
+  return createPortal(
+    <DialogOverlay className="z-[130]" onDismiss={onDismiss}>
+      <DialogPanel {...props} aria-modal="true" className="max-h-full max-w-md outline-none" />
+    </DialogOverlay>,
+    document.body,
+  );
+}
+
 /** 选中 provider 的模型清单（无 provider 或目录缺失 = 空）。 */
 function modelsFor(
   catalog: ModelRoutePickerProps["catalog"],
@@ -72,7 +89,6 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
   const [modelQuery, setModelQuery] = useState("");
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const selectedProvider = value.provider ?? "";
@@ -99,7 +115,8 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
     setModelQuery("");
     const advance = advanceAfterProviderSelect({
       providerChanged: changed,
-      hasModel: hasSection("model"),
+      // 当前 sections 还是旧供应商的，不能据此跳过新供应商的模型列表。
+      hasModel: modelsFor(catalog, provider).length > 0,
       hasReasoning: hasSection("reasoning"),
     });
     if (advance.pending) {
@@ -188,7 +205,7 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
   }
 
   function goBackToRoot() {
-    setView({ level: "root" });
+    setView({ level: "root", returnTo: activeSection?.id });
     setProviderQuery("");
     setModelQuery("");
   }
@@ -200,42 +217,26 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
     setOpen(true);
   }
 
-  function closePanel(restoreFocus = false) {
+  function closePanel() {
     setOpen(false);
-    if (restoreFocus) {
-      requestAnimationFrame(() => triggerRef.current?.focus());
-    }
+    requestAnimationFrame(() => triggerRef.current?.focus());
   }
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    function onPointerDown(event: PointerEvent) {
-      const target = event.target;
-      if (!(target instanceof Node)) {
-        return;
-      }
-      if (!rootRef.current?.contains(target) && !panelRef.current?.contains(target)) {
-        closePanel();
-      }
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") {
-        return;
-      }
-      if (view.level === "section") {
-        setView({ level: "root" });
-        return;
-      }
-      closePanel(true);
-    }
-    window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+  useDialogLifecycle(open, () => {
+    if (view.level === "section") goBackToRoot();
+    else closePanel();
+  });
+  useFocusTrap(panelRef, open);
+  // 只在换层时交接焦点，不因筛选或刷新候选而打断用户。
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    const target = view.level === "section"
+      ? panel.querySelector<HTMLElement>("[data-composer-model-panel-filter]")
+        ?? panel.querySelector<HTMLElement>('[aria-selected="true"]')
+        ?? panel.querySelector<HTMLElement>('[role="option"]')
+      : view.returnTo && panel.querySelector<HTMLElement>(`[data-composer-model-panel-row="${view.returnTo}"]`);
+    (target ?? panel.querySelector<HTMLElement>("[data-composer-model-panel-row]") ?? panel).focus();
   }, [open, view]);
 
   function handlePanelKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -271,17 +272,18 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
   }
 
   return (
-    <div ref={rootRef} className="relative">
+    <div className="min-w-0">
       <p className="mb-1 text-xs text-muted-foreground">{t("connectorDialog.routeTitle")}</p>
       <button
         ref={triggerRef}
         type="button"
         aria-haspopup="dialog"
+        aria-controls={open ? panelId : undefined}
         aria-expanded={open}
-        onClick={() => (open ? closePanel(true) : openPanel())}
+        onClick={openPanel}
         title={summaryLabel}
         className={cn(
-          "flex items-center justify-between gap-2",
+          "flex min-h-11 items-center justify-between gap-2",
           fieldControlVariants({ size: "md", surface: "soft" }),
         )}
       >
@@ -290,56 +292,51 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
       </button>
 
       {open ? (
-        <div
+        <RouteDialog
           ref={panelRef}
           id={panelId}
           role="dialog"
           aria-label={t("connectorDialog.routeTitle")}
           data-connector-route-panel
           data-connector-route-panel-level={activeSection ? "section" : "root"}
+          onDismiss={closePanel}
           onKeyDown={handlePanelKeyDown}
           tabIndex={-1}
-          className={cn(
-            "absolute left-0 top-full z-50 mt-1 flex w-max min-w-[min(22rem,100%)] flex-col overflow-hidden",
-            "rounded-card-lg border border-border bg-surface-overlay shadow-[0_10px_24px_rgba(0,0,0,0.24)] outline-none",
-          )}
         >
-          <header className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+          <header className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1">
             {activeSection ? (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
                 aria-label={tWorkspace("composer.modelPanel.back")}
                 onClick={goBackToRoot}
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
+                className="size-11 shrink-0"
               >
-                <ChevronLeftIcon size={12} aria-hidden="true" />
-              </button>
+                <ChevronLeftIcon size={18} aria-hidden="true" />
+              </Button>
             ) : null}
-            <span
-              className="app-text-9 uppercase tracking-[0.12em] text-muted-foreground"
-            >
-              {activeSection
-                ? activeSection.label
-                : t("connectorDialog.routeTitle")}
-            </span>
-            <button
-              type="button"
+            <h2 className="px-2 text-sm font-semibold text-foreground">
+              {activeSection?.label ?? t("connectorDialog.routeTitle")}
+            </h2>
+            <Button
+              variant="ghost"
+              size="icon"
               aria-label={tWorkspace("composer.modelPanel.close")}
-              onClick={() => closePanel(true)}
-              className="ml-auto inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
+              onClick={closePanel}
+              className="ml-auto size-11 shrink-0"
             >
-              <XIcon size={12} aria-hidden="true" />
-            </button>
+              <XIcon size={18} aria-hidden="true" />
+            </Button>
           </header>
 
           {activeSection ? (
-            <div className="flex min-h-0 flex-col">
+            <div key={activeSection.id} className="flex min-h-0 flex-col">
               {activeSection.id === "provider" || activeSection.id === "model" ? (
                 <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-2.5 py-2">
                   <Input
                     autoComplete="off"
-                    size="sm"
-                    surface="transparent"
+                    size="md"
+                    surface="soft"
                     aria-label={t("connectorDialog.routeFilterPlaceholder")}
                     data-composer-model-panel-filter={activeSection.id}
                     placeholder={t("connectorDialog.routeFilterPlaceholder")}
@@ -352,24 +349,33 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
                         setModelQuery(event.currentTarget.value);
                       }
                     }}
-                    className="h-auto min-w-0 flex-1 border-0 bg-transparent px-0 py-0 focus-visible:ring-0"
+                    className="min-w-0 flex-1"
                   />
                 </div>
               ) : null}
               <div
                 role="listbox"
-                className="flex max-h-64 min-h-0 flex-col gap-0.5 overflow-y-auto p-1.5"
+                aria-label={activeSection.label}
+                className="flex h-64 min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
               >
+                {activeSection.options.length === 0 && (
+                  <div role="option" aria-disabled="true" className="px-2.5 py-2 text-sm text-muted-foreground">
+                    {activeSection.id === "provider"
+                      ? tWorkspace("composer.modelPanel.providerFilterEmpty")
+                      : tWorkspace("composer.modelPanel.modelFilterEmpty")}
+                  </div>
+                )}
                 {activeSection.options.map((option) => (
                   <button
                     key={`${activeSection.id}\u0000${option.value}`}
                     type="button"
                     role="option"
+                    data-composer-model-panel-option={activeSection.id}
                     aria-selected={option.selected}
                     onClick={option.onSelect}
                     title={option.label}
                     className={cn(
-                      "flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left leading-5 transition",
+                      "flex min-h-11 w-full shrink-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left leading-5 transition",
                       option.selected
                         ? "bg-surface-soft text-foreground"
                         : "text-muted-foreground hover:bg-surface-soft hover:text-foreground",
@@ -378,7 +384,7 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
                     <span className="flex size-4 shrink-0 items-center justify-center">
                       {option.selected ? <CheckIcon size={13} aria-hidden="true" /> : null}
                     </span>
-                    <span className="truncate text-sm">{option.label}</span>
+                    <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{option.label}</span>
                   </button>
                 ))}
               </div>
@@ -386,7 +392,7 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
           ) : (
             <div
               role="group"
-              className="flex min-h-0 flex-col gap-0.5 p-1.5"
+              className="flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
             >
               {sections.map((section) => {
                 const sectionPending =
@@ -400,20 +406,19 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
                     key={section.id}
                     type="button"
                     aria-haspopup="listbox"
+                    data-composer-model-panel-row={section.id}
                     onClick={() => setView({ level: "section", section: section.id })}
                     className={cn(
-                      "flex w-full cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left transition",
+                      "flex min-h-11 w-full shrink-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-2 text-left transition",
                       "text-muted-foreground hover:bg-surface-soft hover:text-foreground",
                     )}
                   >
-                    <span className="shrink-0 app-text-9 uppercase tracking-[0.12em]">
-                      {section.label}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                      {section.value}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-xs">{section.label}</span>
+                      <span className="truncate text-sm text-foreground">{section.value}</span>
                     </span>
                     {sectionPending ? (
-                      <span className="shrink-0 rounded-chip border border-amber-300/40 px-1.5 app-text-10 text-amber-700">
+                      <span className="shrink-0 rounded-chip border border-accent-orange/40 px-1.5 text-xs text-accent-orange">
                         {t("connectorDialog.routePendingConfirm")}
                       </span>
                     ) : null}
@@ -427,7 +432,7 @@ export function ModelRoutePicker({ value, catalog, onChange }: ModelRoutePickerP
               })}
             </div>
           )}
-        </div>
+        </RouteDialog>
       ) : null}
       <p className="mt-1 text-xs text-muted-foreground">{t("dialog.routeHint")}</p>
     </div>

@@ -12,7 +12,11 @@ export function useDialogFocus(open: boolean) {
   useEffect(() => {
     const panel = panelRef.current;
     if (open && panel) {
-      (panel.querySelector<HTMLElement>("[data-dialog-close]") ?? panel).focus();
+      // 原生 autoFocus 早于 useFocusRestore 记录入口；表单在记录之后再聚焦首字段。
+      const target = panel.querySelector<HTMLElement>("[data-dialog-initial-focus]")
+        ?? panel.querySelector<HTMLElement>("[data-dialog-close]")
+        ?? panel;
+      target.focus();
     }
   }, [open]);
 

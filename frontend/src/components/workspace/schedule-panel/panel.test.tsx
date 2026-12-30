@@ -2,6 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SchedulePanel } from "./panel";
@@ -259,7 +260,9 @@ describe("SchedulePanel actions", () => {
 
     act(() => {
       root?.render(
-        <SchedulePanel sessionId="session-1" showGlobalAutomationLink />,
+        <MemoryRouter>
+          <SchedulePanel sessionId="session-1" showGlobalAutomationLink />
+        </MemoryRouter>,
       );
     });
     const link = container.querySelector<HTMLAnchorElement>(
@@ -267,6 +270,7 @@ describe("SchedulePanel actions", () => {
     );
     expect(link).toBeInstanceOf(HTMLAnchorElement);
     expect(link?.getAttribute("href")).toBe("/automation");
+    expect(link?.getAttribute("aria-haspopup")).toBe("dialog");
 
     act(() => {
       root?.render(<SchedulePanel sessionId="session-1" />);

@@ -1,7 +1,8 @@
 // 由 components/workspace/workspace-shell.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
 
 import { type WorkspacePanelSurfaceId } from "@/components/workspace/panel-registry";
 import { type SettingsSectionId } from "@/components/workspace/settings";
@@ -20,6 +21,7 @@ import {
   resolveWorkspaceSidebarWidthMax,
 } from "@/lib/layout/sidebar-width";
 import { cn } from "@/lib/utils";
+import { SettingsRouteContext } from "@/lib/workspace-route";
 
 import { WorkspaceMainSection } from "./workspace-shell/main-section";
 import { buildNewThreadSuggestions } from "./workspace-shell/new-thread-suggestions";
@@ -160,10 +162,9 @@ export function WorkspaceShell({
   const [sidebarWidthOverride, setSidebarWidthOverride] = useState<
     number | null
   >(null);
-  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+  const navigate = useNavigate();
+  const settingsEntry = useContext(SettingsRouteContext);
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>("chat");
-  const [settingsSection, setSettingsSection] =
-    useState<SettingsSectionId>("appearance");
   // P0-2：右栏宽度状态源（模式 + 视口重算 + 提交持久化）；宽度算术只在 lib/layout/rail-width.ts。
   const [railSurface, setRailSurface] =
     useState<WorkspacePanelSurfaceId | null>(null);
@@ -222,12 +223,18 @@ export function WorkspaceShell({
     (team) => (team.status || "").trim().toLowerCase() === "active",
   ).length;
 
+  const openSettings = useCallback((section: SettingsSectionId = "appearance") => {
+    if (settingsEntry) return;
+    void navigate(section === "workspace" ? "/settings/workspace" : "/settings", {
+      state: { fromWorkspace: true },
+    });
+  }, [navigate, settingsEntry]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
-        setSettingsSection("appearance");
-        setSettingsDialogOpen(true);
+        openSettings();
       }
     };
 
@@ -235,7 +242,7 @@ export function WorkspaceShell({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [openSettings]);
 
   const messageListStyle: CSSProperties | undefined = isNewThread
     ? undefined
@@ -243,11 +250,6 @@ export function WorkspaceShell({
         paddingBottom: `calc(${composerOverlayHeight}px + 0.75rem)`,
         scrollPaddingBottom: `calc(${composerOverlayHeight}px + 0.75rem)`,
       };
-
-  function openSettings(section: SettingsSectionId = "appearance") {
-    setSettingsSection(section);
-    setSettingsDialogOpen(true);
-  }
 
   // Markdown rows memoize their component map by this callback.
   const handleOpenArtifact = useCallback((artifactId: string) => {
@@ -471,9 +473,6 @@ export function WorkspaceShell({
         selectedModel={selectedModel}
         selectedProvider={selectedProvider}
         setArtifactDialogOpen={setArtifactDialogOpen}
-        setSettingsDialogOpen={setSettingsDialogOpen}
-        settingsDialogOpen={settingsDialogOpen}
-        settingsSection={settingsSection}
         t={t}
       />
     </div>

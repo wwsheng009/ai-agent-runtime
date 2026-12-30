@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import type { RuntimeScheduleTask } from "@/types/runtime";
@@ -6,8 +6,18 @@ import type { RuntimeScheduleTask } from "@/types/runtime";
 import { AUTOMATION_RUNS_ALL_TASKS } from "./runs-panel";
 import type { AutomationView } from "./types";
 
-export function useAutomationNavigation(tasks: RuntimeScheduleTask[]) {
-  const [searchParams, setSearchParams] = useSearchParams();
+export type AutomationLocation = {
+  search: string;
+  replaceSearch: (search: string) => void;
+};
+
+export function useAutomationNavigation(tasks: RuntimeScheduleTask[], location?: AutomationLocation) {
+  const [routeParams, setSearchParams] = useSearchParams();
+  const search = location?.search;
+  const searchParams = useMemo(
+    () => search === undefined ? routeParams : new URLSearchParams(search),
+    [routeParams, search],
+  );
   const requestedView = searchParams.get("view");
   const view: AutomationView =
     requestedView === "runs" || requestedView === "templates"
@@ -35,12 +45,13 @@ export function useAutomationNavigation(tasks: RuntimeScheduleTask[]) {
       }
 
       if (next.toString() !== searchParams.toString()) {
+        if (location) return location.replaceSearch(next.toString());
         setSearchParams(next, {
           replace: nextView === view && taskId === runsTaskId,
         });
       }
     },
-    [runsTaskId, searchParams, setSearchParams, view],
+    [location, runsTaskId, searchParams, setSearchParams, view],
   );
 
   const selectRunsTask = useCallback(

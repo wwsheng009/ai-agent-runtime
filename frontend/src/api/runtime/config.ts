@@ -39,11 +39,22 @@ const runtimeMemorySettingsUrl = buildRuntimeUrl(
 const runtimeServiceUrl = buildRuntimeUrl("/api/runtime/service");
 const runtimeServiceRestartUrl = buildRuntimeUrl("/api/runtime/service/restart");
 
+export class InvalidConfigDocumentError extends Error {}
+
+// A successful HTTP response alone must never replace a draft with an empty document.
+function readConfigDocument(response: RuntimeConfigDocumentResponse) {
+  const document = response?.document;
+  if (typeof document?.raw !== "string" || document.parsed === undefined) {
+    throw new InvalidConfigDocumentError("Incomplete runtime configuration document");
+  }
+  return document;
+}
+
 export async function getRuntimeConfigDocument() {
   const response = await fetchRuntimeJson<RuntimeConfigDocumentResponse>(
     runtimeConfigDocumentUrl,
   );
-  return response.document;
+  return readConfigDocument(response);
 }
 
 export async function saveRuntimeConfigDocument(
@@ -59,7 +70,7 @@ export async function saveRuntimeConfigDocument(
       body: JSON.stringify(request),
     },
   );
-  return response.document;
+  return readConfigDocument(response);
 }
 
 export async function writeRuntimeConfigDocument(
@@ -75,7 +86,7 @@ export async function writeRuntimeConfigDocument(
       body: JSON.stringify(request),
     },
   );
-  return response.document;
+  return readConfigDocument(response);
 }
 
 export async function previewRuntimeConfigDocument(
@@ -91,7 +102,7 @@ export async function previewRuntimeConfigDocument(
       body: JSON.stringify(request),
     },
   );
-  return response.document;
+  return readConfigDocument(response);
 }
 
 /**

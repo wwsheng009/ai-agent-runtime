@@ -55,9 +55,13 @@ export function useScheduleContextOptions(createForm: CreateFormState) {
     let cancelled = false;
     void listWorkspaceDirectories()
       .then((response) => {
-        if (!cancelled) {
-          setWorkspaces(response.directories);
+        if (cancelled) return;
+        // 空目录可直接手填；响应缺少列表时还需提示加载失败。
+        if (!Array.isArray(response?.directories)) {
+          setWorkspacesLoadFailed(true);
+          return;
         }
+        setWorkspaces(response.directories);
       })
       .catch(() => {
         if (!cancelled) {

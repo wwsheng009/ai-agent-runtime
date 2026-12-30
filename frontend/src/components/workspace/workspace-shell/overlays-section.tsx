@@ -1,10 +1,10 @@
 // 由 components/workspace/workspace-shell.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { type Dispatch, type SetStateAction, Suspense } from "react";
+import { type Dispatch, type SetStateAction, Suspense, useContext } from "react";
 import { type TFunction } from "i18next";
 
 import { MessageBacktrackDialog } from "@/components/workspace/message-backtrack-dialog";
-import { type SettingsSectionId } from "@/components/workspace/settings";
+import { SettingsRouteContext } from "@/lib/workspace-route";
 
 import {
   ArtifactDetailDialog,
@@ -38,9 +38,6 @@ type WorkspaceOverlaysSectionProps = Pick<
 > & {
   artifactDialogOpen: boolean;
   setArtifactDialogOpen: Dispatch<SetStateAction<boolean>>;
-  setSettingsDialogOpen: Dispatch<SetStateAction<boolean>>;
-  settingsDialogOpen: boolean;
-  settingsSection: SettingsSectionId;
   t: TFunction<"workspace">;
 };
 
@@ -66,11 +63,9 @@ export function WorkspaceOverlaysSection({
   selectedProvider,
   artifactDialogOpen,
   setArtifactDialogOpen,
-  setSettingsDialogOpen,
-  settingsDialogOpen,
-  settingsSection,
   t,
 }: WorkspaceOverlaysSectionProps) {
+  const entry = useContext(SettingsRouteContext);
   return (
     <>
       {artifactDialogOpen && selectedArtifact ? (
@@ -82,15 +77,14 @@ export function WorkspaceOverlaysSection({
           />
         </Suspense>
       ) : null}
-      {settingsDialogOpen ? (
+      {entry ? (
         <Suspense fallback={<SettingsDialogFallback message={t("shell.loadingSettingsPanel")} />}>
           <SettingsDialog
-            defaultSection={settingsSection}
+            defaultSection={entry.section}
             modelOptions={modelOptions}
-            onClose={() => setSettingsDialogOpen(false)}
+            onClose={entry.close}
             onModelChange={onModelChange}
             onProviderChange={onProviderChange}
-            open={settingsDialogOpen}
             providerOptions={providerOptions}
             runtimeModelsError={runtimeModelsError}
             runtimeModelsLoading={runtimeModelsLoading}

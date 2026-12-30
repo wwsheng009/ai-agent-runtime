@@ -22,7 +22,7 @@ export function RescanSection({ available, done, onStart }: RescanSectionProps) 
   return (
     <section className="flex flex-col gap-2 rounded-card border border-accent-primary-border bg-accent-primary-soft/40 px-3 py-2.5">
       <p className="text-xs text-muted-foreground">{t("dialog.rescanHint")}</p>
-      <Button variant="secondary" size="sm" className="self-start" onClick={onStart}>
+      <Button data-rescan-trigger variant="secondary" size="sm" className="self-start" onClick={onStart}>
         {t("dialog.rescanLogin")}
       </Button>
       {done ? <p className="text-xs text-accent-primary">{t("dialog.rescanDone")}</p> : null}

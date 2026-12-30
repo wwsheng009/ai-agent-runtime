@@ -137,7 +137,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
           </SettingsBadgeList>
         }
       >
-        <div className="grid gap-3 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <div className="rounded-card border border-border bg-surface-softer p-3">
             <div className="text-sm font-semibold text-foreground">
               {t("editor.shell.fields.autoDetect")}
@@ -193,7 +193,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
             />
           </ConfigFormField>
 
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ConfigFormField label={t("editor.shell.fields.probeTimeout")}>
               <input
                 className={editorControlClassName}
@@ -211,11 +211,13 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
                 options={[
                   {
                     value: "stdin",
-                    label: t("editor.shell.deliveryOptions.stdin"),
+                    label: "stdin",
+                    description: t("editor.shell.deliveryOptions.stdin"),
                   },
                   {
                     value: "argv",
-                    label: t("editor.shell.deliveryOptions.argv"),
+                    label: "argv",
+                    description: t("editor.shell.deliveryOptions.argv"),
                   },
                 ]}
                 value={config.scriptDelivery}
@@ -229,7 +231,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
         </div>
 
         <div className="mt-4 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-semibold text-foreground">
               {t("editor.shell.prefer.title")}
             </div>
@@ -246,7 +248,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
               {config.prefer.map((id, index) => (
                 <li
                   key={id}
-                  className="flex items-center justify-between rounded-card border border-border bg-surface-softer px-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-surface-softer px-3 py-2"
                 >
                   <span className="font-mono text-sm">{id}</span>
                   <SettingsActionGroup>
@@ -327,6 +329,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
         }
         description={t("editor.shell.probe.description")}
         descriptionClassName="mt-1"
+        bodyClassName="[overflow-wrap:anywhere]"
         headerAside={
           <SettingsActionButton
             variant="secondary"
@@ -384,7 +387,7 @@ export function RuntimeShellDomainEditor({ config, onChange }: RuntimeShellDomai
                   )}
                   {candidate.id}
                 </span>
-                <span className="flex-1 truncate text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1 text-xs text-muted-foreground max-md:order-last max-md:basis-full">
                   {candidate.path || candidate.reason || "--"}
                 </span>
                 <span className="text-xs text-muted-foreground">

@@ -152,6 +152,8 @@ export function WorkspaceSidebarRuntimeSection({
         </Button>
         <Link
           to="/runtime/config"
+          state={{ fromWorkspace: true }}
+          aria-haspopup="dialog"
           onClick={onCloseMobile}
           className={cn(
             buttonVariants({ variant: "secondary", size: "sm" }),
@@ -162,6 +164,8 @@ export function WorkspaceSidebarRuntimeSection({
         </Link>
         <Link
           to="/runtime/skills"
+          state={{ fromWorkspace: true }}
+          aria-haspopup="dialog"
           onClick={onCloseMobile}
           className={cn(
             buttonVariants({ variant: "secondary", size: "sm" }),
@@ -172,6 +176,8 @@ export function WorkspaceSidebarRuntimeSection({
         </Link>
         <Link
           to="/automation"
+          state={{ fromWorkspace: true }}
+          aria-haspopup="dialog"
           onClick={onCloseMobile}
           className={cn(
             buttonVariants({ variant: "secondary", size: "sm" }),

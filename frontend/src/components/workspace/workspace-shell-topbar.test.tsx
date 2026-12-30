@@ -82,7 +82,7 @@ describe("WorkspaceShellTopbar", () => {
 
     for (const label of [
       "打开聊天导航",
-      "自动化中心",
+      "自动化任务",
       "日志",
       "更多入口",
       "设置",
@@ -97,6 +97,7 @@ describe("WorkspaceShellTopbar", () => {
     );
     expect(automationLink).toBeInstanceOf(HTMLAnchorElement);
     expect(automationLink?.getAttribute("href")).toBe("/automation");
+    expect(automationLink?.getAttribute("aria-haspopup")).toBe("dialog");
     expect(automationLink?.querySelector("svg")).toBeInstanceOf(SVGElement);
 
     const moreTrigger = container.querySelector(
@@ -109,7 +110,7 @@ describe("WorkspaceShellTopbar", () => {
     expect(container.querySelector('[aria-label="使用分析"]')).toBeInstanceOf(
       HTMLElement,
     );
-    expect(container.querySelector('[aria-label="Runtime"]')).toBeInstanceOf(
+    expect(container.querySelector('[aria-label="运行时配置"]')).toBeInstanceOf(
       HTMLElement,
     );
 

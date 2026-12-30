@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
 import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
+import { useDialogFocus } from "@/hooks/workspace/use-dialog-focus";
 import { cn } from "@/lib/utils";
 
 type ConfigDomainDialogProps = {
@@ -32,6 +33,7 @@ export function ConfigDomainDialog({
 }: ConfigDomainDialogProps) {
   const { t } = useTranslation("runtimeConfig");
   useDialogLifecycle(open, onClose);
+  const panelRef = useDialogFocus(open);
 
   if (!open || typeof document === "undefined") {
     return null;
@@ -39,7 +41,14 @@ export function ConfigDomainDialog({
 
   return createPortal(
     <DialogOverlay className="z-[140]" onDismiss={onClose}>
-      <DialogPanel elevation="lg" className={widthClassName}>
+      <DialogPanel
+        aria-label={title}
+        aria-modal="true"
+        className={widthClassName}
+        elevation="lg"
+        ref={panelRef}
+        role="dialog"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-border px-3 py-3 sm:px-4">
           <div>
             <div className="app-text-11 uppercase tracking-[0.14em] text-accent-secondary">
@@ -55,6 +64,7 @@ export function ConfigDomainDialog({
             ) : null}
           </div>
           <Button
+            data-dialog-close
             variant="ghost"
             size="icon"
             onClick={onClose}

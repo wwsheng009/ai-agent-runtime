@@ -3,13 +3,13 @@
 // credential_ready 时把 settings/secrets 合并 PATCH 回连接器并回调父页刷新。
 //
 // 状态机：starting → wait | scanned（轮询中）→ confirmed（回填）| expired（停止）。
-// 轮询失败即停（避免打爆上游），可手动刷新恢复；Escape 关闭并中止轮询；
+// 轮询失败即停（避免打爆上游），可手动刷新恢复；由外层弹窗统一关闭；
 // 回填保存中通过 onBusyChange 通知外层拦截关闭。
 //
 // 该面板只负责「面板内容」（可选标题 + 主体 + 底栏），外层弹窗（action-dialog）
 // 与「新增连接器」对话框内嵌（connector-dialog）共用同一份逻辑。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toString as qrToString } from "qrcode";
 
@@ -178,6 +178,9 @@ export function ConnectorLoginPanel({
     };
   }, [pollingActive, connectorId, loginId, adminToken, expiresAt]);
 
+  // 父层进入忙碌态时会重建回调，不能因此取消正在等待的回填结果。
+  const notifyRefilled = useEffectEvent(() => onRefilled?.());
+
   // confirmed + credential_ready：把 settings/secrets 合并 PATCH 回连接器（同一 login_id 只做一次）。
   useEffect(() => {
     if (!connectorId || !payload) {
@@ -206,7 +209,7 @@ export function ConnectorLoginPanel({
         );
         if (!cancelled) {
           setRefilled(true);
-          onRefilled?.();
+          notifyRefilled();
         }
       } catch (caught) {
         if (!cancelled) {
@@ -222,19 +225,7 @@ export function ConnectorLoginPanel({
     return () => {
       cancelled = true;
     };
-  }, [connectorId, payload, adminToken, onRefilled]);
-
-  // Escape 关闭并中止轮询；回填保存中拦截（与遮罩/按钮一致）。
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || refilling) {
-        return;
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [refilling, onClose]);
+  }, [connectorId, payload, adminToken]);
 
   const qrContent = payload?.qr_code_content?.trim() ?? "";
   const directImage = isDirectImageSource(qrContent);
@@ -325,7 +316,7 @@ export function ConnectorLoginPanel({
         </header>
       ) : null}
 
-      <div className="flex flex-col gap-3 px-4 py-3">
+      <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3">
         {starting ? (
           <p className="text-sm text-muted-foreground">
             {t("actionDialog.starting")}
@@ -342,7 +333,7 @@ export function ConnectorLoginPanel({
             <img
               src={qrImageSrc}
               alt={t("actionDialog.qrAlt")}
-              className="mx-auto h-48 w-48 rounded-card border border-border bg-surface-soft object-contain"
+              className="mx-auto h-48 w-48 shrink-0 rounded-card border border-border bg-surface-soft object-contain"
             />
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -420,7 +411,7 @@ export function ConnectorLoginPanel({
         >
           {refreshing ? t("actionDialog.refreshing") : t("actionDialog.refresh")}
         </Button>
-        <Button variant="ghost" size="sm" disabled={refilling} onClick={onClose}>
+        <Button data-dialog-close variant="ghost" size="sm" disabled={refilling} onClick={onClose}>
           {t("actionDialog.close")}
         </Button>
       </footer>

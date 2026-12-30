@@ -326,6 +326,8 @@ export function WorkspaceShellTopbar({
         ) : null}
         <Link
           to="/automation"
+          state={{ fromWorkspace: true }}
+          aria-haspopup="dialog"
           className={cn(
             buttonVariants({ variant: "ghost", size: "icon" }),
             "shrink-0",
@@ -400,7 +402,7 @@ export function WorkspaceShellTopbar({
                 const step = event.key === "ArrowDown" ? 1 : -1;
                 items[(current + step + items.length) % items.length]?.focus();
               }}
-              className="absolute right-0 top-full z-50 mt-1 w-max min-w-[13rem] rounded-card-lg border border-border bg-surface-overlay p-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.24)]"
+              className="absolute right-0 top-full z-50 mt-1 max-h-[calc(100dvh-4rem)] w-max min-w-[13rem] overflow-y-auto rounded-card-lg border border-border bg-surface-overlay p-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.24)]"
             >
               <button
                 type="button"
@@ -452,26 +454,31 @@ export function WorkspaceShellTopbar({
                   ) : null}
                 </button>
               ) : null}
-              <Link
-                to="/usage"
-                role="menuitem"
-                aria-label={t("topbar.usage")}
-                className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
-                onClick={() => setMoreOpen(false)}
-              >
-                <ChartNoAxesCombinedIcon aria-hidden="true" size={14} />
-                <span className="min-w-0 flex-1">{t("topbar.usage")}</span>
-              </Link>
-              <Link
-                to="/runtime/config"
-                role="menuitem"
-                aria-label={t("topbar.runtime")}
-                className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
-                onClick={() => setMoreOpen(false)}
-              >
-                <DatabaseIcon aria-hidden="true" size={14} />
-                <span className="min-w-0 flex-1">{t("topbar.runtime")}</span>
-              </Link>
+              {[
+                { to: "/logs", label: t("topbar.logs"), Icon: TerminalSquareIcon, className: "sm:hidden" },
+                { to: "/usage", label: t("topbar.usage"), Icon: ChartNoAxesCombinedIcon },
+                { to: "/runtime/config", label: t("topbar.runtime"), Icon: DatabaseIcon },
+              ].map(({ to, label, Icon, className }) => (
+                <Link
+                  key={to}
+                  to={to}
+                  state={to === "/runtime/config" ? { fromWorkspace: true } : undefined}
+                  aria-haspopup={to === "/runtime/config" ? "dialog" : undefined}
+                  role="menuitem"
+                  aria-label={label}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-surface-soft hover:text-foreground max-sm:min-h-11",
+                    className,
+                  )}
+                  onClick={() => {
+                    moreTriggerRef.current?.focus();
+                    setMoreOpen(false);
+                  }}
+                >
+                  <Icon aria-hidden="true" size={14} />
+                  <span className="min-w-0 flex-1">{label}</span>
+                </Link>
+              ))}
             </div>
           ) : null}
         </div>
@@ -480,6 +487,7 @@ export function WorkspaceShellTopbar({
           size="sm"
           className="shrink-0"
           onClick={onOpenSettings}
+          aria-haspopup="dialog"
           aria-label={t("topbar.settings")}
           title={t("topbar.settings")}
         >

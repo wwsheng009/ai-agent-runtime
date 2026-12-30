@@ -1,8 +1,6 @@
 // P0-2：页面壳（state/actions 由 useConfigEditorCore 提供，域处理器与 section 分模块）。
 
-import { AgentMaxStepsPolicyCard } from "./agent-max-steps-policy-card";
-import { useConfigEditorCore } from "./backend-config-settings-page/use-config-core";
-import { ConnectorsPage } from "@/pages/connectors-page";
+import type { ConfigEditorCore } from "./backend-config-settings-page/use-config-core";
 
 import { createProvidersDomain } from "./backend-config-settings-page/domains/providers";
 import { createAgentRoutingDomain } from "./backend-config-settings-page/domains/agent-routing";
@@ -23,7 +21,6 @@ import { createCircuitBreakerDomain } from "./backend-config-settings-page/domai
 
 import { ConfigEditorHeaderSection } from "./backend-config-settings-page/sections/header-section";
 import { ConfigImpactSection } from "./backend-config-settings-page/sections/impact-section";
-import { ConfigEditorMenuPanel } from "./backend-config-settings-page/sections/menu-panel";
 import { ConfigPreviewSection } from "./backend-config-settings-page/sections/preview-section";
 import { ConfigUnsavedBar } from "./backend-config-settings-page/sections/unsaved-bar";
 import { ConfigDraftValidationPanel } from "./backend-config-settings-page/sections/validation-panel";
@@ -45,12 +42,26 @@ import { MonitorModeSection } from "./backend-config-settings-page/sections/mode
 import { WebsocketModeSection } from "./backend-config-settings-page/sections/modes/websocket";
 import { CircuitBreakerModeSection } from "./backend-config-settings-page/sections/modes/circuitBreaker";
 import { TransformerModeSection } from "./backend-config-settings-page/sections/modes/transformer";
-import { McpModeSection } from "./backend-config-settings-page/sections/modes/mcp";
-import { ProfilesModeSection } from "./backend-config-settings-page/sections/modes/profiles";
 import { SourceModeSection } from "./backend-config-settings-page/sections/modes/source";
 
-export function BackendConfigSettingsPage() {
-  const core = useConfigEditorCore();
+export function BackendConfigSettingsPage({ core }: { core: ConfigEditorCore }) {
+  return (
+    <div className="min-w-0 space-y-3">
+      <ConfigEditorHeaderSection core={core} />
+      {!core.configUnavailable && (
+        <>
+          <ConfigImpactSection core={core} />
+          <ConfigDraftValidationPanel core={core} />
+          <DocumentEditor core={core} />
+          <ConfigPreviewSection core={core} />
+          <ConfigUnsavedBar core={core} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function DocumentEditor({ core }: { core: ConfigEditorCore }) {
   const providersDomain = createProvidersDomain(core);
   const agentRoutingDomain = createAgentRoutingDomain(core);
   const shellDomain = createShellDomain(core);
@@ -69,20 +80,8 @@ export function BackendConfigSettingsPage() {
   const circuitBreakerDomain = createCircuitBreakerDomain(core);
 
   return (
-    <div className="space-y-6">
-      <ConfigEditorHeaderSection core={core} />
-
-      {!core.configUnavailable ? <ConfigImpactSection core={core} /> : null}
-
-      <section className="space-y-3">
-        <div className="grid gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)]">
-          <ConfigEditorMenuPanel core={core} />
-
-          <div className="min-w-0 space-y-3">
-            <ConfigDraftValidationPanel core={core} />
-            {core.mode === "agentExecution" ? <AgentMaxStepsPolicyCard /> : null}
-            {core.mode === "connectors" ? <ConnectorsPage embedded /> : null}
-            {core.mode === "privacy" && !core.configUnavailable ? <PrivacyModeSection core={core} /> : null}
+    <div className="min-w-0 space-y-3">
+            {core.mode === "privacy" ? <PrivacyModeSection core={core} /> : null}
             {core.mode === "providers" ? (
               <ProvidersModeSection core={core} domain={providersDomain} />
             ) : null}
@@ -131,18 +130,9 @@ export function BackendConfigSettingsPage() {
             {core.mode === "transformer" ? (
               <TransformerModeSection core={core} domain={transformerDomain} />
             ) : null}
-            {core.mode === "mcp" ? <McpModeSection /> : null}
-            {core.mode === "profiles" ? <ProfilesModeSection /> : null}
             {core.mode === "source" ? (
               <SourceModeSection core={core} />
             ) : null}
-          </div>
-        </div>
-      </section>
-
-      {!core.configUnavailable ? <ConfigPreviewSection core={core} /> : null}
-
-      {!core.configUnavailable ? <ConfigUnsavedBar core={core} /> : null}
     </div>
   );
 }

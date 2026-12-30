@@ -22,7 +22,7 @@ export function FontChoiceCard({
   style,
 }: FontChoiceCardProps) {
   return (
-    <SettingsChoiceCard active={active} onClick={onClick}>
+    <SettingsChoiceCard active={active} className="min-w-0 [overflow-wrap:anywhere]" onClick={onClick}>
       <div className="text-sm font-semibold text-foreground">{label}</div>
       <p className="mt-1.5 text-sm leading-5 text-muted-foreground">
         {description}

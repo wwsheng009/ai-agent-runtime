@@ -29,7 +29,7 @@ export type ComposerModelPanelSection = {
 
 /** 二级菜单视图：一级是摘要行，二级是某一项的候选列表。 */
 export type ComposerModelPanelView =
-  | { level: "root" }
+  | { level: "root"; returnTo?: ComposerModelPanelSectionId }
   | { level: "section"; section: ComposerModelPanelSectionId };
 
 /** 换供应商后待用户显式重选的两项。 */

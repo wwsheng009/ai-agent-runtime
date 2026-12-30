@@ -2,13 +2,13 @@
 
 import {
   CalendarClockIcon,
-  ExternalLinkIcon,
+  Settings2Icon,
   PlusIcon,
   RefreshCwIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
-import { buildRuntimePagePath } from "@/api/runtime/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -67,15 +67,17 @@ export function SchedulePanelHeader({
           />
         </Button>
         {showGlobalAutomationLink ? (
-          <a
+          <Link
             aria-label={t("panels.schedule.openGlobalAutomation")}
+            aria-haspopup="dialog"
             className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
             data-testid="schedule-global-automation"
-            href={buildRuntimePagePath("/automation")}
+            to="/automation"
+            state={{ fromWorkspace: true }}
             title={t("panels.schedule.openGlobalAutomation")}
           >
-            <ExternalLinkIcon aria-hidden="true" className="size-4" />
-          </a>
+            <Settings2Icon aria-hidden="true" className="size-4" />
+          </Link>
         ) : null}
       </div>
     </div>

@@ -36,8 +36,8 @@ export const enRuntimeConfigEditorExecShell = {
       probeTimeout: "3s",
     },
     deliveryOptions: {
-      stdin: "stdin: the script goes to standard input and is not bound by command-line length",
-      argv: "argv: the script is inlined into the command-line arguments",
+      stdin: "Send the script via standard input to avoid command-line length limits.",
+      argv: "Pass the script in the command-line arguments.",
     },
     prefer: {
       title: "Candidate order",

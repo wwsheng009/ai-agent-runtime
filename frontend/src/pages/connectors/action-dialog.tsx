@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
+import { ConnectorDialogShell } from "./connector-dialog-shell";
 import type { ConnectorActionSpec, ConnectorView } from "@/types/runtime";
 
 import { ConnectorLoginPanel } from "./login-panel";
@@ -35,13 +35,11 @@ export function ConnectorActionDialog({
   }
 
   return (
-    <DialogOverlay onDismiss={busy ? () => undefined : onClose}>
-      <DialogPanel
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("actionDialog.title", { name: connector.name })}
-        className="max-w-md"
-      >
+    <ConnectorDialogShell
+      onDismiss={busy ? () => undefined : onClose}
+      label={t("actionDialog.title", { name: connector.name })}
+      className="max-w-md"
+    >
         <ConnectorLoginPanel
           connectorId={connector.id}
           connectorName={connector.name}
@@ -51,7 +49,6 @@ export function ConnectorActionDialog({
           onBusyChange={setBusy}
           showHeader
         />
-      </DialogPanel>
-    </DialogOverlay>
+    </ConnectorDialogShell>
   );
 }

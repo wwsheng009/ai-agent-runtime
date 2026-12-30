@@ -44,8 +44,8 @@ export function SettingsPanelCard({
   return (
     <SurfaceCard surface={tone} className={className}>
       {hasHeader ? (
-        <SectionHeaderRow className={headerClassName}>
-          <SectionHeaderMain>
+        <SectionHeaderRow className={cn("flex-wrap [overflow-wrap:anywhere]", headerClassName)}>
+          <SectionHeaderMain className="flex-[1_1_16rem]">
             {hasTitleRow ? (
               <SectionTitleRow>
                 {icon}
@@ -62,7 +62,7 @@ export function SettingsPanelCard({
             ) : null}
           </SectionHeaderMain>
           {headerAside ? (
-            <SectionAside className={asideClassName}>{headerAside}</SectionAside>
+            <SectionAside className={cn("min-w-0 max-w-full", asideClassName)}>{headerAside}</SectionAside>
           ) : null}
         </SectionHeaderRow>
       ) : null}

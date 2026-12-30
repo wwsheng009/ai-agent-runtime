@@ -1,6 +1,7 @@
 // 由 components/workspace/settings/backend-config-settings-page.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
 import { FileTextIcon, HardDriveDownloadIcon, LoaderCircleIcon, RefreshCcwIcon, RotateCcwIcon } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type ConfigEditorCore } from "../use-config-core";
@@ -34,9 +35,18 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
     tCommon,
   } = core;
   const message = loadError ?? error;
+  const alert = useRef<HTMLDivElement>(null);
+  const busy = isLoading || core.isActionBusy;
+
+  // 从长表单底部发起保存或切换视图时，失败不会切换分区，也就不会自动回到顶部。
+  useLayoutEffect(() => {
+    if (!message) return;
+    alert.current?.focus({ preventScroll: true });
+    alert.current?.scrollIntoView?.({ block: "nearest" });
+  }, [message]);
 
   return (
-    <div className="sticky top-2 z-20 mt-2.5 rounded-panel-lg border border-border bg-surface-softer p-3">
+    <div className="rounded-panel border border-border bg-surface-softer p-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge
@@ -51,7 +61,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
               : configUnavailable
                 ? t("editor.status.loadFailed")
                 : hasUnsavedChanges
-                  ? tCommon("states.unsynced")
+                  ? t("editor.unsavedBadge")
                   : tCommon("states.synced")}
           </Badge>
           <Badge>
@@ -84,7 +94,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             variant="ghost"
             size="sm"
             onClick={() => void reloadDocument()}
-            disabled={isLoading || isModeSwitching || isSaving || isRestarting || isPreviewLoading}
+            disabled={busy}
           >
             {isLoading ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -97,7 +107,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             variant="secondary"
             size="sm"
             onClick={() => void generatePreview()}
-            disabled={configUnavailable || isPreviewLoading || isModeSwitching}
+            disabled={configUnavailable || busy}
           >
             {isPreviewLoading ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -109,7 +119,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
           <Button
             size="sm"
             onClick={() => void saveDocument()}
-            disabled={configUnavailable || isSaving || isModeSwitching}
+            disabled={configUnavailable || busy}
           >
             {isSaving ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -126,7 +136,7 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
             }
             size="sm"
             onClick={() => void restartService()}
-            disabled={configUnavailable || isRestarting || isModeSwitching}
+            disabled={configUnavailable || busy}
           >
             {isRestarting ? (
               <LoaderCircleIcon size={14} className="animate-spin" />
@@ -149,8 +159,10 @@ export function ConfigEditorControlBar({ core }: { core: ConfigEditorCore }) {
       ) : null}
       {message ? (
         <div
+          ref={alert}
           role="alert"
-          className="mt-2.5 rounded-[0.75rem] border border-analytics-danger-border bg-analytics-danger-soft px-3 py-2.5 text-sm text-analytics-danger"
+          tabIndex={-1}
+          className="mt-2.5 scroll-my-3 rounded-[0.75rem] border border-analytics-danger-border bg-analytics-danger-soft px-3 py-2.5 text-sm text-analytics-danger [overflow-wrap:anywhere]"
         >
           {message}
         </div>

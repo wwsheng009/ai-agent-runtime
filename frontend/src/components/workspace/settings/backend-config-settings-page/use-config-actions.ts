@@ -16,7 +16,7 @@ import {
   toRuntimeShellSettingsSaveRequest,
   withShellConfigFrom,
 } from "../runtime-shell-domain-utils";
-import { buildSaveStatusMessage, sleep } from "./format";
+import { buildSaveStatusMessage, configErrorMessage, sleep } from "./format";
 import { type EditorMode } from "./types";
 import { type ConfigEditorState } from "./use-config-state";
 
@@ -88,11 +88,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
           : t("editor.messages.syncedToStructured"),
       );
     } catch (switchError) {
-      setError(
-        switchError instanceof Error
-          ? switchError.message
-          : t("editor.messages.switchSyncFailed"),
-      );
+      setError(configErrorMessage(switchError, t("editor.messages.switchSyncFailed")));
     } finally {
       setIsModeSwitching(false);
     }
@@ -117,11 +113,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       setPreviewDocument(null);
       setStatusMessage(t("editor.messages.reloadedFromDisk"));
     } catch (loadError) {
-      setLoadError(
-        loadError instanceof Error
-          ? loadError.message
-          : t("editor.messages.reloadFailed"),
-      );
+      setLoadError(configErrorMessage(loadError, t("editor.messages.reloadFailed")));
     } finally {
       setIsLoading(false);
     }
@@ -200,9 +192,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       }
       return nextDocument;
     } catch (saveError) {
-      setError(
-        saveError instanceof Error ? saveError.message : t("editor.messages.saveFailed"),
-      );
+      setError(configErrorMessage(saveError, t("editor.messages.saveFailed")));
       return null;
     } finally {
       setIsSaving(false);
@@ -230,11 +220,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
       );
       setPreviewDocument(nextPreview);
     } catch (previewError) {
-      setError(
-        previewError instanceof Error
-          ? previewError.message
-          : t("editor.messages.previewFailed"),
-      );
+      setError(configErrorMessage(previewError, t("editor.messages.previewFailed")));
     } finally {
       setIsPreviewLoading(false);
     }
@@ -269,9 +255,7 @@ export function createConfigEditorActions(state: ConfigEditorState) {
                 setDraftRaw(nextDocument.raw);
                 setPreviewDocument(null);
               } catch (reason) {
-                setLoadError(
-                  reason instanceof Error ? reason.message : t("editor.messages.reloadFailed"),
-                );
+                setLoadError(configErrorMessage(reason, t("editor.messages.reloadFailed")));
               }
             }
             notifyRuntimeModelCatalogChanged();

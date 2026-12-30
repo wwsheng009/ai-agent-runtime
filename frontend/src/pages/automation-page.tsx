@@ -1,19 +1,16 @@
 import {
-  ArrowLeftIcon,
-  CalendarClockIcon,
   HistoryIcon,
   ListChecksIcon,
   PlusIcon,
   RefreshCwIcon,
-  SettingsIcon,
   SparklesIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router-dom";
 
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ScheduleCreateDialog } from "@/components/workspace/schedule-panel/form-dialog";
+import type { CreateFormState } from "@/components/workspace/schedule-panel/form-state";
 import { useScheduleTasks } from "@/hooks/workspace/use-schedule-tasks";
 import { cn } from "@/lib/utils";
 import {
@@ -42,12 +39,11 @@ import {
 import { TemplateEditorDialog } from "./automation/template-editor-dialog";
 import { AutomationTemplatesPanel } from "./automation/templates-panel";
 import type {
-  AutomationCreateRequest,
   AutomationView,
   AutomationStatusFilter,
   AutomationTargetFilter,
 } from "./automation/types";
-import { useAutomationNavigation } from "./automation/use-automation-navigation";
+import { useAutomationNavigation, type AutomationLocation } from "./automation/use-automation-navigation";
 
 const views: Array<{
   id: AutomationView;
@@ -59,19 +55,21 @@ const views: Array<{
   { id: "templates", icon: SparklesIcon, labelKey: "templates" },
 ];
 
-export function AutomationPage() {
+export function AutomationPage({ location, onOpenSession }: {
+  location: AutomationLocation;
+  onOpenSession: (id: string) => void;
+}) {
   const { t } = useTranslation("workspace");
-  const navigate = useNavigate();
   const controller = useScheduleTasks({ enabled: true, sessionId: "" });
   const { view, runsTaskId, openView, selectRunsTask } =
-    useAutomationNavigation(controller.tasks);
+    useAutomationNavigation(controller.tasks, location);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<AutomationStatusFilter>("all");
   const [targetFilter, setTargetFilter] =
     useState<AutomationTargetFilter>("all");
-  const [createRequest, setCreateRequest] =
-    useState<AutomationCreateRequest | null>(null);
+  const [createPreset, setCreatePreset] = useState<Partial<CreateFormState> | null>(null);
+  const [created, setCreated] = useState(false);
   const [templateRecords, setTemplateRecords] = useState<
     RuntimeScheduleTemplate[]
   >([]);
@@ -88,10 +86,9 @@ export function AutomationPage() {
   );
   const [templateFieldErrors, setTemplateFieldErrors] =
     useState<AutomationTemplateFormErrors>({});
-  const requestSequence = useRef(0);
   const templateLoadSequence = useRef(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pendingHistoryFocus = useRef(false);
+  const pendingTabFocus = useRef<AutomationView | null>(null);
   const templates = useMemo(
     () => buildAutomationTemplates(templateRecords, t),
     [templateRecords, t],
@@ -259,77 +256,51 @@ export function AutomationPage() {
     [controller.tasks, taskFilter],
   );
 
-  const startCreate = useCallback(
-    (preset: AutomationCreateRequest["preset"] = {}) => {
-      requestSequence.current += 1;
+  function startCreate(preset: Partial<CreateFormState> = {}) {
+    setCreated(false);
+    setCreatePreset(preset);
+  }
+
+  function handleCreated() {
+    setCreatePreset(null);
+    setCreated(true);
+    if (view !== "list") {
+      pendingTabFocus.current = "list";
       openView("list");
-      setCreateRequest({
-        key: `automation-create-${requestSequence.current}`,
-        preset,
-      });
-    },
-    [openView],
-  );
+    }
+  }
+
+  useEffect(() => {
+    if (!created) return;
+    const timer = window.setTimeout(() => setCreated(false), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [created]);
 
   const handleViewHistory = useCallback(
     (task: RuntimeScheduleTask) => {
-      pendingHistoryFocus.current = true;
+      pendingTabFocus.current = "runs";
       selectRunsTask(task.id);
     },
     [selectRunsTask],
   );
 
-  const handleOpenSession = useCallback(
-    (sessionId: string) => {
-      const normalized = sessionId.trim();
-      if (!normalized) {
-        return;
-      }
-      navigate(`/workspace/sessions/${encodeURIComponent(normalized)}`);
-    },
-    [navigate],
-  );
-
   useEffect(() => {
-    if (view !== "runs" || !pendingHistoryFocus.current) {
-      return;
-    }
-    pendingHistoryFocus.current = false;
-    const runsTabIndex = views.findIndex((item) => item.id === "runs");
-    tabRefs.current[runsTabIndex]?.focus();
+    if (view !== pendingTabFocus.current) return;
+    pendingTabFocus.current = null;
+    tabRefs.current[views.findIndex(item => item.id === view)]?.focus();
   }, [view]);
 
-  const handleCreateRequestHandled = useCallback((key: string) => {
-    setCreateRequest((current) => (current?.key === key ? null : current));
-  }, []);
-
   return (
-    <div className="min-h-screen [background:var(--workspace-shell-bg)] text-foreground lg:h-dvh lg:overflow-hidden">
-      <div className="mx-auto flex min-h-screen w-full max-w-[1760px] flex-col gap-2 px-2.5 py-2.5 sm:px-3 lg:h-full lg:min-h-0">
-        <header className="surface-panel relative overflow-hidden rounded-panel-lg px-3.5 py-3">
-          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(240,199,123,0.18),transparent_28%),radial-gradient(circle_at_right,rgba(103,215,230,0.12),transparent_22%)]" />
-          <div className="relative flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge className="border-accent-primary-border bg-accent-primary-soft text-accent-primary">
-                  <CalendarClockIcon aria-hidden="true" className="size-3.5" />
-                  {t("panels.schedule.title")}
-                </Badge>
-                <Badge>{t("panels.schedule.independentPage")}</Badge>
+    <>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 text-sm text-muted-foreground">
+                <p>{t("panels.schedule.description")}</p>
                 {controller.loading ? (
                   <span className="text-xs text-muted-foreground" role="status">
                     {t("panels.schedule.syncing")}
                   </span>
                 ) : null}
-              </div>
-              <div>
-                <h1 className="text-base font-semibold tracking-[-0.03em] sm:text-[1.1rem]">
-                  {t("panels.schedule.title")}
-                </h1>
-                <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">
-                  {t("panels.schedule.description")}
-                </p>
-              </div>
             </div>
 
             <nav
@@ -356,27 +327,10 @@ export function AutomationPage() {
                   className={cn("size-4", controller.loading && "animate-spin")}
                 />
               </Button>
-              <Link
-                to="/runtime/config"
-                className={cn(
-                  buttonVariants({ variant: "secondary", size: "sm" }),
-                )}
-              >
-                <SettingsIcon aria-hidden="true" className="size-3.5" />
-                {t("panels.schedule.backToRuntimeConfig")}
-              </Link>
-              <Link
-                to="/workspace/chats/new"
-                className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
-              >
-                <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
-                {t("panels.schedule.backToWorkspace")}
-              </Link>
             </nav>
-          </div>
-        </header>
+        </div>
 
-        <main className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+        <div className="space-y-3">
           <AutomationSummary tasks={controller.tasks} />
 
           <div className="surface-panel rounded-panel-lg p-2 sm:p-2.5">
@@ -441,18 +395,21 @@ export function AutomationPage() {
             role="tabpanel"
             tabIndex={0}
           >
+            {view === "list" && created && (
+              <p className="mb-2 rounded-field border border-border bg-surface-soft px-3 py-2 text-sm" role="status">
+                {t("panels.schedule.created")}
+              </p>
+            )}
             {view === "list" ? (
               <AutomationListPanel
                 controller={controller}
-                createRequest={createRequest}
                 emptyMessage={
                   controller.tasks.length > 0 && filteredCount === 0
                     ? t("panels.schedule.filters.noMatches")
                     : undefined
                 }
                 filteredCount={filteredCount}
-                onCreateRequestHandled={handleCreateRequestHandled}
-                onOpenSession={handleOpenSession}
+                onOpenSession={onOpenSession}
                 onViewHistory={handleViewHistory}
                 onQueryChange={setQuery}
                 onStatusFilterChange={setStatusFilter}
@@ -484,8 +441,17 @@ export function AutomationPage() {
               />
             ) : null}
           </div>
-        </main>
+        </div>
       </div>
+      {createPreset && (
+        <ScheduleCreateDialog
+          controller={controller}
+          sessionId=""
+          preset={createPreset}
+          onClose={() => setCreatePreset(null)}
+          onCreated={handleCreated}
+        />
+      )}
       {templateEditor ? (
         <TemplateEditorDialog
           busy={templateSaving}
@@ -499,6 +465,6 @@ export function AutomationPage() {
           onSubmit={() => void submitTemplate()}
         />
       ) : null}
-    </div>
+    </>
   );
 }

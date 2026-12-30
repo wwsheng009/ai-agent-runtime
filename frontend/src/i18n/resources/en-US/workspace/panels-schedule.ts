@@ -281,7 +281,7 @@ export const enWorkspacePanelsSchedule: DeepStringShape<
   openSessionFor: "Open the session linked to {{title}}",
   viewHistory: "View history",
   viewHistoryFor: "View history for {{title}}",
-  openGlobalAutomation: "Open the global automation page",
+  openGlobalAutomation: "Manage all automation tasks in settings",
   runStatus: {
     done: "Succeeded",
     failed: "Failed",

@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 // eslint-disable-next-line react-refresh/only-export-components
 export { buttonVariants };
 
-export type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> &
+export type ButtonProps = React.ComponentPropsWithRef<"button"> &
   VariantProps<typeof buttonVariants>;
 
 export function Button({

@@ -18,11 +18,7 @@ import {
   type FieldSize,
   type FieldSurface,
 } from "./field-variants";
-import {
-  POPOVER_VIEWPORT_PADDING,
-  resolvePopoverPosition,
-  type PopoverPosition,
-} from "./popover-position";
+import { resolvePopoverPosition, type PopoverPosition } from "./popover-position";
 
 export type SelectOption = {
   value: string;
@@ -182,9 +178,8 @@ export function Select({
     const position = resolvePopoverPosition(triggerRect, { align: resolvedAlign, side });
     if (align === "auto") {
       // 紧凑筛选的触发器可能很窄；候选面向空间较多的一侧展开并限制在视口内。
-      const edge = Number(resolvedAlign === "start" ? position.left : position.right);
-      const availableWidth = Math.max(0, window.innerWidth - edge - POPOVER_VIEWPORT_PADDING);
-      setMenuPosition({ ...position, maxWidth: `min(${availableWidth}px, 92vw, 560px)` });
+      const availableWidth = position["--popover-available-width"];
+      setMenuPosition({ ...position, maxWidth: `min(${availableWidth}, 92vw, 560px)` });
     } else {
       setMenuPosition(position);
     }
@@ -370,7 +365,7 @@ export function Select({
     const optionElement = document.getElementById(
       `${listboxId}-option-${resolvedActiveIndex}`,
     );
-    optionElement?.scrollIntoView({ block: "nearest" });
+    optionElement?.scrollIntoView?.({ block: "nearest" });
   }, [listboxId, open, resolvedActiveIndex]);
 
   const menu = open ? (
@@ -386,22 +381,9 @@ export function Select({
           : undefined
       }
       onKeyDown={handleListboxKeyDown}
-      style={
-        menuPosition
-          ? {
-              bottom: menuPosition.bottom,
-              left: menuPosition.left,
-              minWidth: menuPosition.minWidth,
-              maxWidth: menuPosition.maxWidth,
-              maxHeight: menuPosition.maxHeight,
-              position: "fixed",
-              right: menuPosition.right,
-              top: menuPosition.top,
-            }
-          : undefined
-      }
+      style={menuPosition ? { ...menuPosition, position: "fixed" } : undefined}
       className={cn(
-        "z-[160] w-max max-w-[min(22rem,calc(100vw-1rem))] overflow-hidden rounded-card-lg border border-border bg-surface-overlay p-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.24)] outline-none",
+        "z-[160] w-max max-w-[min(22rem,var(--popover-available-width))] overflow-hidden rounded-card-lg border border-border bg-surface-overlay p-1.5 shadow-[0_10px_24px_rgba(0,0,0,0.24)] outline-none",
         menuClassName,
       )}
     >

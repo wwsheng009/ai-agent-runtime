@@ -17,15 +17,13 @@ import {
 import type { RuntimeScheduleTask } from "@/types/runtime";
 
 import {
-  createRequestFrom,
   editFormFromTask,
-  emptyCreateForm,
   scheduleErrorFields,
   validateCreateForm,
   updateRequestFrom,
 } from "./form-state";
 import type { CreateFormState, ScheduleFormErrors } from "./form-state";
-import { ScheduleFormDialog } from "./form-dialog";
+import { ScheduleCreateDialog, ScheduleFormDialog } from "./form-dialog";
 import { SchedulePanelHeader } from "./panel-header";
 import { SchedulePanelNotices } from "./panel-notices";
 import { ScheduleTaskSections } from "./panel-task-sections";
@@ -45,12 +43,6 @@ export type SchedulePanelProps = {
   /** 全局页可用：只展示符合当前筛选器的任务。 */
   taskFilter?: (task: RuntimeScheduleTask) => boolean;
   emptyMessage?: string;
-  /** 从模板页发起一次预填创建。key 变化时打开创建对话框。 */
-  createRequest?: {
-    key: string;
-    preset?: Partial<CreateFormState>;
-  };
-  onCreateRequestHandled?: (key: string) => void;
   /** Optional session link for hosts that can navigate the workspace. */
   onOpenSession?: (sessionId: string) => void;
   /** Optional rich-history entry point for hosts with a dedicated runs view. */
@@ -67,8 +59,6 @@ export function SchedulePanel({
   showHeader = true,
   taskFilter,
   emptyMessage,
-  createRequest,
-  onCreateRequestHandled,
   onOpenSession,
   onViewHistory,
   showGlobalAutomationLink = false,
@@ -85,8 +75,6 @@ export function SchedulePanel({
     controlTask,
     controllingAction,
     controllingId,
-    createTask,
-    creating,
     deletingId,
     error,
     loading,
@@ -106,10 +94,7 @@ export function SchedulePanel({
   const [pendingDeleteCommitting, setPendingDeleteCommitting] = useState(false);
   const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [createForm, setCreateForm] = useState<CreateFormState | null>(null);
-  const [createError, setCreateError] = useState<string | null>(null);
-  const [createFieldErrors, setCreateFieldErrors] =
-    useState<ScheduleFormErrors>({});
+  const [createOpen, setCreateOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<RuntimeScheduleTask | null>(
     null,
   );
@@ -316,86 +301,6 @@ export function SchedulePanel({
    */
   const runNow = useRunNow({ runNowTask, outcomeMessage, setNotice });
 
-  const submitCreate = useCallback(async () => {
-    if (!createForm) {
-      return;
-    }
-    setCreateError(null);
-    const validation = validateCreateForm(createForm);
-    setCreateFieldErrors(validation);
-    if (Object.keys(validation).length > 0) {
-      setCreateError(t("panels.schedule.createValidationFailed"));
-      return;
-    }
-    const request = createRequestFrom(createForm);
-    if (!request) {
-      setCreateError(
-        t(
-          createForm.targetKind === "session"
-            ? "panels.schedule.createIncomplete"
-            : "panels.schedule.createIncompleteJob",
-        ),
-      );
-      return;
-    }
-    const outcome = await createTask(request);
-    if (outcome.ok) {
-      setCreateForm(null);
-      setCreateError(null);
-      setCreateFieldErrors({});
-      setNotice(t("panels.schedule.created"));
-    } else {
-      const errorKey = outcome.code
-        ? scheduleInputErrorKeys[outcome.code]
-        : undefined;
-      setCreateFieldErrors(scheduleErrorFields(outcome.code, createForm));
-      setCreateError(
-        errorKey
-          ? (t(errorKey as never) as string)
-          : t("panels.schedule.createFailedGeneric"),
-      );
-    }
-  }, [createForm, createTask, t]);
-
-  const openCreate = useCallback(() => {
-    setCreateError(null);
-    setCreateFieldErrors({});
-    setCreateForm(emptyCreateForm(sessionId));
-  }, [sessionId]);
-
-  const [handledKey, setHandledKey] = useState<string>();
-  if (handledKey !== createRequest?.key) {
-    setHandledKey(createRequest?.key);
-    if (createRequest?.key) {
-      setCreateError(null);
-      setCreateFieldErrors({});
-      setCreateForm({ ...emptyCreateForm(sessionId), ...createRequest.preset });
-    }
-  }
-  useEffect(() => {
-    if (handledKey) {
-      onCreateRequestHandled?.(handledKey);
-    }
-  }, [handledKey, onCreateRequestHandled]);
-
-  const closeCreate = useCallback(() => {
-    if (creating) {
-      return;
-    }
-    setCreateForm(null);
-    setCreateError(null);
-    setCreateFieldErrors({});
-  }, [creating]);
-
-  const clearCreateError = useCallback(() => {
-    setCreateError(null);
-    setCreateFieldErrors({});
-  }, []);
-
-  const handleCreateSubmit = useCallback(() => {
-    void submitCreate();
-  }, [submitCreate]);
-
   const clearEditError = useCallback(() => {
     setEditError(null);
     setEditFieldErrors({});
@@ -430,9 +335,9 @@ export function SchedulePanel({
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       {showHeader ? (
         <SchedulePanelHeader
-          createOpen={createForm !== null}
+          createOpen={createOpen}
           loading={loading}
-          onCreate={openCreate}
+          onCreate={() => setCreateOpen(true)}
           onRefresh={refresh}
           showGlobalAutomationLink={showGlobalAutomationLink}
           taskCount={visibleTasks.length}
@@ -488,17 +393,15 @@ export function SchedulePanel({
         rowProps={rowProps}
       />
 
-      {createForm ? (
-        <ScheduleFormDialog
-          busy={creating}
-          createForm={createForm}
-          error={createError}
-          fieldErrors={createFieldErrors}
-          mode="create"
-          onClearError={clearCreateError}
-          onClose={closeCreate}
-          onSubmit={handleCreateSubmit}
-          setCreateForm={setCreateForm}
+      {createOpen ? (
+        <ScheduleCreateDialog
+          controller={controller}
+          sessionId={sessionId}
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => {
+            setCreateOpen(false);
+            setNotice(t("panels.schedule.created"));
+          }}
         />
       ) : null}
 

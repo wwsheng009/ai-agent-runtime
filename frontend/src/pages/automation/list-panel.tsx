@@ -8,7 +8,6 @@ import type { ScheduleTasksController } from "@/hooks/workspace/use-schedule-tas
 import type { RuntimeScheduleTask } from "@/types/runtime";
 
 import type {
-  AutomationCreateRequest,
   AutomationStatusFilter,
   AutomationTargetFilter,
 } from "./types";
@@ -24,8 +23,6 @@ type AutomationListPanelProps = {
   taskFilter: (task: RuntimeScheduleTask) => boolean;
   filteredCount: number;
   emptyMessage?: string;
-  createRequest: AutomationCreateRequest | null;
-  onCreateRequestHandled: (key: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onViewHistory?: (task: RuntimeScheduleTask) => void;
 };
@@ -41,8 +38,6 @@ export function AutomationListPanel({
   taskFilter,
   filteredCount,
   emptyMessage,
-  createRequest,
-  onCreateRequestHandled,
   onOpenSession,
   onViewHistory,
 }: AutomationListPanelProps) {
@@ -117,9 +112,7 @@ export function AutomationListPanel({
       <div className="mt-3 rounded-panel border border-border/70 bg-surface/30">
         <SchedulePanel
           controller={controller}
-          createRequest={createRequest ?? undefined}
           emptyMessage={emptyMessage}
-          onCreateRequestHandled={onCreateRequestHandled}
           onOpenSession={onOpenSession}
           onViewHistory={onViewHistory}
           sessionId=""

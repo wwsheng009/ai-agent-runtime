@@ -48,11 +48,30 @@ export const zhSettings = {
     saving: "正在保存…",
     saved: "设置已保存，下次搜索生效。",
     failed: "搜索设置保存失败。",
+    loadFailed: "无法加载联网搜索设置，请重试。",
     retry: "重试",
   },
   dialog: {
     title: "设置",
-    backendConfig: "后端配置页",
+    menu: "设置菜单",
+    search: "搜索设置",
+    noMatch: "没有匹配的设置，试试其他关键词。",
+    keywords: {
+      appearance: "前端设置、前端偏好",
+      providers: "后端配置、模型供应商、模型服务商",
+      automation: "任务设置、定时任务、计划任务、运行历史",
+    },
+    discard: "仍有未保存的设置。关闭窗口并放弃这些修改？",
+    resumeDraft: "返回未保存的配置",
+    shortDraft: "回到草稿",
+    groups: {
+      general: "个人偏好",
+      execution: "任务与执行",
+      models: "模型与路由",
+      tools: "工具与集成",
+      performance: "性能与可靠性",
+      system: "系统与网络",
+    },
     resetFrontendDefaults: "恢复前端默认",
     resetFrontendDefaultsConfirm:
       "恢复所有前端默认设置？当前外观、工作区与聊天偏好会被立即覆盖。",
@@ -265,7 +284,6 @@ export const zhSettings = {
     summaryLoading: "运行时模型目录加载中。",
     summaryTemplate:
       "当前已识别 {{providerCount}} 个 provider，当前默认会话路由到 {{provider}} / {{model}}。",
-    openBackendConfig: "打开后端配置页",
     manageProviders: "管理 Provider 列表",
     executionMode: "执行模式",
     executionModeDescription:

@@ -13,6 +13,8 @@ export type PopoverPosition = Pick<
   "bottom" | "left" | "minWidth" | "top" | "right"
 > & {
   maxHeight: number;
+  /** 内容可撑宽的浮层用它与自己的 max-width 取较小值。 */
+  "--popover-available-width": string;
 };
 
 export type PopoverPositionOptions = {
@@ -53,6 +55,13 @@ export function resolvePopoverPosition(
     Math.max(minWidth ?? 0, triggerRect.width),
     Math.max(0, viewportWidth - viewportPadding * 2),
   );
+  // 优先贴着触发器；对侧放不下时只平移必要的距离，长内容仍需受剩余宽度约束。
+  const anchorInset = align === "start" ? triggerRect.left : viewportWidth - triggerRect.right;
+  const inset = Math.max(
+    viewportPadding,
+    Math.min(anchorInset, viewportWidth - viewportPadding - resolvedMinWidth),
+  );
+  const availableWidth = Math.max(0, viewportWidth - inset - viewportPadding);
   const availableHeight =
     side === "top"
       ? triggerRect.top - gap - viewportPadding
@@ -60,16 +69,11 @@ export function resolvePopoverPosition(
 
   return {
     bottom: side === "top" ? viewportHeight - triggerRect.top + gap : "auto",
-    left:
-      align === "start"
-        ? Math.max(triggerRect.left, viewportPadding)
-        : "auto",
+    left: align === "start" ? inset : "auto",
     maxHeight: Math.max(minHeight, Math.min(maxHeight, availableHeight)),
     minWidth: resolvedMinWidth,
-    right:
-      align === "end"
-        ? Math.max(viewportWidth - triggerRect.right, viewportPadding)
-        : "auto",
+    "--popover-available-width": `${availableWidth}px`,
+    right: align === "end" ? inset : "auto",
     top:
       side === "bottom"
         ? Math.max(triggerRect.bottom + gap, viewportPadding)

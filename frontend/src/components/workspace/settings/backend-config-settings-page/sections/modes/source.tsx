@@ -15,36 +15,22 @@ export function SourceModeSection({ core }: { core: ConfigEditorCore }) {
   } = core;
 
   return (
-    <>
-      <div className="rounded-panel border border-border bg-surface-softer p-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="text-base font-semibold text-foreground">
-              {t("editor.source.title")}
-            </div>
-            <SummaryPill
-              label={t("editor.source.lines")}
-              value={`${draftLineCount}`}
-            />
-            <SummaryPill
-              label={t("editor.source.chars")}
-              value={`${draftRaw.length}`}
-            />
-            <Badge>{t("editor.source.preserveComments")}</Badge>
-          </div>
-        </div>
+    <div className="space-y-3 rounded-panel border border-border bg-surface-softer p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <SummaryPill label={t("editor.source.lines")} value={`${draftLineCount}`} />
+        <SummaryPill label={t("editor.source.chars")} value={`${draftRaw.length}`} />
+        <Badge>{t("editor.source.preserveComments")}</Badge>
       </div>
-
-      <div className="rounded-panel border border-border bg-surface-softer p-3">
-        <Textarea
-          size="md"
-          surface="soft"
-          className="min-h-[44rem] font-mono leading-6"
-          spellCheck={false}
-          value={draftRaw}
-          onChange={(event) => setDraftRaw(event.target.value)}
-        />
-      </div>
-    </>
+      <Textarea
+        aria-label={t("editor.source.title")}
+        size="md"
+        surface="soft"
+        className="h-[clamp(15rem,55dvh,44rem)] font-mono leading-6"
+        readOnly={core.isSaving || core.isModeSwitching || core.isRestarting}
+        spellCheck={false}
+        value={draftRaw}
+        onChange={(event) => setDraftRaw(event.target.value)}
+      />
+    </div>
   );
 }

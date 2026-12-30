@@ -6,7 +6,8 @@ import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { saveRuntimeConfigDocument } from "@/lib/runtime-api";
 import { useConfigEditorCore } from "../../use-config-core";
-import { ConfigEditorMenuPanel } from "../menu-panel";
+import { SettingsNavigation } from "../../../settings-navigation";
+import { isDocumentMode, useSettingsGroups } from "../../../settings-sections";
 import { ConfigEditorControlBar } from "../control-bar";
 import { ConfigDraftValidationPanel } from "../validation-panel";
 import { PrivacyModeSection } from "./privacy";
@@ -26,8 +27,15 @@ vi.mock("@/lib/runtime-api", () => ({
 
 function Editor() {
   const core = useConfigEditorCore();
+  const groups = useSettingsGroups(core);
   return <>
-    <ConfigEditorMenuPanel core={core} />
+    <SettingsNavigation
+      active={core.mode}
+      disabled={core.isModeSwitching}
+      groups={groups}
+      mobileOpen={false}
+      onSelect={id => { if (isDocumentMode(id)) void core.switchMode(id); }}
+    />
     <ConfigEditorControlBar core={core} />
     <ConfigDraftValidationPanel core={core} />
     {core.mode === "privacy" && <PrivacyModeSection core={core} />}

@@ -1,9 +1,16 @@
 // 由 components/workspace/settings/backend-config-settings-page.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
+import { InvalidConfigDocumentError } from "@/api/runtime/config";
 import { type RuntimeConfigDocument } from "@/lib/runtime-api";
 import { type RuntimeProxyConfigSummary, hasRuntimeProxyConfig } from "../runtime-proxy-domain-utils";
 import { type EditorMode, type Translator } from "./types";
 
+
+export function configErrorMessage(error: unknown, fallback: string) {
+  return error instanceof Error && !(error instanceof InvalidConfigDocumentError)
+    ? error.message
+    : fallback;
+}
 
 export function formatBytes(value: number) {
   if (value < 1024) {

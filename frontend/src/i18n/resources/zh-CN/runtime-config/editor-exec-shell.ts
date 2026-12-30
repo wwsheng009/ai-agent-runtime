@@ -33,8 +33,8 @@ export const zhRuntimeConfigEditorExecShell = {
       probeTimeout: "3s",
     },
     deliveryOptions: {
-      stdin: "stdin：脚本写入标准输入，不受命令行长度限制",
-      argv: "argv：脚本直接拼进命令行参数",
+      stdin: "通过标准输入传递脚本，不受命令行长度限制。",
+      argv: "将脚本直接放入命令行参数。",
     },
     prefer: {
       title: "候选顺序",

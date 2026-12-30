@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { sendConnectorTestMessage } from "@/api/runtime/connectors";
 import { Button } from "@/components/ui/button";
-import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
+import { ConnectorDialogShell } from "./connector-dialog-shell";
 import { fieldControlVariants } from "@/components/ui/field-variants";
 import { readAdminToken } from "@/lib/admin-token";
 
@@ -42,23 +42,6 @@ export function TestMessageDialog({ open, connector, onClose }: TestMessageDialo
     setError(null);
   }, [open, connector]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      if (sending) {
-        return; // 发送中与遮罩/取消按钮一致：拦截关闭
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, sending, onClose]);
-
   if (!open || !connector) {
     return null;
   }
@@ -81,13 +64,11 @@ export function TestMessageDialog({ open, connector, onClose }: TestMessageDialo
   };
 
   return (
-    <DialogOverlay onDismiss={sending ? () => undefined : onClose}>
-      <DialogPanel
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("test.title")}
-        className="max-w-md"
-      >
+    <ConnectorDialogShell
+      onDismiss={sending ? () => undefined : onClose}
+      label={t("test.title")}
+      className="max-w-md"
+    >
         <header className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-foreground">
             {t("test.title")}
@@ -97,12 +78,13 @@ export function TestMessageDialog({ open, connector, onClose }: TestMessageDialo
           </p>
         </header>
 
-        <div className="flex flex-col gap-3 px-4 py-3">
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 py-3">
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">
             {t("test.chat")}
             <input
               type="text"
               aria-label={t("test.chat")}
+              data-dialog-initial-focus
               className={inputClassName}
               placeholder={t("test.chatPlaceholder")}
               value={chat}
@@ -146,7 +128,6 @@ export function TestMessageDialog({ open, connector, onClose }: TestMessageDialo
             {sending ? t("test.sending") : t("test.send")}
           </Button>
         </footer>
-      </DialogPanel>
-    </DialogOverlay>
+    </ConnectorDialogShell>
   );
 }

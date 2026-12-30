@@ -11,7 +11,7 @@ export function ConfigUnsavedBar({ core }: { core: ConfigEditorCore }) {
     canSaveAndRestart,
     generatePreview,
     hasUnsavedChanges,
-    isModeSwitching,
+    isActionBusy,
     isPreviewLoading,
     isRestarting,
     isSaving,
@@ -33,7 +33,7 @@ export function ConfigUnsavedBar({ core }: { core: ConfigEditorCore }) {
                 variant="secondary"
                 size="sm"
                 onClick={() => void generatePreview()}
-                disabled={isPreviewLoading || isModeSwitching}
+                disabled={isActionBusy}
               >
                 {isPreviewLoading ? (
                   <LoaderCircleIcon size={14} className="animate-spin" />
@@ -46,7 +46,7 @@ export function ConfigUnsavedBar({ core }: { core: ConfigEditorCore }) {
                 variant={canSaveAndRestart ? "secondary" : "primary"}
                 size="sm"
                 onClick={() => void saveDocument()}
-                disabled={isSaving || isModeSwitching}
+                disabled={isActionBusy}
               >
                 {isSaving ? (
                   <LoaderCircleIcon size={14} className="animate-spin" />
@@ -59,7 +59,7 @@ export function ConfigUnsavedBar({ core }: { core: ConfigEditorCore }) {
                 <Button
                   size="sm"
                   onClick={() => void saveAndRestartDocument()}
-                  disabled={isSaving || isRestarting || isModeSwitching}
+                  disabled={isActionBusy}
                 >
                   {isSaving || isRestarting ? (
                     <LoaderCircleIcon size={14} className="animate-spin" />

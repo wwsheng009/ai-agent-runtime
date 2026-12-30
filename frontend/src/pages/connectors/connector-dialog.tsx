@@ -20,7 +20,7 @@ import type {
 } from "@/types/runtime";
 
 import { Button } from "@/components/ui/button";
-import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
+import { ConnectorDialogShell } from "./connector-dialog-shell";
 import { fieldControlVariants } from "@/components/ui/field-variants";
 import { Select } from "@/components/ui/select";
 import { readAdminToken } from "@/lib/admin-token";
@@ -148,23 +148,6 @@ function ConnectorEditor({
     return () => { cancelled = true; };
   }, []);
 
-  useEffect(() => {
-    if (qrConnector || rescanOpen) {
-      return; // 内嵌登录面板自行处理 Escape（回填中拦截）
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") {
-        return;
-      }
-      if (saving || qrBusy) {
-        return; // 保存中与遮罩/取消按钮一致：拦截关闭
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [saving, qrBusy, qrConnector, rescanOpen, onClose]);
-
   const providerSchema = findProviderSchema(schema, form.provider);
   const modeFieldPresent = hasModeField(providerSchema);
   const qrAction = findQRAction(providerSchema);
@@ -245,6 +228,7 @@ function ConnectorEditor({
       setQrConnector(view);
     } catch (caught) {
       setQrError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
       setQrCreating(false);
     }
   };
@@ -252,11 +236,21 @@ function ConnectorEditor({
   /** 扫码确认并回填：标记已确认（关闭时不再清理）并刷新列表。 */
   const handleQrRefilled = () => {
     setQrConfirmed(true);
+    if (rescanOpen) {
+      setRescanOpen(false);
+      setQrBusy(false);
+    }
     onChanged?.();
   };
 
-  /** 关闭对话框：未确认的扫码草稿连接器先清理，避免留下不可用的空连接器。 */
+  // 取消、遮罩和弹窗栈统一走这里。重新扫码仅返回编辑表单，不删除已有连接器。
+  const busy = saving || qrCreating || qrBusy;
   const handleClose = () => {
+    if (busy) return;
+    if (rescanOpen) {
+      setRescanOpen(false);
+      return;
+    }
     if (qrConnector && !qrConfirmed) {
       void deleteConnector(qrConnector.id, { adminToken })
         .then(() => onChanged?.())
@@ -265,51 +259,27 @@ function ConnectorEditor({
     onClose();
   };
 
-  /** D4：重新扫码回填凭据（实体不变）→ 回编辑表单；关闭同理，无草稿清理。 */
-  const handleRescanRefilled = () => {
-    setQrConfirmed(true);
-    setRescanOpen(false);
-    onChanged?.();
-  };
-  const handleRescanClose = () => {
-    setRescanOpen(false);
-    setQrBusy(false);
-    onChanged?.();
-  };
-
   /** 字段列表共用 props（两处复用；常量取值避免 JSX 分支收窄误伤 secret_keys）。 */
   const fieldListProps = { fields: providerSchema?.fields ?? [], values: form.values, clearedSecrets: form.clearedSecrets, configuredSecretKeys: existing?.secret_keys ?? [], fieldError, onValueChange: updateValue, onClearToggle: toggleClearSecret };
 
-  const activeQRAction = scanMode ? qrAction : null;
-  const qrActiveConnector = activeQRAction ? qrConnector : null;
+  const qrActiveConnector = rescanOpen ? existing : qrConnector;
+  const scanning = qrAction !== null && qrActiveConnector !== null;
 
   return (
-    <DialogOverlay onDismiss={saving || qrBusy ? () => undefined : handleClose}>
-      <DialogPanel
-        role="dialog"
-        aria-modal="true"
-        aria-label={isCreate ? t("dialog.createTitle") : t("dialog.editTitle", { name: existing.name })}
-        className={qrActiveConnector || rescanOpen ? "max-w-md" : "max-w-xl"}
-      >
-        {activeQRAction && qrActiveConnector ? (
+    <ConnectorDialogShell
+      onDismiss={handleClose}
+      scanning={scanning}
+      label={scanning ? t("actionDialog.title", { name: qrActiveConnector.name })
+        : isCreate ? t("dialog.createTitle") : t("dialog.editTitle", { name: existing.name })}
+      className={scanning ? "max-w-md" : "max-w-xl"}
+    >
+        {scanning ? (
           <ConnectorLoginPanel
             connectorId={qrActiveConnector.id}
             connectorName={qrActiveConnector.name}
-            action={activeQRAction}
+            action={qrAction}
             onRefilled={handleQrRefilled}
             onClose={handleClose}
-            onBusyChange={setQrBusy}
-            showHeader
-          />
-        ) : rescanOpen && rescanAvailable && existing ? (
-          // D4：重新扫码=替换凭据。实体 id/name/policy 与绑定不变；
-          // 扫码成功回填 secrets/settings 后由 handleRescanRefilled 收尾。
-          <ConnectorLoginPanel
-            connectorId={existing.id}
-            connectorName={existing.name}
-            action={qrAction}
-            onRefilled={handleRescanRefilled}
-            onClose={handleRescanClose}
             onBusyChange={setQrBusy}
             showHeader
           />
@@ -321,7 +291,7 @@ function ConnectorEditor({
           </h2>
         </header>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" inert={qrCreating}>
           {serverError ? (
             <div className="rounded-card border border-accent-orange/25 bg-accent-orange/8 px-3 py-2 text-sm text-muted-foreground">
               {t("dialog.saveFailed", { message: serverError })}
@@ -378,6 +348,7 @@ function ConnectorEditor({
               <input
                 type="text"
                 aria-label={t("dialog.name")}
+                data-dialog-initial-focus
                 className={inputClassName}
                 placeholder={t("dialog.namePlaceholder")}
                 value={form.name}
@@ -447,7 +418,7 @@ function ConnectorEditor({
                 size="sm"
                 className="self-start"
                 onClick={() => void handleStartScan()}
-                disabled={qrCreating}
+                disabled={busy}
               >
                 {qrCreating ? t("dialog.scanStarting") : t("dialog.scanLogin")}
               </Button>
@@ -476,16 +447,15 @@ function ConnectorEditor({
         </div>
 
         <footer className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
+          <Button variant="ghost" size="sm" onClick={handleClose} disabled={busy}>
             {t("dialog.cancel")}
           </Button>
-          <Button variant="primary" size="sm" onClick={handleSubmit} disabled={saving}>
+          <Button variant="primary" size="sm" onClick={handleSubmit} disabled={busy}>
             {saving ? t("dialog.saving") : t("dialog.save")}
           </Button>
         </footer>
           </>
         )}
-      </DialogPanel>
-    </DialogOverlay>
+    </ConnectorDialogShell>
   );
 }

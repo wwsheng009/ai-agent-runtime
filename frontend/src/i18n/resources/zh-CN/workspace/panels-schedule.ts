@@ -263,7 +263,7 @@ export const zhWorkspacePanelsSchedule = {
   openSessionFor: "打开「{{title}}」的关联会话",
   viewHistory: "查看历史",
   viewHistoryFor: "查看「{{title}}」的作业历史",
-  openGlobalAutomation: "打开全局自动化页面",
+  openGlobalAutomation: "在设置中管理所有自动化任务",
   runStatus: {
     done: "成功",
     failed: "失败",

@@ -1,6 +1,6 @@
 // 由 components/workspace/settings/backend-config-settings-page.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type RuntimeConfigDocument, type RuntimeServiceStatus, getRuntimeConfigDocument, getRuntimeServiceStatus } from "@/lib/runtime-api";
 import { useRuntimeClientIdentity } from "@/lib/runtime-client";
@@ -10,13 +10,13 @@ import {
   validateRuntimeConfigRawDraft,
   validateRuntimeConfigStructuredDraft,
 } from "../runtime-config-validation";
-import { countImpactPaths, formatRuntimeProxySummary } from "./format";
+import { configErrorMessage, countImpactPaths, formatRuntimeProxySummary } from "./format";
 import { modeMenuEntries } from "./mode-registry";
 import { type EditorMode } from "./types";
 import { useConfigEditorDerivations } from "./use-config-editor-derivations";
 
 
-export function useConfigEditorState() {
+export function useConfigEditorState(enabled = true) {
   const { i18n, t } = useTranslation("runtimeConfig");
   const { t: tCommon } = useTranslation("common");
   const runtimeClient = useRuntimeClientIdentity();
@@ -296,7 +296,13 @@ export function useConfigEditorState() {
   );
   const canSaveAndRestart = previewRequiresRestart;
 
+  // 语言偏好和配置文件现在共用窗口。切换语言时只更新文案，不能重新读盘覆盖草稿。
+  const loadFailure = useEffectEvent((service: boolean) =>
+    service ? t("editor.messages.loadServiceStatusFailed") : t("editor.messages.loadBackendConfigFailed"),
+  );
   useEffect(() => {
+    if (!enabled) return;
+    let disposed = false;
     async function load() {
       setIsLoading(true);
       setLoadError(null);
@@ -307,45 +313,32 @@ export function useConfigEditorState() {
         const [nextDocument, nextService] = await Promise.all([
           getRuntimeConfigDocument(),
           getRuntimeServiceStatus().catch((serviceLoadError) => {
+            if (disposed) return null;
             setServiceError(
               serviceLoadError instanceof Error
                 ? serviceLoadError.message
-                : t("editor.messages.loadServiceStatusFailed"),
+                : loadFailure(true),
             );
             return null;
           }),
         ]);
+        if (disposed) return;
         setDocument(nextDocument);
         setDraftParsed(nextDocument.parsed);
         setDraftRaw(nextDocument.raw);
         setPreviewDocument(null);
         setServiceStatus(nextService);
       } catch (reason) {
-        setLoadError(
-          reason instanceof Error
-            ? reason.message
-            : t("editor.messages.loadBackendConfigFailed"),
-        );
+        if (disposed) return;
+        setLoadError(configErrorMessage(reason, loadFailure(false)));
       } finally {
-        setIsLoading(false);
+        if (!disposed) setIsLoading(false);
       }
     }
 
     void load();
-  }, [t]);
-
-  useEffect(() => {
-    if (!hasUnsavedChanges) {
-      return;
-    }
-
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [hasUnsavedChanges]);
+    return () => { disposed = true; };
+  }, [enabled]);
 
   return {
     resolvedLocale,

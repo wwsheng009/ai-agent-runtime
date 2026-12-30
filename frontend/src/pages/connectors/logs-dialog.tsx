@@ -14,7 +14,7 @@ import {
 } from "@/api/runtime/connectors";
 import { Button } from "@/components/ui/button";
 import { CheckboxInput } from "@/components/ui/checkbox";
-import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
+import { ConnectorDialogShell } from "./connector-dialog-shell";
 import { readAdminToken } from "@/lib/admin-token";
 import { cn } from "@/lib/utils";
 import type {
@@ -106,20 +106,6 @@ export function ConnectorLogsDialog({
     return () => window.clearInterval(timer);
   }, [open, autoRefresh, load]);
 
-  // Escape 关闭（读取中不拦截：日志查看可随时退出）。
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   if (!open || !connector) {
     return null;
   }
@@ -156,13 +142,7 @@ export function ConnectorLogsDialog({
   };
 
   return (
-    <DialogOverlay onDismiss={onClose}>
-      <DialogPanel
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("logs.title")}
-        className="max-w-3xl"
-      >
+    <ConnectorDialogShell onDismiss={onClose} label={t("logs.title")} className="max-w-3xl">
         <header className="border-b border-border px-4 py-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -173,7 +153,7 @@ export function ConnectorLogsDialog({
                 {connector.name} · {connector.id}
               </p>
             </div>
-            <Button variant="ghost" size="sm" onClick={onClose}>
+            <Button data-dialog-close variant="ghost" size="sm" onClick={onClose}>
               {t("logs.close")}
             </Button>
           </div>
@@ -300,7 +280,6 @@ export function ConnectorLogsDialog({
             </Button>
           </div>
         </footer>
-      </DialogPanel>
-    </DialogOverlay>
+    </ConnectorDialogShell>
   );
 }

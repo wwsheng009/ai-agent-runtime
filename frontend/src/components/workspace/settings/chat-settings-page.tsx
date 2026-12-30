@@ -1,10 +1,8 @@
 import { BotIcon, RouteIcon } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import { buttonVariants } from "@/components/ui/button-variants";
 import { Select } from "@/components/ui/select";
 import { useAppSettings, type ReasoningEffort } from "@/core/settings";
 import { useRuntimeAgentMaxSteps } from "@/hooks/workspace/use-runtime-agent-max-steps";
@@ -21,6 +19,7 @@ import { SettingsToggleCard } from "./settings-toggle-card";
 
 type ChatSettingsPageProps = {
   modelOptions: string[];
+  onManageProviders: () => void;
   onModelChange: (value: string) => void;
   onProviderChange: (value: string) => void;
   providerOptions: string[];
@@ -41,6 +40,7 @@ function clampMaxSteps(value: string) {
 
 export function ChatSettingsPage({
   modelOptions,
+  onManageProviders,
   onModelChange,
   onProviderChange,
   providerOptions,
@@ -177,20 +177,9 @@ export function ChatSettingsPage({
           </p>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/runtime/config"
-            className={cn(buttonVariants({ variant: "secondary", size: "sm" }))}
-          >
-            {t("chat.openBackendConfig")}
-          </Link>
-          <Link
-            to="/runtime/config"
-            className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
-          >
-            {t("chat.manageProviders")}
-          </Link>
-        </div>
+        <Button onClick={onManageProviders} size="sm" variant="secondary">
+          {t("chat.manageProviders")}
+        </Button>
       </SettingsSection>
 
       <SettingsSection title={t("chat.executionMode")}>

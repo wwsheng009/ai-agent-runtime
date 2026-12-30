@@ -14,6 +14,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useState,
   type Dispatch,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -25,6 +26,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { DialogOverlay, DialogPanel } from "@/components/ui/dialog-shell";
 import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
+import type { ScheduleTasksController } from "@/hooks/workspace/use-schedule-tasks";
 
 import { HelpTip } from "./help-tip";
 
@@ -33,7 +35,70 @@ import {
   ScheduleContextFields,
   ScheduleRuleFields,
 } from "./form-dialog-fields";
-import type { CreateFormState, ScheduleFormErrors } from "./form-state";
+import {
+  createRequestFrom,
+  emptyCreateForm,
+  scheduleErrorFields,
+  validateCreateForm,
+  type CreateFormState,
+  type ScheduleFormErrors,
+} from "./form-state";
+import { scheduleInputErrorKeys } from "./schedule-error-keys";
+
+// 由发起创建的页面直接挂载，不必先切换到任务列表才能使用表单。
+export function ScheduleCreateDialog({
+  controller, sessionId, preset, onClose, onCreated,
+}: {
+  controller: Pick<ScheduleTasksController, "creating" | "createTask">;
+  sessionId: string;
+  preset?: Partial<CreateFormState>;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const { t } = useTranslation("workspace");
+  const [form, setForm] = useState<CreateFormState | null>(
+    () => ({ ...emptyCreateForm(sessionId), ...preset }),
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<ScheduleFormErrors>({});
+
+  async function submit() {
+    if (!form || controller.creating) return;
+    const request = createRequestFrom(form);
+    if (!request) {
+      const errors = validateCreateForm(form);
+      setFieldErrors(errors);
+      setError(Object.keys(errors).length > 0
+        ? t("panels.schedule.createValidationFailed")
+        : t(form.targetKind === "session"
+          ? "panels.schedule.createIncomplete"
+          : "panels.schedule.createIncompleteJob"));
+      return;
+    }
+    const outcome = await controller.createTask(request);
+    if (outcome.ok) {
+      onCreated();
+      return;
+    }
+    const key = outcome.code ? scheduleInputErrorKeys[outcome.code] : undefined;
+    setFieldErrors(scheduleErrorFields(outcome.code, form));
+    setError(key ? t(key as never) : t("panels.schedule.createFailedGeneric"));
+  }
+
+  return form && (
+    <ScheduleFormDialog
+      busy={controller.creating}
+      createForm={form}
+      error={error}
+      fieldErrors={fieldErrors}
+      mode="create"
+      onClearError={() => { setError(null); setFieldErrors({}); }}
+      onClose={() => { if (!controller.creating) onClose(); }}
+      onSubmit={() => void submit()}
+      setCreateForm={setForm}
+    />
+  );
+}
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
