@@ -3616,37 +3616,23 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	// preflight gate (messages + tool schemas against window − reserved output);
 	// otherwise a history reads "below_limit" and the next provider request is
 	// still rejected before it is sent (2026-09-28 incident).
-	tools := a.compactToolSurface(ctx, turnID)
-	inputBudget, toolSchemaTokens := agent.CompactTriggerBudget(a.llmRuntime, a.agent, tools)
 	compactProvider := firstNonEmpty(chatActorConfigValue(cfg, "provider"), a.llmRuntime.DefaultProvider())
 	compactModel := firstNonEmpty(chatActorConfigValue(cfg, "model"), a.llmRuntime.DefaultModel())
-	observedTokens, hasObservedTokens := runtimeSessionActiveContextTokens(
-		a.llmRuntime, session, history, toolSchemaTokens,
-		agent.ToolDefinitionsFingerprint(tools), compactProvider, compactModel,
-	)
-	payload["effective_input_budget"] = inputBudget
-	payload["tool_schema_tokens"] = toolSchemaTokens
-	payload["token_before_includes_tools"] = hasObservedTokens && toolSchemaTokens > 0
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	compactRequest := compactruntime.Request{
-		Session:               RequestSession(ctx, session),
-		SessionID:             a.id,
-		TaskID:                taskID,
-		Provider:              compactProvider,
-		Model:                 compactModel,
-		History:               history,
-		Inputs:                session.RequestProgress().Inputs,
-		PendingInput:          true,
-		KeepRecentMessages:    keepRecent,
-		Phase:                 compactruntime.PhasePreTurn,
-		CountTokens:           a.llmRuntime.CountMessagesTokens,
-		ObservedTokens:        observedTokens,
-		HasObservedTokens:     hasObservedTokens,
-		ReplacementTokenLimit: compactReplacementTokenLimit(inputBudget, toolSchemaTokens),
-		InputBudget:           inputBudget,
-		ToolSchemaTokens:      toolSchemaTokens,
-		Tools:                 tools,
+		Session:            RequestSession(ctx, session),
+		SessionID:          a.id,
+		TaskID:             taskID,
+		Provider:           compactProvider,
+		Model:              compactModel,
+		History:            history,
+		Inputs:             session.RequestProgress().Inputs,
+		PendingInput:       true,
+		KeepRecentMessages: keepRecent,
+		Phase:              compactruntime.PhasePreTurn,
+		Tools:              a.compactToolSurface(ctx, turnID),
 	}
+	a.applyCompactProjection(session, &compactRequest, payload)
 	// Prefer the durable pre-turn checkpoint. The loop also checks before
 	// each model call for resumed runs and continuations within one turn.
 	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok && spec.AutoCompactRoundLimit > 0 {
@@ -3779,6 +3765,30 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	return nil
 }
 
+// Match the loop's anchor and send budget without putting the frozen user
+// context in the history that gets summarized or committed.
+func (a *SessionActor) applyCompactProjection(session *Session, req *compactruntime.Request, payload map[string]any) {
+	req.CountTokens = a.llmRuntime.CountMessagesTokens
+	req.InputBudget, req.ToolSchemaTokens = agent.CompactTriggerBudget(a.llmRuntime, a.agent, req.Tools)
+	prefix := a.agent.GetConfig().UserContext
+	limit := compactReplacementTokenLimit(req.InputBudget, req.ToolSchemaTokens)
+	req.ReplacementTokenLimit = prefix.HistoryBudget(limit, req.CountTokens)
+	projected := prefix.Inject(req.History)
+	req.ObservedTokens, req.HasObservedTokens = runtimeSessionActiveContextTokens(
+		a.llmRuntime, session, projected, req.ToolSchemaTokens,
+		agent.ToolDefinitionsFingerprint(req.Tools), req.Provider, req.Model,
+	)
+	// Even without a provider anchor the full estimate includes the prefix
+	// and tools. Falling back to CountTokens(req.History) would lose the former.
+	if len(projected) != len(req.History) {
+		req.HasObservedTokens = true
+	}
+	payload["effective_input_budget"] = req.InputBudget
+	payload["tool_schema_tokens"] = req.ToolSchemaTokens
+	payload["replacement_token_limit"] = req.ReplacementTokenLimit
+	payload["token_before_includes_tools"] = req.HasObservedTokens && req.ToolSchemaTokens > 0
+}
+
 // compactReplacementTokenLimit fits a compaction replacement to the provider
 // send gate: the enforced input budget minus the frozen tool surface's share.
 // 0 means "not resolvable" and leaves the adapter's own replacement ceiling in
@@ -3894,29 +3904,24 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	}
 
 	taskID := a.id
-	tools := a.compactToolSurface(ctx, traceID)
-	inputBudget, toolSchemaTokens := agent.CompactTriggerBudget(a.llmRuntime, a.agent, tools)
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	requestedMode = strings.TrimSpace(requestedMode)
 	compactRequest := compactruntime.Request{
-		Session:               RequestSession(ctx, session),
-		TriggerReason:         triggerReason,
-		SessionID:             a.id,
-		TaskID:                taskID,
-		Provider:              firstNonEmpty(chatActorConfigValue(cfg, "provider"), a.llmRuntime.DefaultProvider()),
-		Model:                 firstNonEmpty(chatActorConfigValue(cfg, "model"), a.llmRuntime.DefaultModel()),
-		Mode:                  requestedMode,
-		Force:                 true,
-		History:               session.GetMessages(),
-		Inputs:                session.RequestProgress().Inputs,
-		KeepRecentMessages:    keepRecent,
-		Phase:                 compactruntime.PhasePreTurn,
-		CountTokens:           a.llmRuntime.CountMessagesTokens,
-		ReplacementTokenLimit: compactReplacementTokenLimit(inputBudget, toolSchemaTokens),
-		InputBudget:           inputBudget,
-		ToolSchemaTokens:      toolSchemaTokens,
-		Tools:                 tools,
+		Session:            RequestSession(ctx, session),
+		TriggerReason:      triggerReason,
+		SessionID:          a.id,
+		TaskID:             taskID,
+		Provider:           firstNonEmpty(chatActorConfigValue(cfg, "provider"), a.llmRuntime.DefaultProvider()),
+		Model:              firstNonEmpty(chatActorConfigValue(cfg, "model"), a.llmRuntime.DefaultModel()),
+		Mode:               requestedMode,
+		Force:              true,
+		History:            session.GetMessages(),
+		Inputs:             session.RequestProgress().Inputs,
+		KeepRecentMessages: keepRecent,
+		Phase:              compactruntime.PhasePreTurn,
+		Tools:              a.compactToolSurface(ctx, traceID),
 	}
+	a.applyCompactProjection(session, &compactRequest, payload)
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.NativeFallbackReason != "" {
 		payload["fallback_from_mode"] = compactruntime.ModeNative

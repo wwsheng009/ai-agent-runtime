@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorystore"
@@ -128,9 +129,10 @@ func testActorGeminiRequestPrefix(t *testing.T, stream bool) {
 			debug <- e.RequestMetadata
 		}
 	})
+	directoryText := "team directory"
 	send := func(text string) (request, map[string]any) {
 		t.Helper()
-		directory := prompt.NewInstructionMessage(types.InstructionScopeSession, "team_directory", "team directory")
+		directory := prompt.NewInstructionMessage(types.InstructionScopeSession, "team_directory", directoryText)
 		_, err := actor.SubmitPrompt(ctx, text, nil, SubmitPromptOption{TurnSystemMessages: []types.Message{*directory}})
 		if text == "fail" {
 			require.Error(t, err)
@@ -148,8 +150,12 @@ func testActorGeminiRequestPrefix(t *testing.T, stream bool) {
 		}
 		require.Equal(t, len(body.Contents), diagnostics["contents_count"])
 		require.NotEmpty(t, diagnostics["systemInstruction_sha256"])
-		require.Contains(t, string(body.System), "team directory")
+		require.Contains(t, string(body.System), directoryText)
+		require.Equal(t, 1, strings.Count(string(body.System), "team directory"))
 		require.NotContains(t, string(body.System), "mem_")
+		for _, item := range body.Contents {
+			require.NotContains(t, string(item), "team directory")
+		}
 		require.Contains(t, string(body.Contents[0]), "workspace rules")
 		require.Contains(t, string(body.Contents[0]), "frozen environment")
 		for _, key := range []string{"prefix_reason", "prefix_previous_request_id", "prefix_items",
@@ -222,6 +228,27 @@ func testActorGeminiRequestPrefix(t *testing.T, stream bool) {
 		require.NotContains(t, string(item), "mem_")
 	}
 	require.Equal(t, 8, memory.selections, "every new turn must run selection")
+
+	// After a committed compaction, compare only within the new window.
+	// A directory refresh changes the layout, not the Gemini user parts.
+	compact, status, err := actor.Compact(ctx, compactruntime.ModeDeterministic)
+	require.NoError(t, err)
+	require.NotNil(t, compact, status.Reason)
+	compacted, fresh := send("after compact")
+	require.Equal(t, "cold", fresh["prefix_reason"])
+	require.NotContains(t, fresh, "prefix_previous_request_id")
+	directoryText = "updated team directory"
+	updated, layout := send("directory changed")
+	require.Equal(t, compacted.Contents, updated.Contents[:len(compacted.Contents)])
+	require.Equal(t, fresh["llm_request_id"], layout["prefix_previous_request_id"])
+	require.Equal(t, "layout_changed", layout["prefix_reason"])
+	require.Equal(t, 0, layout["prefix_items"])
+	require.NotContains(t, layout, "prefix_first_changed_index")
+	require.NotContains(t, layout, "prefix_first_changed_part")
+	_, preserved := send("directory unchanged")
+	require.Equal(t, layout["llm_request_id"], preserved["prefix_previous_request_id"])
+	require.Equal(t, "prefix_preserved", preserved["prefix_reason"])
+
 	canonical, err := store.loadCanonicalMessagesReadOnly(ctx, session.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, canonical)

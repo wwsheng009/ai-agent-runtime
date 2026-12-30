@@ -40,6 +40,36 @@ func TestRequestPrefixAttemptReencodeAndRouteIsolation(t *testing.T) {
 	require.Equal(t, cold, measure("b", "q", "memory"))
 }
 
+func TestRequestPrefixSeesOmittedGeminiPart(t *testing.T) {
+	// Two archives can have identical retained bytes while the full requests
+	// differ inside one merged user item.
+	padding := strings.Repeat("x", maxHTTPDebugRawBodyBytes/2)
+	reporter := WithHTTPDebugReporter(t.Context(), func(HTTPDebugEvent) {})
+	ctx, attempt := WithRequestPrefixAttempt(reporter, RequestPrefix{}, "")
+	measure := func(middle string) ([]byte, map[string]any) {
+		t.Helper()
+		body := map[string]any{"contents": []any{map[string]any{
+			"role":  "user",
+			"parts": []map[string]string{{"text": padding}, {"text": middle}, {"text": padding}},
+		}}}
+		wire, err := MarshalOutboundRequest(ctx, "gemini", body, privacy.Config{})
+		require.NoError(t, err)
+		meta := buildHTTPDebugRequestMetadataActiveWithBody(ctx, nil, "gemini", "", body, wire)
+		return boundHTTPDebugRawBody(wire), HTTPDebugRequestDiagnostics(meta)
+	}
+	before, cold := measure("earlier")
+	require.Equal(t, "cold", cold["prefix_reason"])
+	ctx, _ = WithRequestPrefixAttempt(reporter, attempt.Snapshot(), "previous")
+	after, changed := measure("updated")
+	require.True(t, bytes.Contains(before, httpDebugOmissionMarker))
+	require.True(t, bytes.Equal(before, after))
+	require.NotEqual(t, cold["contents_sha256"], changed["contents_sha256"])
+	require.Equal(t, "previous", changed["prefix_previous_request_id"])
+	require.Equal(t, "input_changed", changed["prefix_reason"])
+	require.Equal(t, 0, changed["prefix_first_changed_index"])
+	require.Equal(t, 1, changed["prefix_first_changed_part"])
+}
+
 func TestRequestPrefixMeasuresSerializedItems(t *testing.T) {
 	for _, tc := range []struct{ protocol, field, instructions string }{
 		{"openai", "messages", ""}, {"codex", "input", "instructions"},

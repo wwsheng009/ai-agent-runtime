@@ -248,6 +248,8 @@ limitReached := limit > 0 && total >= limit && total > progress.RetainedTurns
 | [ChatCore](../../backend/internal/chatcore/provider_loop.go) 与 [CLI](../../backend/cmd/aicli/commands/chat_core.go) | `StageHistoryCommit` 延迟到预检通过才执行 | 采用宿主返回的快照；未注册提交的内存循环自行 `Replaced`，两者互斥 |
 | [Runtime API 直连](../../backend/internal/api/runtimeapi/handler.go) | `maybeAutoCompactSessionHistory` 只压缩已保存历史，预算含当前提问 | 压缩沿用 `ApplyCompactHistory`；业务回复用 `DirectReplySnapshot` 暂存消息与成功计数 |
 
+Actor 回合前检查和手动 `/compact` 都用带冻结工作区、环境前缀的请求视图核对用量锚点。没有锚点时，若有前缀，`token_before` 仍计入前缀和工具；`token_before_includes_tools` 标明是否已含工具，不能重复相加。`replacement_token_limit` 是为工具和前缀预留空间后的历史预算。前缀不进摘要或替换历史，`token_after` 只统计替换历史，不能直接用两者之差推断节省的请求 token。见[预算回归](../../backend/internal/chat/actor_compact_trigger_test.go)。
+
 ### 6.2 每次业务发送前
 
 1. **收集**：收齐已发工具批次的结果，接收队列、实时输入、恢复的待发送项，按 §2 幂等提交。待审批、待回答、未闭合工具链先等待；不在流中截断。
@@ -397,3 +399,18 @@ go build ./cmd/aicli ./cmd/runtime-server ./internal/api/runtimeapi
 - Gemini 的 `generateContent`/`streamGenerateContent?alt=sse` 端点；
 - 3 条用户消息、1 条含图文消息、2 个同名并行调用及倒序结果的关联；
 - 指令不计入窗口，源历史和工具声明在请求后保持不变。
+
+### 8.6 Actor 跨轮前缀排查
+
+修复前的一份 Gemini HTTP 存档中，按请求序号相邻、同路由、跨 `logical_turn_id`、两次均为 Actor 且 HTTP 200 筛得 11 对。按 §4 的顺序先看静态字段，再看输入，不重复计数：
+
+| 请求序号 | 分类 | 证据 |
+| --- | --- | --- |
+| 31→32、54→55、60→61、72→73、85→86 | `layout_changed` | 团队目录从 `systemInstruction` 移入用户输入；除 31→32 还有其他指令变化外，其余四对去掉目录后系统指令一致 |
+| 10→11、12→13、16→17、18→19、88→89、91→92 | `input_changed` | 系统指令不变，团队目录移到后续用户消息，原输入不再是完整前缀 |
+
+54→55 和 91→92 只保留请求首尾。前者可从尾段解析完整系统指令；后者按 `body_bytes` 对齐尾段，偏移 212198 处旧请求继续追加目录 part，新请求已结束该 `parts` 数组。能确认变化，但无法断言被省略的中段是否更早变化。
+
+新请求先用 `_request_debug.prefix_previous_request_id` 核对实际比较对象，失败请求不会取代最近一次成功请求。再读 `prefix_reason`；若为 `input_changed`，用 `prefix_first_changed_index` 和可选的 `prefix_first_changed_part` 定位（下标从 0 开始）。这些字段在截断存档前根据完整出站数据计算，[截断回归](../../backend/internal/llm/request_body_marshal_test.go) 覆盖两份存档首尾完全相同、仅中间 part 不同的情况。
+
+[本地 Actor 回归](../../backend/internal/chat/actor_request_prefix_test.go) 同时覆盖流式和非流式：目录不变时只在系统指令中出现一次；目录更新时报告布局变化，再次沿用时保留前缀。压缩提交后的首个请求和回退后的首个请求均不与旧窗口比较。
