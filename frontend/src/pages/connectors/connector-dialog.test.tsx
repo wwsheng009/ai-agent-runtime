@@ -20,6 +20,7 @@ import {
   createConnector,
   deleteConnector,
   runConnectorAction,
+  updateConnector,
 } from "@/api/runtime/connectors";
 
 import { ConnectorDialog } from "./connector-dialog";
@@ -174,6 +175,7 @@ describe("ConnectorDialog", () => {
     vi.mocked(createConnector).mockReset();
     vi.mocked(deleteConnector).mockReset();
     vi.mocked(runConnectorAction).mockReset();
+    vi.mocked(updateConnector).mockReset();
   });
 
   afterEach(() => {
@@ -379,7 +381,7 @@ describe("ConnectorDialog", () => {
     expect(payload.settings?.base_url).toBe("https://ilinkai.weixin.qq.com");
   });
 
-  it("扫码未确认即关闭：清理草稿连接器，避免留下空连接器", async () => {
+  it.each(["关闭按钮", "遮罩"])("扫码未确认经%s退出：只清理一次草稿连接器", async (via) => {
     vi.mocked(createConnector).mockResolvedValue(WECHAT_CREATED);
     vi.mocked(deleteConnector).mockResolvedValue(undefined);
     vi.mocked(runConnectorAction).mockResolvedValue({
@@ -402,12 +404,47 @@ describe("ConnectorDialog", () => {
 
     // 扫码面板已就绪，未扫码确认直接关闭。
     await act(async () => {
-      findButton("关闭")?.click();
+      if (via === "关闭按钮") findButton("关闭")?.click();
+      else container.firstElementChild?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     await act(async () => undefined);
 
+    expect(deleteConnector).toHaveBeenCalledTimes(1);
     expect(deleteConnector).toHaveBeenCalledWith("wechat-abc", expect.anything());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("重新扫码返回编辑器：保留名称草稿并聚焦原入口，不退出连接器", async () => {
+    vi.mocked(runConnectorAction).mockResolvedValue({ status: "wait", raw: {} });
+    const props = dialogProps({ schema: WECHAT_SCHEMA, existing: WECHAT_CREATED, onChanged: vi.fn() });
+    await render(<ConnectorDialog {...props} />);
+    setInputValue(findInput("名称")!, "未保存的名称");
+    await act(async () => findButton("重新扫码")!.click());
+    expect(document.activeElement).toBe(findButton("关闭"));
+    act(dispatchEscape);
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(deleteConnector).not.toHaveBeenCalled();
+    expect(findInput("名称")?.value).toBe("未保存的名称");
+    expect(document.activeElement).toBe(findButton("重新扫码"));
+  });
+
+  it("重新扫码回填期间拦截关闭，完成后返回编辑表单并允许退出", async () => {
+    vi.mocked(runConnectorAction).mockResolvedValue({
+      status: "confirmed", credential_ready: true, settings: { account_id: "fixture" }, raw: {},
+    });
+    let finish!: (result: ConnectorView) => void;
+    vi.mocked(updateConnector).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const props = dialogProps({ schema: WECHAT_SCHEMA, existing: WECHAT_CREATED, onChanged: vi.fn() });
+    await render(<ConnectorDialog {...props} />);
+    await act(async () => findButton("重新扫码")!.click());
+    act(dispatchEscape);
+    expect(props.onChanged).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+    await act(async () => finish(WECHAT_CREATED));
+    expect(document.body.textContent).toContain("凭据已替换");
+    expect(props.onChanged).toHaveBeenCalledTimes(1);
+    act(dispatchEscape);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it("S2：编辑态事件订阅随提交体 PATCH，且保留 D6 路由", async () => {

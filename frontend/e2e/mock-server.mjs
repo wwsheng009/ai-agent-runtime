@@ -1971,6 +1971,11 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (path === "/api/runtime/workspace-directories" && req.method === "GET") {
+    writeJson(res, 200, { directories: [], count: 0 });
+    return;
+  }
+
   if (path === "/api/runtime/sessions" && req.method === "GET") {
     writeJson(res, 200, { sessions: [...mockSessions.values()] });
     return;
@@ -2409,8 +2414,55 @@ async function handleRequest(req, res) {
     );
     return;
   }
+  // 统一设置的手测和 E2E 共用同一行虚构数据；二维码只展示，不登录、不回填。
+  if (path === "/api/connectors" && req.method === "GET") {
+    writeJson(res, 200, { items: [{
+      id: "demo", provider: "fixture", name: "Example", enabled: true,
+      mode: "polling", settings: {}, secret_keys: [], policy: {},
+    }] });
+    return;
+  }
+  if (path === "/api/connectors/schema" && req.method === "GET") {
+    writeJson(res, 200, { version: "1", providers: [{
+      provider: "fixture", label: "Fixture", fields: [], modes: ["polling"],
+      actions: [{ key: "start_login", label: "Fixture sign-in", kind: "qr" }],
+    }] });
+    return;
+  }
+  if (path === "/api/connectors/bindings" && req.method === "GET") {
+    writeJson(res, 200, { items: [] });
+    return;
+  }
+  if (path === "/api/connectors/demo/logs" && req.method === "GET") {
+    writeJson(res, 200, { entries: [] });
+    return;
+  }
+  if (path === "/api/connectors/demo/actions/start_login" && req.method === "POST") {
+    writeJson(res, 200, { status: "wait", qr_code_content: "fixture-only" });
+    return;
+  }
+  if (path === "/api/connectors/demo/actions/login_status" && req.method === "POST") {
+    writeJson(res, 200, { status: "wait" });
+    return;
+  }
+  if (path === "/api/runtime/config/document" && req.method === "GET") {
+    const raw = "providers: {}";
+    writeJson(res, 200, { document: {
+      path: "test.yaml", format: "yaml", raw, parsed: { providers: {} },
+      size_bytes: raw.length, supports_structured_save: true, restart_required: false,
+    } });
+    return;
+  }
+  if (path === "/api/runtime/config/web-search" && req.method === "GET") {
+    writeJson(res, 200, {
+      providers: ["bing"], adapters: [{ id: "bing", name: "Bing", configured: true }],
+      nativeMode: "off", defaultCount: 5, requestTimeoutMs: 5000, chainTimeoutMs: 15000,
+      strictMultiQuery: false, environmentOverride: false,
+    });
+    return;
+  }
   if (path === "/api/runtime/service") {
-    writeJson(res, 200, { status: "running", healthy: true });
+    writeJson(res, 200, { status: "running", healthy: true, running: true });
     return;
   }
 

@@ -24,7 +24,6 @@ const composer = (page: Page) => page.locator(".app-chat-input");
 // data-composer-command-notice 是「未知命令」等菜单提示，两者不是同一个面。
 const commandNotice = (page: Page) => page.locator("[data-composer-command-result]");
 const editor = (page: Page) => page.locator("[data-profile-editor]");
-const dialog = (page: Page) => page.getByRole("dialog");
 /** 编辑器卡片导航：按钮顺序即 profileCardIds（basic/tools/…/validation）。 */
 const editorNav = (page: Page) => editor(page).locator("nav button");
 /** tools 卡：allow / deny 两个文本域（顺序即字段顺序）。 */
@@ -61,22 +60,10 @@ async function expectCenteredDialog(panel: Locator): Promise<void> {
 
 /** 设置页 → Profiles 模式（模式入口是按钮列表；URL 上没有 mode 参数）。 */
 async function openProfilesMode(page: Page): Promise<void> {
-  // Load the SPA at a one-segment URL first: Vite's relative asset base makes
-  // direct deep-link document loads resolve assets under /runtime/.
   await page.goto("/workspace");
-  // Runtime is intentionally inside the topbar's More menu on the workspace
-  // screen; the link is not mounted until that menu is opened.
-  await page.getByTestId("topbar-more-trigger").click();
-  const runtimeEntry = page.locator('a[href="/runtime/config"]').first();
-  await expect(runtimeEntry).toBeVisible({ timeout: 30_000 });
-  await runtimeEntry.click();
-  await expect(page).toHaveURL((url) => url.pathname === "/runtime/config");
-  // The page shell exposes the mode menu rather than a duplicate h1 title.
-  // Waiting for the actual mode control also covers the async config load.
-  await expect(page.getByRole("button", { name: "Profiles" })).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByRole("button", { name: "Profiles" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings menu" })
+    .getByRole("button", { name: "Profiles", exact: true }).click();
   await expect(page.getByTestId("profiles-list")).toBeVisible();
 }
 
@@ -84,8 +71,7 @@ async function openProfilesMode(page: Page): Promise<void> {
  * 三步向导：命名 → 模板 → 层级。
  *
  * 模板/层级是自定义 Select（`button[aria-label=<字段标签>]` + portal `role="option"`），
- * 不是原生 `<select>`：必须先点触发器再点选项。选项按**文案**选（`review` / `project`），
- * 与 UI 语言无关（模板选项本身就是枚举原文）。
+ * 不是原生 `<select>`：先点触发器再点选项。模板枚举后面还会显示用途说明。
  */
 async function pickSelectOption(
   page: Page,
@@ -105,7 +91,7 @@ async function createProfileViaWizard(
   const openTrigger = page.getByTestId("profiles-create-open");
   await openTrigger.focus();
   await openTrigger.click();
-  const panel = dialog(page);
+  const panel = page.getByRole("dialog", { name: "New profile" });
   await expect(panel).toContainText("New profile");
   await expectCenteredDialog(panel);
   await expect(panel.getByRole("button").first()).toBeFocused();
@@ -119,7 +105,7 @@ async function createProfileViaWizard(
 
   await panel.locator('input[type="text"]').fill(name);
   await page.getByTestId("profiles-create-next").click();
-  await pickSelectOption(page, "Template", template);
+  await pickSelectOption(page, "Template", new RegExp(`^${template}(?:\\s|$)`));
   await page.getByTestId("profiles-create-next").click();
   // 层级选项文案随语言；用大小写不敏感的正则钉住枚举本身。
   await pickSelectOption(page, "Layer", new RegExp(`^${layer}$`, "i"));

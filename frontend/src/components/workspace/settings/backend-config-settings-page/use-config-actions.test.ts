@@ -4,7 +4,7 @@ import {
   getRuntimeConfigDocument,
   saveRuntimeConfigDocument,
 } from "@/lib/runtime-api";
-import { saveRuntimeShellSettings } from "@/api/runtime/config";
+import { InvalidConfigDocumentError, saveRuntimeShellSettings } from "@/api/runtime/config";
 
 import { createConfigEditorActions } from "./use-config-actions";
 import { type ConfigEditorState } from "./use-config-state";
@@ -16,7 +16,8 @@ vi.mock("@/lib/runtime-api", () => ({
   restartRuntimeService: vi.fn(),
   saveRuntimeConfigDocument: vi.fn(),
 }));
-vi.mock("@/api/runtime/config", () => ({
+vi.mock(import("@/api/runtime/config"), async (importOriginal) => ({
+  ...await importOriginal(),
   saveRuntimeShellSettings: vi.fn(),
 }));
 vi.mock("@/lib/runtime-model-catalog-sync", () => ({
@@ -208,5 +209,16 @@ describe("saveDocument shell routing", () => {
     // The generic writer must run while the file still contains the old shell
     // value. Running the dedicated writer last keeps its result authoritative.
     expect(calls).toEqual(["document", "shell", "reload"]);
+  });
+
+  it("keeps the draft and reports a localized error on an incomplete save response", async () => {
+    const state = makeState(makeDocument({}), { providers: {} });
+    saveRuntimeConfigDocumentMock.mockRejectedValueOnce(new InvalidConfigDocumentError());
+    await expect(createConfigEditorActions(state).saveDocument()).resolves.toBeNull();
+    expect(state.setError).toHaveBeenLastCalledWith("editor.messages.saveFailed");
+    expect(state.setDocument).not.toHaveBeenCalled();
+    expect(state.setDraftRaw).not.toHaveBeenCalled();
+    expect(state.setDraftParsed).not.toHaveBeenCalled();
+    expect(state.setIsSaving).toHaveBeenLastCalledWith(false);
   });
 });

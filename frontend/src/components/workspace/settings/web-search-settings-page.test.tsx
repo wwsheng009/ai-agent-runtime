@@ -5,6 +5,60 @@ import { expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 import { WebSearchSettingsPage } from "./web-search-settings-page";
 
+it("tracks remaining changes, including fallback order, and resets to the saved response", async () => {
+  const data = {
+    providers: ["bing", "ddg", "other"], nativeMode: "off", defaultCount: 5,
+    requestTimeoutMs: 2000, chainTimeoutMs: 6000, strictMultiQuery: false,
+    adapters: ["bing", "ddg", "other", "spare"].map(id => ({ id, name: id, configured: true })),
+  };
+  vi.stubGlobal("fetch", vi.fn(async (_url, init?: RequestInit) => Response.json(
+    init?.method === "PUT" ? { ...data, defaultCount: 6 } : data,
+  )));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const dirty = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<WebSearchSettingsPage onDirtyChange={dirty} />));
+    const form = container.querySelector("form")!;
+    function select(name: string, value: string) {
+      const control = form.elements.namedItem(name) as HTMLSelectElement;
+      act(() => {
+        control.value = value;
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    select("primary", "spare");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    select("primary", "bing");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    const strict = form.elements.namedItem("strictMultiQuery") as HTMLInputElement;
+    act(() => strict.click());
+    select("nativeMode", "prefer");
+    act(() => strict.click());
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    select("nativeMode", "off");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    const [ddg, other] = form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:not([name])');
+    act(() => ddg.click());
+    act(() => ddg.click());
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    act(() => other.click());
+    act(() => other.click());
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    (form.elements.namedItem("defaultCount") as HTMLInputElement).value = "7";
+    await act(async () => form.requestSubmit());
+    expect((form.elements.namedItem("defaultCount") as HTMLInputElement).value).toBe("6");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("switches adapters without carrying a secret and saves only the chosen settings", async () => {
   const baseURL = "https://api.deepseek.com/v1";
   const data = {

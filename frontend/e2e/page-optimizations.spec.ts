@@ -67,14 +67,9 @@ test("connector secondary actions are keyboard accessible without crowding a pho
     }
     await route.fulfill({ json: payload });
   });
-  // The preview server does not inject the runtime server's base tag for deep URLs.
-  // Enter through the root and use client-side navigation, as the workspace does.
-  await page.goto("/");
-  await expect(page.locator("textarea.app-chat-input")).toBeVisible();
-  await page.evaluate(() => {
-    window.history.pushState(null, "", "/runtime/connectors");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  });
+  await page.goto("/runtime/connectors");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settings.getByRole("heading", { name: "Connectors", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Disable", exact: true })).toBeVisible();
   const more = page.getByRole("button", { name: "More · UI regression connector", exact: true });
   await expect(more).toHaveAttribute("aria-expanded", "false");
@@ -90,6 +85,14 @@ test("connector secondary actions are keyboard accessible without crowding a pho
   await more.click();
   await page.getByText("IM connectors", { exact: true }).first().click();
   await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await settings.getByRole("button", { name: "Logs", exact: true }).click();
+  const logs = page.getByRole("dialog", { name: "Connector logs" });
+  const close = logs.locator("header").getByRole("button", { name: "Close", exact: true });
+  await expect(close).toBeFocused();
+  await close.click();
+  await expect(logs).toBeHidden();
+  await expect(more).toBeFocused();
 });
 
 test("workspace composer keeps primary actions visible on a phone and exposes the rail from More", async ({
@@ -184,9 +187,8 @@ test("settings traps keyboard focus and returns it to the trigger", async ({ pag
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: /settings/i });
   await expect(dialog).toHaveAttribute("aria-modal", "true");
-  await expect(dialog.getByRole("button", { name: "Close settings" })).toBeFocused();
-  const first = dialog.getByRole("link").first();
-  await first.focus();
+  const first = dialog.getByRole("button", { name: "Close settings" });
+  await expect(first).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.locator(":focus")).toHaveCount(1);
   await expect(first).not.toBeFocused();

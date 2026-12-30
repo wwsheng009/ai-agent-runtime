@@ -25,7 +25,6 @@ const EMPTY_ZIP = Buffer.concat([Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.a
 const composer = (page: Page) => page.locator(".app-chat-input");
 // builtin 命令回执：data-composer-command-result（属性值即 tone）。
 const commandNotice = (page: Page) => page.locator("[data-composer-command-result]");
-const dialog = (page: Page) => page.getByRole("dialog");
 
 async function expectCenteredDialog(panel: Locator): Promise<void> {
   await expect(panel).toHaveAttribute("aria-modal", "true");
@@ -57,21 +56,9 @@ async function expectCenteredDialog(panel: Locator): Promise<void> {
 
 /** 设置页 → Profiles 模式（模式入口是按钮列表；URL 上没有 mode 参数）。 */
 async function openProfilesMode(page: Page): Promise<void> {
-  // Load the SPA at a one-segment URL first: Vite's relative asset base makes
-  // direct deep-link document loads resolve assets under /runtime/.
-  await page.goto("/workspace");
-  // Runtime is intentionally inside the topbar's More menu on the workspace
-  // screen; the link is not mounted until that menu is opened.
-  await page.getByTestId("topbar-more-trigger").click();
-  const runtimeEntry = page.locator('a[href="/runtime/config"]').first();
-  await expect(runtimeEntry).toBeVisible({ timeout: 30_000 });
-  await runtimeEntry.click();
-  await expect(page).toHaveURL((url) => url.pathname === "/runtime/config");
-  // Wait for the real mode control; the runtime shell has no duplicate h1.
-  await expect(page.getByRole("button", { name: "Profiles" })).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByRole("button", { name: "Profiles" }).click();
+  await page.goto("/runtime/config");
+  await page.getByRole("navigation", { name: "Settings menu" })
+    .getByRole("button", { name: "Profiles", exact: true }).click();
   await expect(page.getByTestId("profiles-list")).toBeVisible();
 }
 
@@ -131,7 +118,7 @@ test("E2E-5: 删除被 default_profile 引用的 profile：先阻止，强制后
   await deleteAction.focus();
   await deleteAction.click();
 
-  const panel = dialog(page);
+  const panel = page.getByRole("dialog", { name: "Delete profile" });
   const confirm = page.getByTestId("profiles-dialog-confirm");
   await expect(panel).toContainText("Delete profile");
   await expectCenteredDialog(panel);
@@ -202,7 +189,7 @@ test("E2E-4: 导出 → 导入（先预演后落盘、不自动激活）→ 会�
 
   // 导入：未选文件 → 预演与确认都禁用；预演通过前确认按钮保持禁用（D28-1）。
   await page.getByTestId("profiles-import-open").click();
-  const panel = dialog(page);
+  const panel = page.getByRole("dialog", { name: "Import a profile bundle" });
   await expect(panel).toContainText("Import a profile bundle");
   await expectCenteredDialog(panel);
   const confirm = page.getByTestId("profiles-dialog-confirm");
