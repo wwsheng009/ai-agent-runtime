@@ -1,6 +1,11 @@
 package ui
 
-import "github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/scene"
+import (
+	"slices"
+
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/scene"
+)
 
 // AppLayout is the pure Phase 2 layout result. It is intentionally terminal
 // agnostic: no ANSI bytes, front buffer, terminal cursor, or effect progress
@@ -121,11 +126,59 @@ func hasLegacyActiveBand(bottom BottomPaneState) bool {
 	return len(bottom.ActiveBandLines) > 0 || len(bottom.ActiveBandStyled) > 0
 }
 
+// blockedUserEchoWindow keeps the ordering barrier and only the user cells
+// that could fit below it. The primary terminal snapshot can thus leave all
+// delivered history behind, including on each subsequent stream delta.
+func blockedUserEchoWindow(state AppState) []scene.TranscriptCell {
+	if !state.SemanticActiveCellProjection || state.Active.Phase != ActiveCellMutable || state.Active.CellID == 0 {
+		return nil
+	}
+	cells := state.Transcript.Cells
+	budget := ActiveBandRows(state.Geometry.Height)
+	var window []scene.TranscriptCell
+	for i := len(cells) - 1; i >= 0; i-- {
+		cell := &cells[i]
+		if cell.ID == state.Active.CellID {
+			if cell.Phase != scene.CellMutable || len(window) == 0 {
+				return nil
+			}
+			window = append(window, *cell)
+			slices.Reverse(window)
+			return window
+		}
+		if cell.Kind == scene.KindUser && cell.Phase == scene.CellCommitted && len(window) < budget {
+			window = append(window, *cell)
+		}
+	}
+	return nil
+}
+
+// A user message submitted during streaming cannot enter native scrollback
+// ahead of the mutable cell. Show its normal rows in the rewritable pane
+// until that barrier clears. Never add them to the active source/range.
+func appendBlockedUserEchoes(lines []render.Line, state AppState) []render.Line {
+	window := blockedUserEchoWindow(state)
+	if len(window) == 0 {
+		return lines
+	}
+	users := window[1:]
+	// Leave room for the stream even when a large batch is forwarded.
+	budget := ActiveBandRows(state.Geometry.Height)
+	limit := max(budget/2, budget-len(lines))
+	rows := layoutTranscriptTailScreenRowsWindowed(users, nil, state.Geometry.Generation, state.Geometry.Width, limit, 0, state.Theme)
+	byID := transcriptWindowCellsByID(users, 0, len(users))
+	for _, row := range rows {
+		lines = append(lines, appTranscriptRenderLine(row, byID))
+	}
+	return lines
+}
+
 func layoutBottomPane(state AppState, activeBand ActiveBandProjection, legacyBand bool) appBottomPaneLayout {
 	bottomSource := state.Bottom
 	if state.SemanticActiveCellProjection || (!legacyBand && activeBand.Valid()) {
 		bottomSource.ActiveBandLines = nil
 		bottomSource.ActiveBandStyled = cloneRenderLines(activeBand.Lines)
+		bottomSource.ActiveBandStyled = appendBlockedUserEchoes(bottomSource.ActiveBandStyled, state)
 	}
 	bottom := DeriveBottomPaneState(bottomSource, state.Geometry)
 	policy := BottomPanePolicyForGeometry(bottom, state.Geometry)

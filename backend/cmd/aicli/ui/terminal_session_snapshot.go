@@ -87,9 +87,16 @@ func (c *UIController) terminalSessionSnapshot(claimedToken uint64) terminalSess
 
 func terminalViewportAppState(state AppState) AppState {
 	effects := state.HistoryEffects
+	// Do not copy the scrollback. A bounded suffix beginning with a mutable
+	// barrier can only contribute temporary echoes to the rewritable band.
+	window := blockedUserEchoWindow(state)
+	for i := range window {
+		window[i] = cloneTranscriptCell(window[i])
+	}
 	return AppState{
 		Revision:                     state.Revision,
 		Theme:                        cloneThemeContext(state.Theme),
+		Transcript:                   TranscriptState{Cells: window},
 		Active:                       state.Active.Clone(),
 		SemanticActiveCellProjection: state.SemanticActiveCellProjection,
 		Bottom:                       state.Bottom.Clone(),

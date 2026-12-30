@@ -76,7 +76,7 @@ function logEvent(name, data) {
 // checkpoint、回退/回溯（历史被重写）、上下文调和、邮箱投递。
 var refreshKeys = {
   "turn_end": 1, "tool_end": 1, "session_end": 1, "session_interrupted": 1,
-  "error": 1, "screen_refresh": 1,
+  "error": 1,
   "compact_start": 1, "compact_end": 1, "compact_skipped": 1, "compact_failed": 1,
   "checkpoint_created": 1,
   "rewind_end": 1, "backtrack_end": 1,
@@ -91,9 +91,13 @@ var refreshKeys = {
 var transcriptRefreshTimer = null;
 var transcriptRefreshLast = 0;
 var TRANSCRIPT_REFRESH_MIN_INTERVAL = 1200;
-function scheduleTranscriptRefresh() {
-  if (transcriptRefreshTimer) { return; }
-  var wait = Math.max(0, TRANSCRIPT_REFRESH_MIN_INTERVAL - (Date.now() - transcriptRefreshLast));
+function scheduleTranscriptRefresh(immediate) {
+  if (transcriptRefreshTimer) {
+    if (!immediate) { return; }
+    clearTimeout(transcriptRefreshTimer);
+  }
+  // 用户回显不等工具刷新节流窗口，同一批提交仍合并为一次请求。
+  var wait = immediate ? 0 : Math.max(0, TRANSCRIPT_REFRESH_MIN_INTERVAL - (Date.now() - transcriptRefreshLast));
   transcriptRefreshTimer = setTimeout(function () {
     transcriptRefreshTimer = null;
     transcriptRefreshLast = Date.now();
@@ -190,6 +194,15 @@ function onSSEEvent(eventName, data) {
       }
       loadSessions(); // 重连后刷新会话列表
       loadStatusBar(); // 重连后刷新底部状态栏
+      break;
+    case "screen_refresh":
+      if (!isStreamActive()) {
+        refreshScreen();
+      } else if (data._event && data._event.source_event === "aicli.chat.user_submitted") {
+        // Ctrl+G / /queue steer 不会启动新回合。合并同批通知，保留实时气泡，
+        // 由权威窗口接管 Web 排队回显并补上从终端提交的用户消息。
+        scheduleTranscriptRefresh(true);
+      }
       break;
     case "turn_start":
       // 顶栏不再附带 provider/model（当前配置见浮动 composer 面板的配置栏 / 状态栏）。

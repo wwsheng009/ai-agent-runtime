@@ -3483,13 +3483,25 @@ func (b *chatRuntimeEventBridge) encodeRenderModelEvent(event runtimeevents.Even
 // 走 applyChangeSet 同一提交路径，并落事件日志（replay 幂等恢复）。
 // renderMu 与事件循环串行化（编码器非线程安全）。
 func (b *chatRuntimeEventBridge) submitUserInput(text string) {
+	if b.commitUserInput(text) {
+		b.publishUserSubmitted(text)
+	}
+}
+
+// The coordinator can commit a batch before notifying Web subscribers.
+// Otherwise a synchronous refresh can observe only part of a steer command.
+func (b *chatRuntimeEventBridge) commitUserInput(text string) bool {
 	if b == nil || b.renderEncoder == nil || strings.TrimSpace(text) == "" {
-		return
+		return false
 	}
 	b.renderMu.Lock()
 	b.applyChangeSet(b.renderEncoder.SubmitUserInput(text))
 	b.appendUserInputLog(text)
 	b.renderMu.Unlock()
+	return true
+}
+
+func (b *chatRuntimeEventBridge) publishUserSubmitted(text string) {
 	// 用户 cell 已提交（非空输入必然新增 KindUser 块）：发布刷新提示。
 	// 必须在 renderMu 释放后发布 —— bus.Publish 同步派发到桥自订阅
 	// Handle（内部重取 renderMu），持锁发布会死锁。SSE 侧经映射把该
@@ -5094,8 +5106,10 @@ func (b *chatRuntimeEventBridge) sceneSnapshot() *scene.Snapshot {
 	if b == nil {
 		return nil
 	}
-	b.sceneMu.RLock()
-	defer b.sceneMu.RUnlock()
+	// Snapshot populates the Scene's cached pointer on a new revision. Web
+	// refreshes and UI actor posts can request that revision concurrently.
+	b.sceneMu.Lock()
+	defer b.sceneMu.Unlock()
 	if b.renderScene == nil {
 		return nil
 	}

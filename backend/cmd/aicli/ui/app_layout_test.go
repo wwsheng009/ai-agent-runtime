@@ -158,6 +158,53 @@ func TestLayoutAppScreenExcludesCanonicalSuffixAfterMutableBarrier(t *testing.T)
 	}
 }
 
+func TestSteeredUserEchoHandsOffFromBandToTranscript(t *testing.T) {
+	state := AppState{
+		SemanticActiveCellProjection: true,
+		Geometry:                     GeometryState{Width: 50, Height: 24, Generation: 1},
+		Transcript: TranscriptState{Cells: []scene.TranscriptCell{
+			{ID: 1, Kind: scene.KindUser, Source: "old question", Phase: scene.CellCommitted},
+			{ID: 2, Kind: scene.KindAssistant, Source: "still writing", Phase: scene.CellMutable},
+			{ID: 3, Kind: scene.KindUser, Source: "追加\nsecond line", Phase: scene.CellCommitted},
+			{ID: 4, Kind: scene.KindCommand, Source: "receipt", Phase: scene.CellCommitted},
+		}},
+	}
+	state.Active, _ = ActiveCellFromTranscript(state.Transcript)
+	viewport := terminalViewportAppState(state)
+	if cells := viewport.Transcript.Cells; len(cells) != 2 || cells[0].ID != 2 || cells[1].ID != 3 {
+		t.Fatalf("viewport should retain only barrier and blocked user: %+v", cells)
+	}
+	checkEcho := func(frame TerminalFramePlan, owner renderengine.RowOwner) {
+		t.Helper()
+		var got []string
+		for i, line := range frame.RenderRows {
+			text := renderLineText(line)
+			if text != "> 追加" && text != "> second line" {
+				continue
+			}
+			if frame.Rows[i].Owner != owner || line.Spans[0].Style.Role != string(style.RoleUser) {
+				t.Fatalf("user style or ownership: row=%+v line=%+v", frame.Rows[i], line)
+			}
+			got = append(got, text)
+		}
+		if !reflect.DeepEqual(got, []string{"> 追加", "> second line"}) {
+			t.Fatalf("echo lines = %q, want each user row once", got)
+		}
+	}
+	checkEcho(composeTerminalViewportFramePlan(viewport), renderengine.RowOwnerBand)
+	checkEcho(ComposeTerminalFramePlan(state), renderengine.RowOwnerBand)
+	// Even a stream that fills the band must leave the user echo visible.
+	state.Active.Source += strings.Repeat("\nmore", ActiveBandRows(state.Geometry.Height)+1)
+	checkEcho(composeTerminalViewportFramePlan(terminalViewportAppState(state)), renderengine.RowOwnerBand)
+	state.Transcript.Cells[1].Source = state.Active.Source
+	state.Transcript.Cells[1].Phase = scene.CellCommitted
+	state.Active = ActiveCellState{}
+	if len(terminalViewportAppState(state).Transcript.Cells) != 0 {
+		t.Fatal("finalized message still in temporary viewport")
+	}
+	checkEcho(ComposeTerminalFramePlan(state), renderengine.RowOwnerTranscript)
+}
+
 func TestActiveCellFromTranscriptSelectsFirstCanonicalMutableCell(t *testing.T) {
 	transcript := NewTranscriptState(&scene.Snapshot{Cells: []*scene.TranscriptCell{
 		{ID: 10, Sequence: 1, Kind: scene.KindReasoning, Revision: 2, Source: "reasoning first", Phase: scene.CellMutable},

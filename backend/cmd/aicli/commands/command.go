@@ -869,6 +869,10 @@ func handleQueueCommand(session *ChatSession, command string) bool {
 		return false
 	case "steer":
 		result := steerQueuedInteractiveInput(session)
+		if chatCommandDocumentOwnedByCoordinator(session) {
+			_ = renderChatCommandResult(session, result, false)
+			return false
+		}
 		for _, block := range result.Blocks {
 			printChatCommandOutput(session, ui.RenderDocumentPlain(block.Document))
 		}

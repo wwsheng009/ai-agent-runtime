@@ -22,7 +22,7 @@ func renderChatCommandResult(session *ChatSession, result CommandResult, noInter
 		if session.Interaction == nil {
 			return fmt.Errorf("structured command requires an interaction coordinator")
 		}
-		if !session.Interaction.RenderCommandDocument(doc) {
+		if !session.Interaction.RenderCommandDocument(doc, result.SteeredUserInputs...) {
 			return fmt.Errorf("structured command document was not committed")
 		}
 		return nil

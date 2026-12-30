@@ -1159,6 +1159,59 @@ var statusbarFetchesAfter = fetchCalls.filter(function (call) {
 assert.ok(statusbarFetchesAfter > statusbarFetchesBefore,
   "compacting 动态状态退场后应重拉 statusbar（否则 Context 比例停留在压缩前）");
 
+// ---- 22. 终端 steer：尚在流式输出时就确认 Web 排队气泡并显示终端追加消息 ----
+chat.clearPendingPrompts();
+screenQueue.length = 0;
+var duringTurn = {
+  contents: { 0: "旧问题", 1: "正在回答", 2: "当前问题", 3: "正在回答", 4: "Web 追加", 5: "终端追加" },
+  roles: { 0: "user", 1: "assistant", 2: "user", 3: "assistant", 4: "user", 5: "user" },
+};
+screenQueue.push(screenPayload(0, 3, 3, duringTurn));
+es.emit("turn_start", { _event: { sequence: 8 } });
+await flush();
+stream.appendStreamText("正在回答");
+elements["prompt"].value = "Web 追加";
+elements["prompt"].dispatch("keydown", { key: "Enter", preventDefault: function () {} });
+await flush();
+assert.ok(screenEl.querySelector(".msg-row.msg-pending"), "排队期间保留本地气泡");
+var steered = screenPayload(0, 6, 6, duringTurn);
+steered.messages[3].streaming = true;
+screenQueue.push(steered);
+var beforeSteer = screenFetchUrls().length;
+es.emit("screen_refresh", { _event: { sequence: 9, source_event: "aicli.chat.user_submitted" } });
+es.emit("screen_refresh", { _event: { sequence: 10, source_event: "aicli.chat.user_submitted" } });
+await flush();
+assert.strictEqual(screenFetchUrls().length, beforeSteer + 1, "同批追加只刷新一次");
+assert.strictEqual(rowBodyText(5), "终端追加", "不能等到 turn_end 才显示追加消息");
+assert.strictEqual(screenEl.querySelector(".msg-row.msg-pending"), null);
+assert.strictEqual(countRowsWithText("Web 追加"), 1, "Web 排队消息只展示一次");
+assert.strictEqual(elements["stream-msg"].style.display, "block", "刷新不得隐藏实时气泡");
+assert.strictEqual(stream.getLiveStreamState().text, "正在回答");
+assert.strictEqual(rowBodyText(3), null, "追加消息前的流式正文不应与实时气泡重复");
+assert.strictEqual(rowBodyText(1), "正在回答", "历史中相同正文不能被误删");
+// 工具节流尚未到期，第二批重复提交也应立即显示。
+es.emit("tool_end", { _event: { sequence: 11 }, tool_name: "test" });
+duringTurn.contents[3] = "正在回答，已"; // 快照可能领先尚未到达的 SSE 增量
+duringTurn.contents[6] = "终端追加";
+duringTurn.roles[6] = "user";
+var secondBatch = screenPayload(0, 7, 7, duringTurn);
+secondBatch.messages[3].streaming = true;
+screenQueue.push(secondBatch);
+es.emit("screen_refresh", { _event: { sequence: 12, source_event: "aicli.chat.user_submitted" } });
+await flush();
+assert.strictEqual(rowBodyText(3), null, "快照领先实时气泡时也不能多出一份流式回复");
+assert.strictEqual(countRowsWithText("终端追加"), 2, "不能合并两次相同的提交");
+duringTurn.contents[3] = "正在回答，已完成";
+screenQueue.push(screenPayload(0, 7, 7, duringTurn));
+es.emit("turn_end", { _event: { sequence: 13 }, assistant_snapshot: duringTurn.contents[3] });
+for (var tick = 0; stream.isStreamActive() && tick < 100; tick++) { await sleep(20); }
+await flush();
+assert.strictEqual(stream.isStreamActive(), false, "转发不能阻止打字机收尾");
+assert.strictEqual(rowBodyText(3), "正在回答，已完成", "流式结束后还原完整回复");
+assert.strictEqual(countRowsWithText("正在回答，已完成"), 1, "收尾后不能同时保留本地兜底行和正式回复");
+assert.strictEqual(countRowsWithText("Web 追加"), 1, "收尾后不能重复 Web 回显");
+assert.strictEqual(countRowsWithText("终端追加"), 2, "正式记录接替后不得多出回显");
+
 clearTestIntervals();
 console.log("verify-micro-web-msg-window: 全部断言通过");
 console.log("  - 首屏只渲染最新一页（msg_limit=40），不随会话总 turn 数增长");

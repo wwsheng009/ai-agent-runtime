@@ -125,6 +125,9 @@ type UsageScreenRequest struct {
 type CommandResult struct {
 	Blocks []RenderBlock
 	Action CommandAction
+	// SteeredUserInputs are already accepted by the actor. Echo them as
+	// separate user cells, never as another send or a history mutation.
+	SteeredUserInputs []string
 	// ReplayHistory requests a transcript replay after the command cell is
 	// committed. Only /load-style commands with a load side effect set it: the
 	// confirmation document stays the atomic command cell, while the replayed
@@ -2054,10 +2057,12 @@ func steerQueuedInteractiveInput(session *ChatSession) CommandResult {
 		return commandTextResult(fmt.Sprintf("消息追加失败，排队输入已保留：%v", err))
 	}
 	refreshChatComposerContext(session)
-	return commandTextResult(fmt.Sprintf(
+	result := commandTextResult(fmt.Sprintf(
 		"已将 %d 条排队消息加入当前 turn；它们会在下一次模型请求前追加到对话中。若当前 turn 先结束，消息会保留到下一次模型请求。",
 		count,
 	))
+	result.SteeredUserInputs = inputs
+	return result
 }
 
 func liveInputActorForSession(session *ChatSession) (*runtimechat.SessionActor, bool) {

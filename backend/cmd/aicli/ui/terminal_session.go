@@ -15,6 +15,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render"
 	outputpkg "github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/render/output"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/renderengine"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/scene"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/style"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/vt"
 )
@@ -154,14 +155,13 @@ func composeTerminalTransactionPlan(frame TerminalFramePlan, state AppState, his
 	return plan
 }
 
-// composeTerminalViewportFramePlan omits finalized transcript cells from the
-// mutable primary-frame projection. In unified mode those rows are delivered
-// exclusively by tokenized HistoryCommit effects and retained by the terminal
-// itself; laying out the complete transcript again for every streaming delta
-// only allocates a discarded top region. Active, prompt, popup and status state
-// remain intact because they live outside TranscriptState.
+// terminalViewportAppState already strips native history, retaining at most
+// a mutable barrier and user echoes. Never paint the finalized prefix even
+// if a caller passes a full AppState instead of a viewport snapshot.
 func composeTerminalViewportFramePlan(state AppState) TerminalFramePlan {
-	state.Transcript = TranscriptState{}
+	if cells := state.Transcript.Cells; len(cells) > 0 && cells[0].Phase != scene.CellMutable {
+		state.Transcript = TranscriptState{Cells: blockedUserEchoWindow(state)}
+	}
 	return ComposeTerminalFramePlan(state)
 }
 

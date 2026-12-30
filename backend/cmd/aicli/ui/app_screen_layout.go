@@ -113,6 +113,12 @@ func LayoutAppScreen(state AppState) AppScreenLayout {
 		result.OutputBottomRow = height
 	}
 
+	// A viewport-only echo window starts at the mutable barrier. All of its
+	// visible rows already belong to the bottom pane; do not lay out the
+	// entire streaming source just to discard it from the transcript.
+	if cells := state.Transcript.Cells; len(cells) == 0 || cells[0].Phase == scene.CellMutable {
+		return result
+	}
 	excluded := transcriptSuffixCellIDsFromFirstMutable(state.Transcript)
 	// 逐帧路径只需要视口装得下的最后若干行：只对尾部窗口的 cell 调用
 	// LayoutTranscript（含一个前驱上下文 cell 以复现首个 cell 的 leading gap），

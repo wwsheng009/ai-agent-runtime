@@ -310,6 +310,80 @@ func TestSubmitUserInputPublishesUserSubmittedBusEvent(t *testing.T) {
 	}
 }
 
+func TestSteeredUserInputRefreshDuringAssistantStream(t *testing.T) {
+	session, coordinator, output, _ := newRuntimeHostTestSession(t)
+	old := chatDebugDisplaySessionProvider
+	chatDebugDisplaySessionProvider = func() *ChatSession { return session }
+	defer func() { chatDebugDisplaySessionProvider = old }()
+	bus := runtimeevents.NewBusWithRetention(64)
+	session.LocalRuntimeHost.EventBus = bus
+	bridge := ensureChatRuntimeEventBridge(session)
+	defer bridge.Shutdown()
+	events := renderParityTwoTurnEvents()[:5]
+	for i := range events {
+		events[i].SessionID = session.RuntimeSession.ID
+	}
+	for _, ev := range events[:2] {
+		bridge.encodeRenderModelEvent(ev)
+	}
+	coordinator.postTranscriptSnapshotFromBridge(bridge)
+	coordinator.waitUIActorIdle()
+
+	// A Web client may fetch /screen on the first notification, before
+	// the UI actor has installed the entire batch.
+	var atRefresh []chatWebScreenMessage
+	defer bus.SubscribeCancelable(chatWebUserSubmittedBusEvent, func(runtimeevents.Event) {
+		if atRefresh == nil {
+			atRefresh = buildChatWebScreenSnapshotFor(chatWebMessageWindow{Limit: 40}).Messages
+		}
+	})()
+	result := commandTextResult("accepted")
+	result.SteeredUserInputs = []string{"follow-up", "second"}
+	if err := renderChatCommandResult(session, result, false); err != nil {
+		t.Fatal(err)
+	}
+	coordinator.waitUIActorIdle()
+	awaitUnifiedPresenterIdle(t, coordinator)
+	if !strings.Contains(output.String(), "> follow-up") || !strings.Contains(output.String(), "> second") {
+		t.Errorf("missing TUI echo during stream: %q", output.String())
+	}
+	var live bool
+	var echoed []string
+	for _, msg := range atRefresh {
+		live = live || msg.Role == "assistant" && msg.Content == "你" && msg.Streaming
+		if msg.Role == "user" {
+			echoed = append(echoed, msg.Content)
+		}
+	}
+	if !live || strings.Join(echoed, "|") != "follow-up|second" {
+		t.Errorf("screen_refresh did not expose both stream and user: %+v", atRefresh)
+	}
+
+	// Leave the actor one snapshot behind to exercise a racing screen read.
+	for _, ev := range events[2:] {
+		bridge.encodeRenderModelEvent(ev)
+	}
+	var users, replies int
+	for _, msg := range buildChatWebScreenSnapshot().Messages {
+		if msg.Role == "user" && msg.Content == "follow-up" {
+			users++
+		}
+		if msg.Role == "assistant" && msg.Content == "你好" && !msg.Streaming {
+			replies++
+		}
+	}
+	if users != 1 || replies != 1 {
+		t.Fatalf("after stream: user=%d reply=%d", users, replies)
+	}
+	before := output.Len()
+	coordinator.postTranscriptSnapshotFromBridge(bridge)
+	coordinator.waitUIActorIdle()
+	awaitUnifiedPresenterIdle(t, coordinator)
+	if final := output.String()[before:]; strings.Count(final, "follow-up") != 1 || strings.Count(final, "second") != 1 {
+		t.Fatalf("expected one native history handoff per user: %q", final)
+	}
+}
+
 // TestReplayEventLogSkipsSuppressedRenderMirrorEvents 固化重放语义等价：
 // 被抑制的镜像事件（aicli.chat.user_submitted / aicli.chat.dynamic_status）
 // 写入事件日志后，新 bridge 重放时不得 re-encode 成 KindSystem 噪声

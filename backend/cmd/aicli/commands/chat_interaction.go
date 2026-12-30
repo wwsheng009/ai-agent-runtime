@@ -5376,10 +5376,11 @@ func (c *chatInteractionCoordinator) RenderAsyncDocument(doc render.Document) {
 }
 
 // RenderCommandDocument commits one structured command result as one retained
-// cell. It deliberately has no raw-output fallback: after structured dispatch
+// cell, preceded by any accepted user messages in the same snapshot.
+// It deliberately has no raw-output fallback: after structured dispatch
 // matches a command, the interaction coordinator remains the only terminal
 // writer for the owned lifecycle.
-func (c *chatInteractionCoordinator) RenderCommandDocument(doc render.Document) bool {
+func (c *chatInteractionCoordinator) RenderCommandDocument(doc render.Document, steeredInputs ...string) bool {
 	if c == nil || c.session == nil || c.session.NoInteractive || c.session.JSONOutput {
 		return false
 	}
@@ -5396,6 +5397,15 @@ func (c *chatInteractionCoordinator) RenderCommandDocument(doc render.Document) 
 	if !c.beginMessageLocked() {
 		c.mu.Unlock()
 		return false
+	}
+	// These are distinct submissions, not retries of the current prompt.
+	// Share the normal user cells without clearing the busy composer's next
+	// draft or issuing a new-turn PromptSubmittedAction.
+	var submitted []string
+	for _, input := range steeredInputs {
+		if c.commitUserEchoLocked(input, bridge) {
+			submitted = append(submitted, input)
+		}
 	}
 	// 切片 11：命令结果提交前把纯文本投影注入 Scene 数据面（与用户输入
 	// 同一模式），使"完整块序列 == Scene cell 序列"对命令块也成立。
@@ -5415,6 +5425,9 @@ func (c *chatInteractionCoordinator) RenderCommandDocument(doc render.Document) 
 	// the AppState mirror outside c.mu so bounded mailbox backpressure cannot
 	// form a coordinator/actor lock wait.
 	c.postTranscriptSnapshotFromBridge(bridge)
+	for _, input := range submitted {
+		bridge.publishUserSubmitted(input)
+	}
 	return true
 }
 
@@ -5566,7 +5579,7 @@ func (c *chatInteractionCoordinator) RenderSubmittedUserInput(input string) {
 		// Scene 注入，但 legacy history cell 仍然提交。
 		bridge = c.session.RuntimeEventBridge
 	}
-	c.renderUserEchoLocked(input, true, true)
+	submitted := c.renderUserEchoLocked(input, true, bridge)
 	// The line editor normally emits an empty OnChange snapshot before
 	// returning the submitted text, but programmatic/test submit paths do not
 	// always do so. Clear a cache that still represents the submitted draft;
@@ -5578,10 +5591,13 @@ func (c *chatInteractionCoordinator) RenderSubmittedUserInput(input string) {
 		c.clearPromptInputDispatchThrough(cacheSequence)
 	}
 	c.mu.Unlock()
-	// submitUserInput mutates Scene while the legacy coordinator lock is held.
+	// commitUserInput mutates Scene while the legacy coordinator lock is held.
 	// Publish the complete immutable Scene only after unlocking: Post may apply
 	// backpressure, and the actor reducer is allowed to take c.mu.
 	c.postTranscriptSnapshotFromBridge(bridge)
+	if submitted {
+		bridge.publishUserSubmitted(input)
+	}
 	// Unified 模式下 legacy surface.ShowPrompt 已被物理 fence，AppState 的
 	// composer 状态只能经 action 更新。提交后立即恢复空提示符：否则渲染帧
 	// 仍显示已提交的输入（看起来像"prompt 没发出去"），直到 LLM 响应刷新
@@ -5613,17 +5629,13 @@ func (c *chatInteractionCoordinator) RenderReplayedUserInput(input string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.renderUserEchoLocked(input, false, false)
+	c.renderUserEchoLocked(input, false, nil)
 }
 
-// renderUserEchoLocked writes a user-message block. allowPromptRestore gates the
-// live-only composer re-show: the live submit path restores an empty composer
-// when a turn was already armed (StartWaiting), while history replay passes
-// false so the bottom reserve never grows between replayed messages.
-// injectUserInput 控制是否把用户输入注入统一渲染数据面（切片 10）：
-// live 提交注入（Scene 才有对应 user cell 供 parity 对照与后续切换），
-// 历史回放不注入（回放由 replayEventLog 从事件日志恢复，避免重复 cell）。
-func (c *chatInteractionCoordinator) renderUserEchoLocked(input string, allowPromptRestore bool, injectUserInput bool) {
+// renderUserEchoLocked returns whether to notify Web after posting the Scene.
+// Only live submissions check for a retry and restore the composer. Replay
+// must not grow the bottom reserve between messages.
+func (c *chatInteractionCoordinator) renderUserEchoLocked(input string, live bool, bridge *chatRuntimeEventBridge) bool {
 	// User echo must free the composer first. Leaving a surface prompt reserved
 	// after the prior turn absorbs its trailing blank into the bottom pane, so
 	// the next WriteOutput lands on the last history row and overwrites it
@@ -5635,7 +5647,7 @@ func (c *chatInteractionCoordinator) renderUserEchoLocked(input string, allowPro
 		c.promptRenderedOnSurface = false
 	}
 	if !c.beginMessageLocked() {
-		return
+		return false
 	}
 	// 切片 10：用户块提交前把输入注入 Scene 数据面（与事件流同一渲染
 	// 模型），使"完整块序列 == Scene cell 序列"对用户块也成立。注入
@@ -5648,29 +5660,28 @@ func (c *chatInteractionCoordinator) renderUserEchoLocked(input string, allowPro
 	// cell 会让 Scene 与 canonical 分叉；该多余 cell 在下次 resume 重放时
 	// 就是用户看到的第一条 prompt 重复。这里与 canonical 使用同一判据，
 	// legacy/unified 两条可见路径都不再追加。
-	pendingRetry := injectUserInput && chatTurnUserPromptIsPendingRetry(c.session, input)
-	if !pendingRetry {
-		if injectUserInput && c.session != nil && c.session.RuntimeEventBridge != nil {
-			c.session.RuntimeEventBridge.submitUserInput(input)
-		}
-		// User echo sits directly under the cleared prompt; no extra blank. Routed
-		// through the retained-source cell model (P4.1) so the same block can later
-		// be re-rendered at a new width without mutating committed output. This is
-		// behavior-identical to writeCompleteBlockLocked(FormatUserMessage): the cell
-		// returns the same normalizeWriteLines rows.
-		userCell := newUserMessageCell(input)
-		c.commitHistoryCellLocked(userCell, gapNone, cellBoundaryMeta(userCell))
-	}
+	pendingRetry := live && chatTurnUserPromptIsPendingRetry(c.session, input)
+	submitted := !pendingRetry && c.commitUserEchoLocked(input, bridge)
 	// StartWaiting may have already armed the turn; restore an empty composer so
 	// queued input can continue above the status line. Replay passes
-	// allowPromptRestore=false: growing the bottom reserve between replayed
+	// live=false: growing the bottom reserve between replayed
 	// messages would let the surface bill scroll compensation into the transcript.
-	if allowPromptRestore && wasWaiting && !c.promptVisible && c.writer == os.Stdout && c.surface != nil {
+	if live && wasWaiting && !c.promptVisible && c.writer == os.Stdout && c.surface != nil {
 		if c.surface.ShowPrompt(formatSessionUserPrompt(c.session)) {
 			c.promptVisible = true
 			c.promptRenderedOnSurface = true
 		}
 	}
+	return submitted
+}
+
+// commitUserEchoLocked retains the same source for Scene and legacy reflow.
+// History replay passes a nil bridge: it already owns the Scene cells.
+func (c *chatInteractionCoordinator) commitUserEchoLocked(input string, bridge *chatRuntimeEventBridge) bool {
+	submitted := bridge.commitUserInput(input)
+	userCell := newUserMessageCell(input)
+	c.commitHistoryCellLocked(userCell, gapNone, cellBoundaryMeta(userCell))
+	return submitted
 }
 
 func (c *chatInteractionCoordinator) RenderError(err error) {

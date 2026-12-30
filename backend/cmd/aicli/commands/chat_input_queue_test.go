@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
+	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/scene"
 )
 
 type scriptedLineReader struct {
@@ -189,6 +191,9 @@ func TestQueueSteerWithoutRunningActorLeavesInputQueued(t *testing.T) {
 	if !strings.Contains(ui.RenderDocumentPlain(result.Document()), "排队输入未更改") {
 		t.Fatalf("unexpected steer result: %s", ui.RenderDocumentPlain(result.Document()))
 	}
+	if len(result.SteeredUserInputs) != 0 {
+		t.Fatalf("failed steer must not echo queued inputs: %q", result.SteeredUserInputs)
+	}
 	if got, ok := queue.readAvailableLine(); !ok || got != "follow-up" {
 		t.Fatalf("queued input after failed steer = %q, ok=%v", got, ok)
 	}
@@ -199,7 +204,10 @@ func TestBusyQueueSteerReachesActiveActorWithoutQueuingControlText(t *testing.T)
 	t.Setenv(runtimeInteractionEnv, "auto")
 	t.Setenv(runtimeInteractionCategoriesEnv, "")
 	t.Setenv(runtimeInteractionCommandsEnv, "")
-	session, _, _, _ := newRuntimeHostTestSession(t)
+	session, coordinator, output, store := newRuntimeHostTestSession(t)
+	old := chatDebugDisplaySessionProvider
+	chatDebugDisplaySessionProvider = func() *ChatSession { return session }
+	defer func() { chatDebugDisplaySessionProvider = old }()
 	provider := &gatedRuntimeRefreshProvider{release: make(chan struct{})}
 	hub := buildTestSessionHubWithProvider(t, provider)
 	defer hub.StopAll()
@@ -222,22 +230,78 @@ func TestBusyQueueSteerReachesActiveActorWithoutQueuingControlText(t *testing.T)
 	}()
 	waitForTestActorBusy(t, actor)
 
+	// The provider stays blocked: echo must not depend on the next request
+	// or on the actor persisting the new messages.
+	assertEcho := func(want ...string) {
+		t.Helper()
+		coordinator.waitUIActorIdle()
+		awaitUnifiedPresenterIdle(t, coordinator)
+		var tui, web, submitted []string
+		for _, cell := range coordinator.currentUIActor().AppState().Transcript.Cells {
+			if cell.Kind == scene.KindUser {
+				tui = append(tui, cell.Source)
+			}
+		}
+		for _, msg := range buildChatWebScreenSnapshotFor(chatWebMessageWindow{Limit: 40}).Messages {
+			if msg.Role == "user" {
+				web = append(web, msg.Content)
+			}
+		}
+		for _, event := range store.snapshot() {
+			if event.Type == chatWebUserSubmittedBusEvent {
+				submitted = append(submitted, event.Payload["text"].(string))
+			}
+		}
+		if !slices.Equal(tui, want) || !slices.Equal(web, want) || !slices.Equal(submitted, want) {
+			t.Fatalf("user echo: TUI=%q web=%q submitted=%q, want %q", tui, web, submitted, want)
+		}
+	}
 	queue := ensureChatBufferedInputQueue(session)
 	beginConsoleForegroundInputCapture(queue)
 	defer queue.setExternalInputCaptureActive(false)
 	defer beginChatInputShadowLevel(session, chatInputOwnerBusyCapture)()
 	submitBusyCapturedInput(session, queue, "earlier")
+	assertEcho()
 	if result := submitBusyCapturedInput(session, queue, "/queue steer"); !result.immediate() {
 		t.Fatalf("steer was not dispatched immediately: %+v", result)
 	}
 	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 1 {
 		t.Fatalf("Enter: queued=%v live=%d", queue.queuedPreviewLines(5), actor.LiveUserInputCount())
 	}
+	assertEcho("earlier")
+	if !strings.Contains(output.String(), "earlier") {
+		t.Fatalf("missing user text in TUI output: %q", output.String())
+	}
 	steerBusyCapturedInput(session, queue, "draft")
+	assertEcho("earlier", "draft")
 	submitBusyCapturedInput(session, queue, "another")
 	steerBusyCapturedInput(session, queue, " /QUEUE  steer ")
 	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 3 {
 		t.Fatalf("shortcut: queued=%v live=%d", queue.queuedPreviewLines(5), actor.LiveUserInputCount())
+	}
+	// A Web prompt shares the queue. Even the direct interactive command
+	// adapter must forward the user cells, not just the command receipt.
+	if result := queue.routeInputTextFromSource("from web", chatInputSourceWeb); !result.queued() {
+		t.Fatalf("Web prompt route = %+v", result)
+	}
+	assertEcho("earlier", "draft", "another")
+	handleQueueCommand(session, "/queue steer")
+	assertEcho("earlier", "draft", "another", "from web")
+
+	// Equal messages are distinct submissions, not a retry. A command and
+	// the messages behind it must stay queued and never be echoed by steer.
+	coordinator.SetPromptInput("repeat")
+	for _, text := range []string{"repeat", "repeat", "!pwd", "later"} {
+		queue.enqueueOrdinaryLine(chatQueuedInput{Text: text, Source: chatInputSourceStdin})
+	}
+	steerBusyCapturedInput(session, queue, "")
+	steerBusyCapturedInput(session, queue, "")
+	assertEcho("earlier", "draft", "another", "from web", "repeat", "repeat")
+	if got := coordinator.PromptInputSnapshot().Text; got != "repeat" {
+		t.Fatalf("steering cleared the next composer draft: %q", got)
+	}
+	if queue.pendingCount() != 2 || actor.LiveUserInputCount() != 6 || len(session.Messages) != 0 {
+		t.Fatalf("queue=%v live=%d history=%v", queue.queuedPreviewLines(5), actor.LiveUserInputCount(), session.Messages)
 	}
 }
 

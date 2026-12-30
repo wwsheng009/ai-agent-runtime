@@ -26,8 +26,9 @@ import (
 // role 取值与 scene.CellKind / session 消息 role 一一映射：
 // user / assistant / reasoning / tool / system / command / diagnostic / runtime。
 type chatWebScreenMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	Streaming bool   `json:"streaming,omitempty"`
 }
 
 // chatDebugScreenSnapshot 是 /debug/chat/screen 的 JSON 响应体。
@@ -457,6 +458,24 @@ func buildChatWebScreenSnapshotForFilter(window chatWebMessageWindow, filter cha
 	return snap
 }
 
+// The UI actor normally owns the complete transcript (including resume).
+// A user-submitted refresh can beat the asynchronous ReplaceTranscriptAction:
+// use the newer bridge snapshot only for the very same Scene. Never compare
+// revisions across a session change or a history rebuild.
+func chatWebTranscriptSources(session *ChatSession) ([]scene.TranscriptCell, *scene.Snapshot) {
+	var transcript ui.TranscriptState
+	if session.Interaction != nil {
+		// DiagnosticState avoids cloning the entire history commit ledger.
+		transcript = session.Interaction.currentUIActor().DiagnosticState().AppState.Transcript
+	}
+	snap := session.RuntimeEventBridge.sceneSnapshot()
+	if snap != nil && snap.SceneID != 0 && snap.SceneID == transcript.SceneID &&
+		snap.ContentVersion > transcript.ContentVersion {
+		return nil, snap
+	}
+	return transcript.Cells, snap
+}
+
 // buildChatWebScreenSnapshotFull 返回完整 transcript 快照（历史行为）。
 func buildChatWebScreenSnapshotFull() *chatDebugScreenSnapshot {
 	snap := &chatDebugScreenSnapshot{}
@@ -466,26 +485,20 @@ func buildChatWebScreenSnapshotFull() *chatDebugScreenSnapshot {
 		snap.Reason = "no active chat session"
 		return snap
 	}
-	if session.Interaction != nil && session.Interaction.currentUIActor() != nil {
-		state := session.Interaction.currentUIActor().AppState()
-		if lines := transcriptFallbackCells(state.Transcript.Cells); len(lines) > 0 {
-			snap.Available = true
-			snap.Lines = lines
-			snap.Text = strings.Join(lines, "\n")
-			snap.Messages = transcriptFallbackMessages(state.Transcript.Cells)
-			return snap
-		}
+	cells, sceneSnap := chatWebTranscriptSources(session)
+	if lines := transcriptFallbackCells(cells); len(lines) > 0 {
+		snap.Available = true
+		snap.Lines = lines
+		snap.Text = strings.Join(lines, "\n")
+		snap.Messages = transcriptFallbackMessages(cells)
+		return snap
 	}
-	if session.RuntimeEventBridge != nil {
-		if sceneSnap := session.RuntimeEventBridge.sceneSnapshot(); sceneSnap != nil {
-			if lines := transcriptFallbackSnapshot(sceneSnap); len(lines) > 0 {
-				snap.Available = true
-				snap.Lines = lines
-				snap.Text = strings.Join(lines, "\n")
-				snap.Messages = transcriptFallbackSnapshotMessages(sceneSnap)
-				return snap
-			}
-		}
+	if lines := transcriptFallbackSnapshot(sceneSnap); len(lines) > 0 {
+		snap.Available = true
+		snap.Lines = lines
+		snap.Text = strings.Join(lines, "\n")
+		snap.Messages = transcriptFallbackSnapshotMessages(sceneSnap)
+		return snap
 	}
 	if lines := sessionTranscriptFallbackLines(session); len(lines) > 0 {
 		snap.Available = true
@@ -512,26 +525,16 @@ func buildChatWebScreenSnapshotWindowed(window chatWebMessageWindow) *chatDebugS
 		snap.Reason = "no active chat session"
 		return snap
 	}
-	if session.Interaction != nil && session.Interaction.currentUIActor() != nil {
-		// 只取 transcript cells，绝不能让快照路径深拷贝投递账本：
-		// AppState() 会克隆整个 HistoryCommitLedger（pprof 实测累计 89GB、
-		// 占全部分配的 8.8%，且每次都要在 actor 互斥量内复制整张账本）。
-		// DiagnosticState 保留 transcript/active/bottom，只丢弃账本。
-		cells := session.Interaction.currentUIActor().DiagnosticState().AppState.Transcript.Cells
-		if total := countTranscriptCellMessages(cells); total > 0 {
-			return snap.fillWindowedMessages(total, window, func(start, end int) []chatWebScreenMessage {
-				return transcriptFallbackMessagesRange(cells, start, end)
-			})
-		}
+	cells, sceneSnap := chatWebTranscriptSources(session)
+	if total := countTranscriptCellMessages(cells); total > 0 {
+		return snap.fillWindowedMessages(total, window, func(start, end int) []chatWebScreenMessage {
+			return transcriptFallbackMessagesRange(cells, start, end)
+		})
 	}
-	if session.RuntimeEventBridge != nil {
-		if sceneSnap := session.RuntimeEventBridge.sceneSnapshot(); sceneSnap != nil {
-			if total := countTranscriptSnapshotMessages(sceneSnap); total > 0 {
-				return snap.fillWindowedMessages(total, window, func(start, end int) []chatWebScreenMessage {
-					return transcriptFallbackSnapshotMessagesRange(sceneSnap, start, end)
-				})
-			}
-		}
+	if total := countTranscriptSnapshotMessages(sceneSnap); total > 0 {
+		return snap.fillWindowedMessages(total, window, func(start, end int) []chatWebScreenMessage {
+			return transcriptFallbackSnapshotMessagesRange(sceneSnap, start, end)
+		})
 	}
 	messages := sessionTranscriptMessages(session)
 	if total := countSessionTranscriptMessages(messages); total > 0 {
@@ -721,6 +724,17 @@ func chatWebRoleForCellKind(kind scene.CellKind) string {
 	}
 }
 
+// A steered user cell can follow the still-mutable assistant/reasoning
+// cell. Its position before the newest user no longer implies history.
+func chatWebMessageForCell(cell *scene.TranscriptCell) chatWebScreenMessage {
+	return chatWebScreenMessage{
+		Role:    chatWebRoleForCellKind(cell.Kind),
+		Content: cell.Source,
+		Streaming: cell.Phase == scene.CellMutable &&
+			(cell.Kind == scene.KindAssistant || cell.Kind == scene.KindReasoning),
+	}
+}
+
 // transcriptFallbackMessages 从语义 transcript cells 派生结构化消息列表。
 func transcriptFallbackMessages(cells []scene.TranscriptCell) []chatWebScreenMessage {
 	return transcriptFallbackMessagesRange(cells, 0, len(cells))
@@ -757,10 +771,7 @@ func transcriptFallbackMessagesRange(cells []scene.TranscriptCell, start, end in
 			break
 		}
 		if idx >= start {
-			msgs = append(msgs, chatWebScreenMessage{
-				Role:    chatWebRoleForCellKind(cell.Kind),
-				Content: cell.Source,
-			})
+			msgs = append(msgs, chatWebMessageForCell(cell))
 		}
 		idx++
 	}
@@ -810,10 +821,7 @@ func transcriptFallbackSnapshotMessagesRange(snap *scene.Snapshot, start, end in
 			break
 		}
 		if idx >= start {
-			msgs = append(msgs, chatWebScreenMessage{
-				Role:    chatWebRoleForCellKind(cell.Kind),
-				Content: cell.Source,
-			})
+			msgs = append(msgs, chatWebMessageForCell(cell))
 		}
 		idx++
 	}

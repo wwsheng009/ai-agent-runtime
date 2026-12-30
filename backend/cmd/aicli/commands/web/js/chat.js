@@ -631,7 +631,8 @@ function dropLocalStreamRowsCoveredByWindow(messages) {
 
 // 流式期间：权威窗口里"与实时气泡同源"的尾部行让位给气泡，保证同一段内容
 // 只由一个承载者渲染（回合结束后 finishStream 收掉气泡，refreshScreen 再由
-// 权威行接管）。只处理最后一条 user 消息之后的行 —— 那是当前回合。
+// 权威行接管）。steer 可能在流式正文后插入 user，之前的行只对明确仍在
+// 流式更新的消息做去重，避免误删内容相同的历史回复。
 function suppressRowsCoveredByLiveStream(messages, w) {
   if (!screenEl || !screenEl.querySelectorAll || !w) { return; }
   var live = getLiveStreamState();
@@ -646,12 +647,16 @@ function suppressRowsCoveredByLiveStream(messages, w) {
     var idx = parseInt(row.getAttribute("data-msg-index"), 10);
     if (isNaN(idx)) { return; }
     var rel = idx - w.start;
-    if (rel <= lastUserIndex) { return; }
+    var streaming = messages[rel] && messages[rel].streaming;
+    if (rel <= lastUserIndex && !streaming) { return; }
     var role = rowRole(row);
     var accumulated = role === "reasoning" ? liveReasoning : (role === "assistant" ? liveText : "");
     if (!accumulated) { return; }
     var text = normalizeMessageText(domMessageText(row));
-    if (text && accumulated.indexOf(text) === 0) { row.remove(); }
+    // /screen 与 SSE 并行：仅明确仍在更新的行允许快照领先气泡。
+    if (text && (accumulated.indexOf(text) === 0 || (streaming && text.indexOf(accumulated) === 0))) {
+      row.remove();
+    }
   });
 }
 
