@@ -285,9 +285,9 @@ func TestConsoleNextPendingFlowAsset(t *testing.T) {
 	if !strings.Contains(app, `var nextPendingBtn = S.el("chat-next-pending");`) {
 		t.Fatal("chat-next-pending click handler must guard element existence")
 	}
-	// renderInbox is the single data-refresh path for the count.
-	if !strings.Contains(app, "// 面板头部的「下一条待处理」按钮随同一份 inbox 数据刷新（面板关闭时自隐藏）。") {
-		t.Fatal("renderInbox must refresh the next-pending button with the inbox data")
+	// The dashboard inbox is not rendered while the chat panel is open.
+	if !strings.Contains(app, "G.chatUpdateNextPending(inbox);") {
+		t.Fatal("session refresh must update next-pending independently of the dashboard")
 	}
 }
 

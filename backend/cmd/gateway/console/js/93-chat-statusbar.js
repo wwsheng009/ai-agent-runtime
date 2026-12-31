@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   fmtDuration: fmtDuration,
@@ -204,7 +204,7 @@ Object.assign(G, {
   // pane. Select the first visible, chat-capable session without marking it
   // read and without stealing focus. The operator can still close it and browse.
   function autoSelectFirstSession() {
-    if (S.sessionsAutoSelected) { return; }
+    if (!S.authedState || S.sessionsAutoSelected || S.pendingLocate) { return; }
     if (G.currentView() !== "sessions" || imViewport() !== "desktop" || imChatIsOpen()) { return; }
     var items = G.allSessions(S.lastNodes).filter(G.sessionMatches).sort(G.sessionSorter);
     for (var i = 0; i < items.length; i++) {
@@ -303,6 +303,25 @@ Object.assign(G, {
       }
       return;
     }
+    // 会话面板现在是会话页的子元素。先同步切到该页再聚焦/标记已读；
+    // 不用 location.hash，避免迟到的 popstate 关闭刚打开的手机面板。
+    if (!S.authedState) { return; }
+    if (G.currentView() !== "sessions") {
+      history.pushState(null, "", "#sessions");
+      G.applyRoute();
+    }
+    var current = S.chatState;
+    if (current && current.node.node_id === node.node_id &&
+        current.session.session_id === session.session_id) {
+      if (!skipMarkRead) { G.markRead(node, session); }
+      if (wantInteractive) {
+        current.focusInteractive = true;
+        G.chatRenderInteractive();
+      }
+      return;
+    }
+    if (current) { G.closeSessionChat({ switching: true }); }
+    S.chatUserExpanded = {};
     var canInput = G.chatCanInput(node);
     var initialBusy = G.sessionBusyFlag(session);
     G.setText(S.el("chat-modal-title"), G.sessionLabelOf(session));
@@ -322,8 +341,6 @@ Object.assign(G, {
     if (older) { older.hidden = true; }
     var jump = S.el("chat-jump-latest");
     if (jump) { jump.hidden = true; }
-    var input = S.el("chat-input");
-    if (input) { input.value = ""; input.style.height = ""; }
     G.chatPlaceholder("正在加载消息…");
     S.chatState = {
       node: node,
@@ -370,16 +387,15 @@ Object.assign(G, {
       pendingQuestion: null,
       focusInteractive: wantInteractive,
     };
-    G.chatSyncComposer();
     G.syncChatHeaderActions();
     // 面板打开时先收起上一次的交互条（状态刚被替换，避免残留上一条审批）。
     G.chatRenderInteractive();
-    if (!skipMarkRead) { G.markRead(node, session); }
-    // 面板打开 = 「正在看这个会话」：抑制该会话的推送；关面板时释放。
-    G.rememberPresence(node, session);
     chatRenderDynamic();
     chatRenderSegments(S.el("chat-segs"), null);
     imOpenChatPanel(skipFocus);
+    G.restoreChatDraft();
+    if (!skipMarkRead) { G.markRead(node, session); }
+    G.rememberPresence(node, session);
     chatFetchScreen(S.CHAT_PAGE_LIMIT);
     chatLoadStatusBar();
     G.chatConnect();

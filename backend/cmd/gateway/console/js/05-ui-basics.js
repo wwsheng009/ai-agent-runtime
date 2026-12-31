@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   confirmDestructive: confirmDestructive,
@@ -193,6 +193,8 @@ Object.assign(G, {
   }
 
   function setAuthed(authed) {
+    // api() 和请求回调可能同时处理同一个 401，保留首次回退时的过期提示。
+    if (!authed && !S.authedState && !S.el("login").hidden) { return; }
     S.authedState = !!authed;
     S.el("login").hidden = authed;
     S.el("app").hidden = !authed;
@@ -202,19 +204,45 @@ Object.assign(G, {
     // authed = full workspace. The class also gates the chrome via CSS.
     document.body.classList.toggle("login-mode", !authed);
     if (!authed) {
+      G.cancelSnapshot();
+      G.unsubscribeEvents();
+      G.leaveLogs();
+      if (G.modalIsOpen("confirm-modal")) { S.el("confirm-cancel").click(); }
+      if (S.connectorQRState) {
+        S.connectorQRState.closed = true;
+        G.stopConnectorQRPoll();
+      }
+      var modal;
+      while ((modal = G.openModalEl())) { G.closeModal(modal.id); }
+      S.imSuppressHistoryBack = true;
+      G.closeSessionChat();
+      S.imSuppressHistoryBack = false;
+      S.chatDrafts.clear();
+      S.el("chat-input").value = "";
+      S.sessionDrafts = {};
+      S.sessionRowEls = {};
+      S.lastSessionTableSignature = "";
+      S.el("session-table").replaceChildren();
+      S.sessionsAutoSelected = false;
+      S.presenceTargets = {};
+      S.lastNodes = [];
+      S.lastMounts = [];
+      S.lastDevices = [];
+      S.stripEvents = [];
+      G.renderEventStrip();
+      toastHost().replaceChildren();
+      clearTimeout(S.attentionAnnounceTimer);
+      S.lastAnnouncedAttention = null;
+      S.attentionSeeded = false;
+      document.body.classList.remove("im-mode");
       G.closeSidebar();
       S.el("password").setAttribute("aria-invalid", "false");
       S.el("password").focus();
       S.pushConfig = null; // re-read gateway push config on the next login
-      S.notifyPolicy = null;
-      S.notifyPolicyMeta = null;
-      S.notifyPolicyDraft = null;
-      S.notifyPolicyLoaded = false;
-      S.notifyPolicyBaseline = "";
-      S.notifyPolicySaving = false;
-      S.notifyQuietError = "";
-      S.notifyQuietTouched = false;
-      S.notifyQuietInvalidEl = null;
+      S.notifyRequests.abort();
+      S.notifyRequests = new AbortController();
+      G.clearNotifyPolicy();
+      G.clearNotifyIM();
     }
     G.refreshPushState();
     G.renderInstallHint();

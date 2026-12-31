@@ -3,13 +3,14 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   installHintDismissed: installHintDismissed,
   renderInstallHint: renderInstallHint,
   ensureNotifyDraft: ensureNotifyDraft,
   notifyIMRequest: notifyIMRequest,
+  clearNotifyIM: clearNotifyIM,
   notifyIMShowError: notifyIMShowError,
   notifyIMEmptyConfig: notifyIMEmptyConfig,
   notifyIMTargets: notifyIMTargets,
@@ -193,10 +194,25 @@ Object.assign(G, {
      与上方通知策略是两份独立配置：策略决定"发不发"，Bot 目标决定"发到
      哪个 IM 会话"。未配置目标时后端不注册通道，行为与以往一致。 */
 
-  S.notifyIMState = { config: null, meta: null, busy: false, health: {} };
+  function newNotifyIMState() {
+    return { config: null, meta: null, busy: false, health: {}, connectorOptions: null };
+  }
+  S.notifyIMState = newNotifyIMState();
+
+  function clearNotifyIM() {
+    S.notifyIMState = newNotifyIMState();
+    closeNotifyIMEditor();
+    S.el("notify-im-editor-title").textContent = "配置 Bot 目标";
+    S.el("notify-im-connector").replaceChildren();
+    S.el("notify-im-node").replaceChildren();
+    S.el("notify-im-kinds").replaceChildren();
+    S.notifyIMKindsSignature = "";
+    notifyIMShowError("");
+    renderNotifyIMTargets();
+  }
 
   function notifyIMRequest(path, options) {
-    var opts = options || {};
+    var opts = Object.assign({ signal: S.notifyRequests.signal }, options);
     // 走 api() 而不是裸 fetch：IM 目标读写同样受 owner 会话保护，过期时也要
     // 回到登录页，而不是把 401 当成"配置读取失败"。
     return G.api(path, opts).then(function (resp) {
@@ -321,8 +337,10 @@ Object.assign(G, {
     var host = S.el("notify-im-kinds");
     if (!host) { return; }
     var specs = G.notifyPolicyKindsMeta();
-    var signature = specs.map(function (spec) { return spec.kind; }).join("|");
+    var signature = JSON.stringify(specs.map(function (spec) { return [spec.kind, spec.label]; }));
     if (signature !== S.notifyIMKindsSignature) {
+      // 策略可能晚于 Bot 目标到达，用服务端标签替换默认值时保留已选事件。
+      var picked = notifyIMCollectKinds();
       host.textContent = "";
       specs.forEach(function (spec) {
         var label = document.createElement("label");
@@ -330,6 +348,7 @@ Object.assign(G, {
         var input = document.createElement("input");
         input.type = "checkbox";
         input.setAttribute("data-notify-kind", spec.kind);
+        input.checked = picked.indexOf(spec.kind) !== -1;
         input.addEventListener("change", notifyIMSyncKindsHint);
         var copy = document.createElement("span");
         copy.className = "notify-kind-copy";
@@ -356,7 +375,7 @@ Object.assign(G, {
     if (conn) { conn.hidden = isNode; }
     if (chat) { chat.hidden = isNode; }
     if (node) { node.hidden = !isNode; }
-    renderNotifyIMKinds();
+    if (S.authedState) { renderNotifyIMKinds(); }
     var hint = S.el("notify-im-source-hint");
     if (hint) {
       hint.textContent = isNode
@@ -453,8 +472,9 @@ Object.assign(G, {
       testBtn.className = "btn ghost sm";
       testBtn.textContent = "测试";
       testBtn.addEventListener("click", function () {
-        if (S.notifyIMState.busy) { return; }
-        S.notifyIMState.busy = true;
+        var state = S.notifyIMState;
+        if (state.busy) { return; }
+        state.busy = true;
         testBtn.disabled = true;
         notifyIMShowError("");
         notifyIMRequest("/api/notify/im/test", {
@@ -463,11 +483,13 @@ Object.assign(G, {
           // 带上完整 target：草稿（尚未保存）也能直接测试。
           body: JSON.stringify({ target_id: target.id, target: target })
         }).then(function () {
+          if (state !== S.notifyIMState) { return; }
           G.notify("已发送测试消息：" + (target.label || target.id), "ok");
         }).catch(function (err) {
+          if (state !== S.notifyIMState) { return; }
           notifyIMShowError("测试失败：" + err.message);
         }).then(function () {
-          S.notifyIMState.busy = false;
+          state.busy = false;
           testBtn.disabled = false;
         });
       });
@@ -494,19 +516,21 @@ Object.assign(G, {
     // 自动重来，看起来像"配置坏了"。改为进「通知设置」页 / 登录后再拉（见
     // applyRoute 与 refreshCurrentView）。
     if (!S.authedState) { return Promise.resolve(); }
+    var state = S.notifyIMState;
     return notifyIMRequest("/api/notify/im").then(function (data) {
-      S.notifyIMState.config = (data && data.config) || notifyIMEmptyConfig();
-      if (!S.notifyIMState.config.targets) { S.notifyIMState.config.targets = []; }
-      S.notifyIMState.meta = (data && data.meta) || null;
+      if (state !== S.notifyIMState) { return; }
+      state.config = (data && data.config) || notifyIMEmptyConfig();
+      if (!state.config.targets) { state.config.targets = []; }
+      state.meta = (data && data.meta) || null;
+      state.connectorOptions = null;
       notifyIMShowError(data && data.warning ? ("配置未生效：" + data.warning) : "");
-      notifyIMSourceField();
       populateNotifyIMNodes();
       // 配置从网关重载后，编辑器里可能还停在一个已被替换/删除的目标上：收起它。
       closeNotifyIMEditor();
       renderNotifyIMTargets();
-      G.ensureGatewayConnectorOptions();
       return loadNotifyIMHealth();
     }).catch(function (err) {
+      if (state !== S.notifyIMState) { return; }
       // 会话过期的 401 已由 api() 统一送回登录页，这里不再重复展示原始报错。
       var msg = String((err && err.message) || "");
       notifyIMShowError(/401/.test(msg) ? "" : ("加载 Bot 通道配置失败：" + msg));
@@ -517,11 +541,13 @@ Object.assign(G, {
   // （GET /api/notify/im/health），把"这条为什么没发出去"直接显示在目标行上——
   // 否则用户只能去翻 journalctl（例如微信缺 context_token）。
   function loadNotifyIMHealth() {
+    var state = S.notifyIMState;
     return notifyIMRequest("/api/notify/im/health").then(function (h) {
-      S.notifyIMState.health = (h && h.errors) || {};
+      if (state !== S.notifyIMState) { return; }
+      state.health = (h && h.errors) || {};
       renderNotifyIMTargets();
     }).catch(function () {
-      S.notifyIMState.health = {};
+      state.health = {};
     });
   }
 
@@ -568,11 +594,41 @@ Object.assign(G, {
     notifyIMEditorReset();
   }
 
+  // 目标只能使用网关自身的连接器。打开编辑器才读取下拉框，避免加载整张
+  // 连接器管理页及其节点、绑定和 schema；同一次配置载入期间复用选项。
+  function ensureGatewayConnectorOptions() {
+    var state = S.notifyIMState;
+    if (state.connectorOptions) { return state.connectorOptions; }
+    var sel = S.el("notify-im-connector");
+    sel.disabled = true;
+    sel.replaceChildren(new Option("正在读取连接器…", ""));
+    var pending = notifyIMRequest("/api/connectors").then(function (data) {
+      if (state !== S.notifyIMState || state.connectorOptions !== pending) { return; }
+      if (!data || !Array.isArray(data.items)) { throw new Error("未返回连接器列表"); }
+      sel.replaceChildren(new Option("选择网关连接器", ""));
+      data.items.forEach(function (item) {
+        if (!item || !item.id) { return; }
+        var label = (item.name || item.id) + "（" + item.provider + "）" +
+          (item.runtime_mode === "outbound" ? " · 副本" : "");
+        sel.add(new Option(label, item.id));
+      });
+      sel.disabled = false;
+    }).catch(function (err) {
+      if (state !== S.notifyIMState || state.connectorOptions !== pending) { return; }
+      state.connectorOptions = null;
+      sel.replaceChildren(new Option("连接器读取失败，请重新打开编辑器", ""));
+      if (!S.el("notify-im-editor").hidden) { notifyIMShowError("连接器读取失败：" + err.message); }
+    });
+    state.connectorOptions = pending;
+    return pending;
+  }
+
   function openNotifyIMEditor(target) {
     var box = S.el("notify-im-editor");
     if (!box) { return; }
     S.notifyIMEditingId = target ? target.id : null;
     notifyIMEditorReset();
+    var options = ensureGatewayConnectorOptions();
     var title = S.el("notify-im-editor-title");
     if (title) {
       title.textContent = target ? ("配置目标：" + (target.label || target.id)) : "添加 Bot 目标";
@@ -595,9 +651,9 @@ Object.assign(G, {
         var chat = S.el("notify-im-chat");
         if (chat) { chat.value = target.chat || ""; }
         // 连接器下拉是懒加载的：选项到齐后再回填，避免编辑时被清空。
-        G.ensureGatewayConnectorOptions().then(function () {
-          var connector = S.el("notify-im-connector");
-          if (connector && target.connector_id) { connector.value = target.connector_id; }
+        options.then(function () {
+          if (S.notifyIMState.connectorOptions !== options || S.notifyIMEditingId !== target.id) { return; }
+          S.el("notify-im-connector").value = target.connector_id || "";
         });
       }
       var label = S.el("notify-im-label");
@@ -693,8 +749,9 @@ Object.assign(G, {
   }
 
   function saveNotifyIM() {
-    if (S.notifyIMState.busy) { return; }
-    S.notifyIMState.busy = true;
+    var state = S.notifyIMState;
+    if (state.busy) { return; }
+    state.busy = true;
     notifyIMShowError("");
     var payload = { version: 1, targets: notifyIMTargets() };
     notifyIMRequest("/api/notify/im", {
@@ -702,14 +759,16 @@ Object.assign(G, {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     }).then(function (data) {
-      S.notifyIMState.config = (data && data.config) || payload;
-      if (!S.notifyIMState.config.targets) { S.notifyIMState.config.targets = []; }
+      if (state !== S.notifyIMState) { return; }
+      state.config = (data && data.config) || payload;
+      if (!state.config.targets) { state.config.targets = []; }
       renderNotifyIMTargets();
       G.notify("Bot 通道配置已保存", "ok");
     }).catch(function (err) {
+      if (state !== S.notifyIMState) { return; }
       notifyIMShowError("保存失败：" + err.message);
     }).then(function () {
-      S.notifyIMState.busy = false;
+      state.busy = false;
     });
   }
 

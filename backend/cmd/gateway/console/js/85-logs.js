@@ -3,10 +3,11 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   stopLogTimer: stopLogTimer,
+  leaveLogs: leaveLogs,
   startLogTimer: startLogTimer,
   initLogsView: initLogsView,
   logHashSlug: logHashSlug,
@@ -36,11 +37,16 @@ Object.assign(G, {
     }
   }
 
+  function leaveLogs() {
+    stopLogTimer();
+    if (S.logLoading) { S.logLoading.abort(); S.logLoading = null; }
+  }
+
   function startLogTimer() {
     stopLogTimer();
     if (!S.logFollow) { return; }
     S.logTimer = setInterval(function () {
-      if (G.currentView() === "logs") { refreshLogs(); }
+      if (!document.hidden && !S.logLoading) { refreshLogs(); }
     }, 5000);
   }
 
@@ -53,9 +59,11 @@ Object.assign(G, {
     }
     var ready = S.lastMounts.length ? Promise.resolve() : G.loadMounts();
     Promise.resolve(ready).then(function () {
+      if (!S.authedState || G.currentView() !== "logs" || S.logTab !== "mounts") { return; }
       populateLogSlugOptions();
       refreshLogs();
     });
+    if (S.logTab === "audit") { refreshLogs(); }
     startLogTimer();
   }
 
@@ -86,22 +94,27 @@ Object.assign(G, {
   }
 
   function refreshLogs() {
-    if (G.currentView() !== "logs" || S.logLoading) { return; }
-    S.logLoading = true;
-    var job = S.logTab === "audit" ? loadAuditLogs() : loadMountLogs();
-    Promise.resolve(job).catch(function () {
-      setLogSummary("读取失败，稍后重试");
-    }).then(function () {
-      S.logLoading = false;
+    if (!S.authedState || G.currentView() !== "logs") { return; }
+    // 只有定时轮询让位于在途请求；切标签、修改过滤条件、手动刷新均以最新操作为准。
+    if (S.logLoading) { S.logLoading.abort(); }
+    var job = new AbortController();
+    S.logLoading = job;
+    setLogSummary("正在读取日志…");
+    var load = S.logTab === "audit" ? loadAuditLogs : loadMountLogs;
+    return load(job.signal).catch(function () {
+      if (!job.signal.aborted) { setLogSummary("读取失败，稍后重试"); }
+    }).finally(function () {
+      if (S.logLoading === job) { S.logLoading = null; }
     });
   }
 
-  function loadMountLogs() {
+  function loadMountLogs(signal) {
     var sel = S.el("log-slug");
     var slug = sel ? sel.value : "";
     var url = "/api/mounts/logs?limit=500";
     if (slug) { url += "&slug=" + encodeURIComponent(slug); }
-    return G.apiJSON(url).then(function (r) {
+    return G.apiJSON(url, { signal: signal }).then(function (r) {
+      if (signal.aborted) { return; }
       if (r.res.status === 401) { G.setAuthed(false); return; }
       if (!r.res.ok) {
         setLogSummary("MCP 日志读取失败：HTTP " + r.res.status);
@@ -179,13 +192,14 @@ Object.assign(G, {
     return row;
   }
 
-  function loadAuditLogs() {
+  function loadAuditLogs(signal) {
     var type = S.el("log-type") ? S.el("log-type").value : "";
     var query = S.el("log-query") ? S.el("log-query").value.trim() : "";
     var url = "/api/audit?limit=500";
     if (type) { url += "&type=" + encodeURIComponent(type); }
     if (query) { url += "&q=" + encodeURIComponent(query); }
-    return G.apiJSON(url).then(function (r) {
+    return G.apiJSON(url, { signal: signal }).then(function (r) {
+      if (signal.aborted) { return; }
       if (r.res.status === 401) { G.setAuthed(false); return; }
       if (!r.res.ok) {
         setLogSummary("审计日志读取失败：HTTP " + r.res.status);

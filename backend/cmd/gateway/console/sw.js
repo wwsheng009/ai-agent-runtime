@@ -2,39 +2,40 @@
 // Caches the app shell so the console opens instantly; API, tunnel and proxy
 // traffic is never cached (data must stay live).
 // Cache-busting version: bump together with the ?v= query in index.html and
-// the register() URL in app.js on every release (Cloudflare edge-caches
+// the register() URL in zz-boot.js on every release (Cloudflare edge-caches
 // *.js/*.css for 4h, so a new URL is what makes the update land immediately).
-const CACHE = "aicli-gateway-shell-v105";
+const CACHE = "aicli-gateway-shell-v106";
 const SHELL = [
   "./",
   "./index.html",
-  "./app.js?v=105",
-  "./style.css?v=105",
-  "./js/runtime.js?v=105",
-  "./js/00-state-api.js?v=105",
-  "./js/05-ui-basics.js?v=105",
-  "./js/10-router.js?v=105",
-  "./js/20-data-loading.js?v=105",
-  "./js/30-connectors.js?v=105",
-  "./js/31-connectors-manage.js?v=105",
-  "./js/32-connectors-qr.js?v=105",
-  "./js/40-helpers.js?v=105",
-  "./js/50-sessions.js?v=105",
-  "./js/60-markdown.js?v=105",
-  "./js/70-nodes.js?v=105",
-  "./js/80-mounts.js?v=105",
-  "./js/85-logs.js?v=105",
-  "./js/90-session-view.js?v=105",
-  "./js/91-chat.js?v=105",
-  "./js/92-chat-approvals.js?v=105",
-  "./js/93-chat-statusbar.js?v=105",
-  "./js/94-chat-collapse.js?v=105",
-  "./js/95-notify.js?v=105",
-  "./js/96-theme.js?v=105",
-  "./js/97-wiring.js?v=105",
-  "./js/98-notify-im.js?v=105",
-  "./js/99-connectors-wiring.js?v=105",
-  "./js/zz-boot.js?v=105",
+  "./app.js?v=106",
+  "./style.css?v=106",
+  "./js/runtime.js?v=106",
+  "./js/00-state-api.js?v=106",
+  "./js/05-ui-basics.js?v=106",
+  "./js/10-router.js?v=106",
+  "./js/20-data-loading.js?v=106",
+  "./js/21-events.js?v=106",
+  "./js/30-connectors.js?v=106",
+  "./js/31-connectors-manage.js?v=106",
+  "./js/32-connectors-qr.js?v=106",
+  "./js/40-helpers.js?v=106",
+  "./js/50-sessions.js?v=106",
+  "./js/60-markdown.js?v=106",
+  "./js/70-nodes.js?v=106",
+  "./js/80-mounts.js?v=106",
+  "./js/85-logs.js?v=106",
+  "./js/90-session-view.js?v=106",
+  "./js/91-chat.js?v=106",
+  "./js/92-chat-approvals.js?v=106",
+  "./js/93-chat-statusbar.js?v=106",
+  "./js/94-chat-collapse.js?v=106",
+  "./js/95-notify.js?v=106",
+  "./js/96-theme.js?v=106",
+  "./js/97-wiring.js?v=106",
+  "./js/98-notify-im.js?v=106",
+  "./js/99-connectors-wiring.js?v=106",
+  "./js/zz-boot.js?v=106",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
@@ -51,7 +52,9 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys
+        .filter((key) => key.startsWith("aicli-gateway-shell-v") && key !== CACHE)
+        .map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

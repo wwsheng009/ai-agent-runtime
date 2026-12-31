@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   connectorNotice: connectorNotice,
@@ -24,8 +24,6 @@ Object.assign(G, {
   connectorBindingRows: connectorBindingRows,
   connectorBindingLabel: connectorBindingLabel,
   loadConnectorBindings: loadConnectorBindings,
-  syncConnectorIDOptions: syncConnectorIDOptions,
-  ensureGatewayConnectorOptions: ensureGatewayConnectorOptions,
   renderConnectorBindings: renderConnectorBindings,
   unbindConnectorChat: unbindConnectorChat,
   openConnectorEditor: openConnectorEditor,
@@ -446,41 +444,6 @@ Object.assign(G, {
       if (G.currentView() === "connectors") { G.renderConnectors(S.connectorEntries, S.connectorMessage); }
       if (S.connectorEditing) { renderConnectorBindings(); }
     });
-  }
-
-  // syncConnectorIDOptions 把网关自身连接器填进 Bot 通道表单的下拉框，
-  // 让 operator 不必手记 connector_id。节点条目不属于本宿主 store，不进入列表。
-  function syncConnectorIDOptions() {
-    var sel = S.el("notify-im-connector");
-    if (!sel) { return; }
-    var current = sel.value;
-    sel.innerHTML = "";
-    var placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = "选择网关连接器";
-    sel.appendChild(placeholder);
-    (S.connectorGatewayEntries || []).forEach(function (entry) {
-      var item = entry.connector;
-      if (!item || !item.id) { return; }
-      var opt = document.createElement("option");
-      opt.value = item.id;
-      opt.textContent = (item.name || item.id) + "（" + item.provider + "）" +
-        (item.runtime_mode === "outbound" ? " · 副本" : "");
-      sel.appendChild(opt);
-    });
-    if (current) { sel.value = current; }
-  }
-
-  // ensureGatewayConnectorOptions 让直接打开「通知设置」的用户也能拿到连接器
-  // 下拉选项（连接器列表是懒加载视图，不能假设用户先去过连接器页）。
-  function ensureGatewayConnectorOptions() {
-    if (S.connectorGatewayEntries && S.connectorGatewayEntries.length) {
-      syncConnectorIDOptions();
-      return Promise.resolve();
-    }
-    return G.loadConnectors(false).then(function () {
-      syncConnectorIDOptions();
-    }).catch(function () {});
   }
 
   function renderConnectorBindings() {
@@ -1068,7 +1031,6 @@ Object.assign(G, {
                 S.notifyIMState.config = (put.body && put.body.config) || next;
                 if (!S.notifyIMState.config.targets) { S.notifyIMState.config.targets = []; }
                 G.renderNotifyIMTargets();
-                syncConnectorIDOptions();
                 return { gatewayID: gatewayID, count: prepared.bindings.length };
               });
             });

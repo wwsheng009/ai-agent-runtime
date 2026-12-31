@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   currentView: currentView,
@@ -34,14 +34,18 @@ Object.assign(G, {
     return S.VIEW_TITLES[name] ? name : "dashboard";
   }
 
-  function applyRoute() {
+  function applyRoute(initialSnapshot) {
+    if (!S.authedState) { return; }
     var view = currentView();
     document.querySelectorAll(".view").forEach(function (sec) {
       if (sec.id === "login") { return; }
       sec.hidden = sec.getAttribute("data-view") !== view;
     });
     document.querySelectorAll(".nav-item").forEach(function (a) {
-      a.classList.toggle("active", a.getAttribute("data-view") === view);
+      var active = a.getAttribute("data-view") === view;
+      a.classList.toggle("active", active);
+      if (active) { a.setAttribute("aria-current", "page"); }
+      else { a.removeAttribute("aria-current"); }
     });
     var titleEl = S.el("view-title");
     if (titleEl) { titleEl.textContent = S.VIEW_TITLES[view] || "aicli-gateway"; }
@@ -50,16 +54,13 @@ Object.assign(G, {
     if (view === "connectors") { G.loadConnectors(false); }
     // MCP 挂载同为惰性视图：只有打开时才读 /api/mounts，避免登录后多一次请求。
     if (view === "mcp") { G.loadMounts(); }
+    if (view === "tokens") { G.loadDevices(); }
     // 日志视图同样是惰性的：进入时拉一次，离开时停掉轮询。
-    if (view === "logs") { G.initLogsView(); } else { G.stopLogTimer(); }
-    // 通知设置同样是惰性视图：只在打开时拉取策略，避免每次登录多一个请求。
+    if (view === "logs") { G.initLogsView(); } else { G.leaveLogs(); }
+    // 原生通知会预取生效策略。进入设置页才创建草稿、渲染表单并读取 Bot 目标。
     if (view === "notifications") {
-      G.loadNotifyPolicy();
-      if (S.notifyPolicyLoaded) { G.renderNotifyPolicy(); }
-      G.ensureGatewayConnectorOptions();
-      // IM 目标的事件类型是多选：进页面就按 kinds 元数据补齐复选框。
-      G.renderNotifyIMKinds();
-      // Bot 目标列表也是惰性的：登录后进这一页才拉（登录前拉会 401，见 loadNotifyIM）。
+      if (S.notifyPolicyLoaded || S.notifyPolicyLoading) { G.renderNotifyPolicy(); }
+      else { G.loadNotifyPolicy(); }
       G.loadNotifyIM();
     }
     // 微信式会话壳只在「会话」视图生效：body.im-mode 打开整页固定高度，
@@ -72,9 +73,15 @@ Object.assign(G, {
       G.closeSessionChat();
       S.imSuppressHistoryBack = false;
     }
-    if (view === "sessions") { setTimeout(G.autoSelectFirstSession, 0); }
     closeSidebar();
     S.notifyLastView = view;
+    // 首次加载由 acceptSnapshot 统一渲染。之后路由切换必须用最新状态补画，
+    // 包括只更改 hash 参数而视图名未变的情况。
+    if (!initialSnapshot) {
+      // 通知表单已包含会话覆盖列表，无需在同一帧再次建表。
+      if (view !== "notifications") { G.renderCurrentData(S.lastNodes); }
+      G.flushPendingLocate();
+    }
   }
 
   window.addEventListener("hashchange", function () {
@@ -125,18 +132,24 @@ Object.assign(G, {
       return G.loadConnectors(true).then(function () { return G.loadConnectorBindings(); });
     }
     if (view === "mcp") { return G.loadMounts(); }
-    if (view === "logs") { G.refreshLogs(); return Promise.resolve(); }
+    if (view === "logs") { return G.refreshLogs(); }
     if (view === "notifications") {
       if (G.notifyPolicyIsDirty()) {
         G.notify("通知设置还有未保存的修改，先保存或放弃再刷新", "error");
         return Promise.resolve();
       }
-      return G.loadNotifyPolicy(true).then(function () { return G.loadNotifyIM(); });
+      return Promise.all([G.loadNotifyPolicy(true), G.loadNotifyIM()]);
     }
     return G.loadNodes();
   }
 
   function closeSidebar() {
-    S.el("sidebar").classList.remove("open");
+    var sidebar = S.el("sidebar");
+    var wasOpen = sidebar.classList.contains("open");
+    sidebar.classList.remove("open");
+    sidebar.inert = G.isMobileViewport();
+    document.querySelector(".workspace-main").inert = false;
     S.el("sidebar-scrim").hidden = true;
+    S.el("nav-toggle").setAttribute("aria-expanded", "false");
+    if (wasOpen && sidebar.inert) { S.el("nav-toggle").focus(); }
   }

@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   pushStripEvent: pushStripEvent,
@@ -141,10 +141,12 @@ Object.assign(G, {
   // 通知点击（Tauri 事件）与事件条点击共用这一入口：只做站内定位，不导航到
   // 会话 Web UI。
   function sessionCardSelector(nodeID, sessionID) {
-    return '.session-card[data-draft-key="' + nodeID + "|" + sessionID + '"]';
+    return '.session-card[data-draft-key="' + CSS.escape(nodeID + "|" + sessionID) + '"]';
   }
 
   function pulseSessionCard(card) {
+    var group = card.closest(".session-group");
+    if (group && group.querySelector(".group-body").hidden) { group.querySelector(".group-head").click(); }
     if (card.scrollIntoView) { card.scrollIntoView({ block: "center" }); }
     card.classList.remove("card-updated");
     void card.offsetWidth; // restart the pulse animation
@@ -177,11 +179,11 @@ Object.assign(G, {
       return;
     }
     if (G.currentView() !== "sessions") {
-      G.navigate("sessions");
-      // hashchange 是异步的；立即 applyRoute，保证随后的滚动/聚焦发生在
-      // 已可见的会话视图上（对 hidden 容器调用 scrollIntoView 是无效的）。
-      G.applyRoute();
+      // 等路由显示会话列表后由 flushPendingLocate 定位，不在隐藏页面上抢焦点。
+      G.navigate("sessions", new URLSearchParams({ node: nodeID, session: sessionID }));
+      return;
     }
+    S.sessionsAutoSelected = true;
     var selector = sessionCardSelector(nodeID, sessionID);
     var card = document.querySelector(selector);
     if (card) { pulseSessionCard(card); return; }
@@ -256,12 +258,10 @@ Object.assign(G, {
         " · " + G.stateLabelOf(session));
       G.chatSetBusy(G.sessionBusyFlag(session));
     }
-    G.updateStats(S.lastNodes);
-    G.renderInbox(S.lastNodes);
-    G.renderSessionTable(S.lastNodes);
     // 增量 session 事件也要走 fresh-attention 检测：网关对注意力变化先推
     // 单会话增量；漏掉这一调用会让 toast/原生通知延迟到下一次全量快照。
     G.trackAttention(S.lastNodes);
+    G.renderCurrentData(S.lastNodes);
   }
 
   /* ─────────────────────── derived helpers ───────────────────── */

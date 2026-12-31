@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   renderInbox: renderInbox,
@@ -12,17 +12,18 @@ Object.assign(G, {
   renderAttentionBreakdown: renderAttentionBreakdown,
   renderActivityFeed: renderActivityFeed,
   renderAll: renderAll,
+  renderCurrentData: renderCurrentData,
   renderDevices: renderDevices,
   appendDeviceMeta: appendDeviceMeta,
 });
 
   /* ─────────────────────── rendering: inbox ──────────────────── */
 
-  function renderInbox(nodes) {
+  function renderInbox(nodes, inbox) {
     var list = S.el("inbox-list");
     if (!list) { return; }
     var count = S.el("inbox-count");
-    var items = G.inboxItems(nodes);
+    var items = inbox || G.inboxItems(nodes);
     if (count) {
       count.textContent = items.length ? String(items.length) : "";
       count.hidden = !items.length;
@@ -57,8 +58,6 @@ Object.assign(G, {
       });
       list.appendChild(row);
     });
-    // 面板头部的「下一条待处理」按钮随同一份 inbox 数据刷新（面板关闭时自隐藏）。
-    G.chatUpdateNextPending();
   }
 
   /* ─────────────────────── rendering: nodes ──────────────────── */
@@ -72,9 +71,9 @@ Object.assign(G, {
       '<div class="card-meta"></div>' +
       '<div class="node-sessions"></div>' +
       '<div class="card-actions"></div>';
-    card.querySelector(".card-title").innerHTML =
-      '<span class="dot ' + (node.stale ? "offline" : "live") + '"></span>' +
-      G.nodeDisplayName(node);
+    var title = card.querySelector(".card-title");
+    title.innerHTML = '<span class="dot ' + (node.stale ? "offline" : "live") + '"></span>';
+    title.append(G.nodeDisplayName(node));
     card.querySelector(".badge").textContent =
       (node.kind || "agent") + " · 会话 " + sessions.length;
     var meta = card.querySelector(".card-meta");
@@ -114,6 +113,7 @@ Object.assign(G, {
         }
         var b = row.querySelector(".att-badge");
         if (session.attention) {
+          b.hidden = false;
           b.textContent = G.attentionLabel(session.attention);
           b.className = "att-badge att-" + session.attention;
         } else {
@@ -193,7 +193,6 @@ Object.assign(G, {
   function renderNodeLists(nodes) {
     var liveHost = S.el("node-live-list");
     var offHost = S.el("node-offline-list");
-    var dashHost = S.el("dash-node-list");
     var staleNodes = nodes.filter(function (n) { return n.stale; });
     var clearBtn = S.el("clear-stale");
     if (clearBtn) {
@@ -220,19 +219,13 @@ Object.assign(G, {
         offHost.innerHTML = '<p class="empty">没有离线快照。</p>';
       }
     }
-    if (dashHost) {
-      dashHost.innerHTML = "";
-      nodes.slice(0, 4).forEach(function (n) {
-        dashHost.appendChild(nodeCard(n));
-      });
-    }
   }
 
-  function renderAttentionBreakdown(nodes) {
+  function renderAttentionBreakdown(nodes, inbox) {
     var panel = S.el("attention-breakdown");
     if (!panel) { return; }
     var counts = { approval: 0, question: 0, error: 0 };
-    var items = G.inboxItems(nodes);
+    var items = inbox || G.inboxItems(nodes);
     items.forEach(function (item) {
       var kind = item.session.attention;
       if (counts[kind] !== undefined) { counts[kind]++; }
@@ -292,13 +285,28 @@ Object.assign(G, {
     // v40 重构丢了这里的调用，导致 trackAttention（fresh attention →
     // toast/原生通知）整条链路从不执行；恢复并加控制台资产测试防回归。
     G.trackAttention(nodes);
-    G.updateStats(nodes);
-    renderInbox(nodes);
-    renderAttentionBreakdown(nodes);
-    renderActivityFeed(nodes);
-    renderNodeLists(nodes);
-    G.renderSessionTable(nodes);
-    if (G.currentView() === "notifications") { G.renderNotifyPolicySessions(); }
+    renderCurrentData(nodes);
+  }
+
+  // 快照、增量、标为已读和路由切换共用：全局徽标保持实时，隐藏列表等进入时再画。
+  function renderCurrentData(nodes) {
+    var view = G.currentView();
+    var inbox = G.inboxItems(nodes);
+    G.updateStats(nodes, inbox);
+    if (view === "dashboard") {
+      renderInbox(nodes, inbox);
+      renderAttentionBreakdown(nodes, inbox);
+      renderActivityFeed(nodes);
+      S.el("dash-node-list").replaceChildren(...nodes.slice(0, 4).map(nodeCard));
+    } else if (view === "nodes") {
+      renderNodeLists(nodes);
+    } else if (view === "sessions") {
+      G.renderSessionTable(nodes);
+      G.autoSelectFirstSession();
+      G.chatUpdateNextPending(inbox);
+    } else if (view === "notifications") {
+      G.renderNotifyPolicySessions();
+    }
   }
 
   /* ─────────────────────── rendering: devices ────────────────── */

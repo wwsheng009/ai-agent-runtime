@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="gateway">
 <link rel="manifest" href="./manifest.webmanifest">
-<link rel="stylesheet" href="./style.css?v=105">
+<link rel="stylesheet" href="./style.css?v=106">
 <script>
 /* Theme pre-paint: apply the persisted choice before first render (no flash). */
 (function () {
@@ -88,6 +88,10 @@
   <!-- ── 主区 ─────────────────────────────────────────────── -->
   <div class="workspace-main">
 
+    <div id="snapshot-status" class="snapshot-status" role="status">
+      <span id="snapshot-message">正在连接网关…</span>
+      <button id="snapshot-retry" type="button" class="btn sm" hidden>重试</button>
+    </div>
     <div class="conn-banner" id="conn-banner" hidden>与网关连接中断，正在重连…</div>
     <div class="install-hint" id="install-hint" hidden>
       <span id="install-hint-text"></span>
@@ -101,7 +105,7 @@
       <button id="sidebar-expand" type="button" class="btn ghost sm" hidden aria-label="展开侧边栏">
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
       </button>
-      <button id="nav-toggle" type="button" class="btn ghost sm nav-toggle" aria-label="打开导航">
+      <button id="nav-toggle" type="button" class="btn ghost sm nav-toggle" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <h1 class="view-title" id="view-title">仪表盘</h1>
@@ -192,6 +196,7 @@
                 <div class="im-search-wrap">
                   <svg class="im-search-ico" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
                   <input id="session-filter" class="filter-input im-search" type="search" aria-label="按标题、摘要或会话 ID 过滤会话" placeholder="搜索会话…">
+                  <button type="button" id="session-options" class="btn ghost sm" aria-expanded="false" aria-controls="session-tools">显示设置</button>
                 </div>
                 <div class="seg im-seg" role="group" aria-label="会话筛选">
                   <button type="button" class="seg-btn active" data-sfilter="online" aria-pressed="true">在线</button>
@@ -200,7 +205,7 @@
                   <button type="button" class="seg-btn" data-sfilter="running" aria-pressed="false">进行中</button>
                   <button type="button" class="seg-btn" data-sfilter="offline" aria-pressed="false">离线</button>
                 </div>
-                <div class="im-tools-row">
+                <div class="im-tools-row" id="session-tools">
                   <select id="session-sort" class="select" aria-label="排序">
                     <option value="activity">按最近活动</option>
                     <option value="title">按标题</option>
@@ -953,6 +958,6 @@
 
 <!-- type="module"：app.js 只负责按顺序 import console/js/*.js（见 console/js/runtime.js）。
      模块脚本是 defer 语义，等价原来放在 body 末尾的 script。 -->
-<script type="module" src="./app.js?v=105"></script>
+<script type="module" src="./app.js?v=106"></script>
 </body>
 </html>

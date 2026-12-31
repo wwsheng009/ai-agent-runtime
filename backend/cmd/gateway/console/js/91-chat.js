@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   chatPanelSupported: chatPanelSupported,
@@ -13,6 +13,8 @@ Object.assign(G, {
   pendingQueue: pendingQueue,
   chatUpdateNextPending: chatUpdateNextPending,
   chatSwitchTo: chatSwitchTo,
+  saveChatDraft: saveChatDraft,
+  restoreChatDraft: restoreChatDraft,
   chatFocusOptsFor: chatFocusOptsFor,
   chatOfferNextPending: chatOfferNextPending,
   chatEmptyLive: chatEmptyLive,
@@ -65,6 +67,35 @@ Object.assign(G, {
 
   // chatState 是单例面板状态；null = 面板关闭。字段只由本节读写。
   S.chatState = null;
+  // 主编辑器和列表里的快捷回复是两份草稿。主编辑器只保存在当前页面，
+  // 发送回执按草稿对象的身份确认，不清除发送后输入的新版本。
+  S.chatDrafts = new Map();
+
+  function saveChatDraft() {
+    var st = S.chatState, input = S.el("chat-input");
+    if (!st || !input) { return; }
+    var key = st.node.node_id + "|" + st.session.session_id;
+    if (!input.value) { S.chatDrafts.delete(key); return; }
+    var draft = S.chatDrafts.get(key);
+    if (!draft || draft.text !== input.value) {
+      draft = { text: input.value };
+      S.chatDrafts.set(key, draft);
+    }
+    draft.start = input.selectionStart;
+    draft.end = input.selectionEnd;
+    return draft;
+  }
+
+  function restoreChatDraft() {
+    var st = S.chatState, input = S.el("chat-input");
+    if (!st || !input) { return; }
+    var draft = S.chatDrafts.get(st.node.node_id + "|" + st.session.session_id);
+    input.value = draft ? draft.text : "";
+    if (draft) { input.setSelectionRange(draft.start, draft.end); }
+    input.style.height = "";
+    G.chatAutoGrow();
+    G.chatSyncComposer();
+  }
 
   // chatPanelSupported：只有能给出 transcript + 实时流的节点才给「会话」入口。
   // runtime-server 是 SPA（自带 /api/runtime/*），未带 --web 的 aicli 不注册
@@ -115,9 +146,9 @@ Object.assign(G, {
     return 0;
   }
 
-  function pendingQueue() {
+  function pendingQueue(inbox) {
     var st = S.chatState;
-    var items = G.inboxItems(S.lastNodes);
+    var items = inbox || G.inboxItems(S.lastNodes);
     if (st) {
       items = items.filter(function (item) {
         return !(item.node.node_id === st.node.node_id &&
@@ -129,13 +160,13 @@ Object.assign(G, {
   }
 
   // chatUpdateNextPending 刷新头部「下一条待处理」按钮：队列为空时隐藏，
-  // 否则显示剩余条数。任何数据刷新（renderInbox）与面板开合都会走到这里。
-  function chatUpdateNextPending() {
+  // 否则显示剩余条数。数据刷新与面板开合都会走到这里。
+  function chatUpdateNextPending(inbox) {
     var btn = S.el("chat-next-pending");
     if (!btn) { return; }
     var st = S.chatState;
     if (!st) { btn.hidden = true; return; }
-    var queue = pendingQueue();
+    var queue = pendingQueue(inbox);
     if (!queue.length) { btn.hidden = true; return; }
     btn.hidden = false;
     var label = S.el("chat-next-pending-label");
@@ -151,8 +182,7 @@ Object.assign(G, {
     btn.setAttribute("aria-label", tip);
   }
 
-  // chatSwitchTo 在面板内切换到另一条会话：复用既有一对生命周期函数
-  // （close 断流/释放 presence/归还焦点，open 全新连接），不产生第二套状态。
+  // 面板内切换和点击列表行共用 openSessionChat 的连接生命周期。
   // 目标节点无法站内打开时落回外部流程且不关闭当前面板（用户可自行决定）。
   function chatSwitchTo(node, session, opts) {
     if (!node || !session) { return; }
@@ -160,7 +190,6 @@ Object.assign(G, {
       G.openSession(node, session);
       return;
     }
-    G.closeSessionChat();
     G.openSessionChat(node, session, opts);
   }
 

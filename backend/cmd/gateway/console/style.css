@@ -154,6 +154,15 @@ body {
 /* Pre-auth: the login screen replaces the whole chrome. body.login-mode hides
    every data-auth block; the login section itself is toggled by JS. */
 body.login-mode [data-auth] { display: none !important; }
+.snapshot-status {
+  display: flex; justify-content: center; align-items: center;
+  gap: 12px; padding: 10px 16px; background: var(--panel-2);
+  border-bottom: 1px solid var(--border); color: var(--fg);
+}
+body.login-mode .snapshot-status {
+  min-height: 100dvh; flex-direction: column; text-align: center;
+  background: var(--bg); border: 0;
+}
 
 /* ── Standalone login screen ─────────────────────────────────── */
 
@@ -2239,6 +2248,7 @@ body.sb-collapsed #sidebar-expand { display: inline-block !important; }
 .im-list-tools { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
 
 .im-search-wrap { position: relative; display: flex; }
+#session-options { display: none; }
 .im-search-ico {
   position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
   color: var(--fg-faint); pointer-events: none;
@@ -2507,6 +2517,11 @@ body.sb-collapsed #sidebar-expand { display: inline-block !important; }
   .im-list-head { padding: 0 2px 6px; }
   .im-list-title { font-size: 16px; }
   .im-list-tools { padding: 0 0 8px; }
+  .im-search-wrap { gap: 8px; }
+  .im-search-wrap .im-search { flex: 1 1 auto; min-width: 0; }
+  #session-options { display: inline-flex; flex-shrink: 0; min-height: 44px; }
+  .im-tools-row:not(.expanded) { display: none; }
+  .im-list .group-head { min-height: 44px; }
   .im-list-body { padding: 0; overflow: visible; }
 
   .view-sessions .session-card { padding: 11px 10px 11px 56px; }

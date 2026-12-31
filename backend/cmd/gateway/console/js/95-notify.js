@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   trackAttention: trackAttention,
@@ -11,6 +11,7 @@ Object.assign(G, {
   rememberPresence: rememberPresence,
   sendPresence: sendPresence,
   releasePresence: releasePresence,
+  forgetPresence: forgetPresence,
   authHeartbeat: authHeartbeat,
   urlBase64ToUint8Array: urlBase64ToUint8Array,
   setPushLabel: setPushLabel,
@@ -47,6 +48,7 @@ Object.assign(G, {
   notifyQuietRowsFromPolicy: notifyQuietRowsFromPolicy,
   notifyQuietRangeKey: notifyQuietRangeKey,
   notifyCollectQuietRows: notifyCollectQuietRows,
+  clearNotifyPolicy: clearNotifyPolicy,
   loadNotifyPolicy: loadNotifyPolicy,
   setNotifyStatus: setNotifyStatus,
   renderNotifyPolicy: renderNotifyPolicy,
@@ -81,6 +83,7 @@ Object.assign(G, {
   function trackAttention(nodes) {
     var current = {};
     var fresh = [];
+    var changed = false;
     (nodes || []).forEach(function (node) {
       if (node.stale) { return; }
       (node.sessions || []).forEach(function (session) {
@@ -88,7 +91,10 @@ Object.assign(G, {
         var key = G.attentionKey(node, session);
         current[key] = true;
         if (G.isWatching(node.node_id, session.session_id)) {
-          S.readAttention[key] = Date.now();
+          if (!S.readAttention[key] || Date.now() - S.readAttention[key] > 60000) {
+            S.readAttention[key] = Date.now();
+            changed = true;
+          }
           return;
         }
         if (!S.seenAttention[key]) { fresh.push({ node: node, session: session }); }
@@ -96,10 +102,10 @@ Object.assign(G, {
     });
     var seeded = S.attentionSeeded;
     Object.keys(S.readAttention).forEach(function (k) {
-      if (!current[k]) { delete S.readAttention[k]; }
+      if (!current[k]) { delete S.readAttention[k]; changed = true; }
     });
     // attentionKey 清理后落盘：服务端已消解的条目不留在存储里无限增长。
-    G.saveReadAttention();
+    if (changed) { G.saveReadAttention(); }
     S.seenAttention = current;
     S.attentionSeeded = true;
     if (!seeded) { return; }
@@ -162,14 +168,24 @@ Object.assign(G, {
   // (default 90s) expires — the classic "切后台后没有及时提醒" report.
   function releasePresence() {
     if (!Object.keys(S.presenceTargets).length) { return; }
-    var body = JSON.stringify({ all: true });
+    postRelease({ all: true });
+  }
+
+  function forgetPresence(nodeID, sessionID) {
+    var key = nodeID + "|" + sessionID;
+    if (!sessionID || !S.presenceTargets[key]) { return; }
+    delete S.presenceTargets[key];
+    postRelease({ node_id: nodeID, session_id: sessionID });
+  }
+
+  function postRelease(target) {
     try {
       fetch("/api/presence/release", {
         method: "POST",
         credentials: "same-origin",
         keepalive: true,
         headers: { "Content-Type": "application/json" },
-        body: body,
+        body: JSON.stringify(target),
       }).catch(function () {});
     } catch (e) { /* keepalive unsupported: the TTL still bounds the window */ }
   }
@@ -518,17 +534,26 @@ Object.assign(G, {
     var dot = S.el("notify-dirty-dot");
     var save = S.el("notify-save");
     var dirty = notifyPolicyIsDirty();
-    var blocked = !!S.notifyQuietError;
+    var blocked = !!(S.notifyQuietError || S.notifyCompletedError);
+    var busy = !!S.notifyPolicyLoading || S.notifyPolicySaving;
+    // 策略和 Bot 目标独立加载；只锁住会被策略响应覆盖的表单。
+    [S.el("notify-sec-global"), S.el("notify-sec-sessions")].forEach(function (section) {
+      section.hidden = !S.notifyPolicyLoaded;
+      section.inert = busy;
+    });
+    S.el("notify-reset").disabled = !S.notifyPolicyLoaded || busy;
     if (bar) {
       bar.classList.toggle("is-dirty", dirty || blocked);
       bar.classList.toggle("is-invalid", blocked);
     }
     if (dot) { dot.hidden = !(dirty || blocked); }
     if (text) {
-      if (!S.notifyPolicyLoaded && !S.notifyPolicyDraft) {
-        text.textContent = "策略尚未加载";
+      if (S.notifyPolicyLoading) {
+        text.textContent = "正在读取通知策略…";
+      } else if (!S.notifyPolicyLoaded) {
+        text.textContent = "策略尚未加载，请刷新重试";
       } else if (blocked) {
-        text.textContent = S.notifyQuietError;
+        text.textContent = S.notifyQuietError || S.notifyCompletedError;
       } else if (S.notifyPolicySaving) {
         text.textContent = "正在保存…";
       } else if (dirty) {
@@ -537,13 +562,16 @@ Object.assign(G, {
         text.textContent = "所有修改已保存";
       }
     }
-    if (save) { save.disabled = !dirty || blocked || S.notifyPolicySaving; }
+    if (save) { save.disabled = !dirty || blocked || busy; }
   }
 
   function notifyDiscardPolicyDraft() {
     if (!S.notifyPolicy) { return; }
     S.notifyPolicyDraft = cloneJSON(S.notifyPolicy);
+    S.notifyQuietTouched = false;
+    S.notifyQuietInvalidEl = null;
     notifySetQuietError("");
+    notifySetCompletedError("");
     notifyRefreshDirty();
   }
 
@@ -622,35 +650,63 @@ Object.assign(G, {
     return !error;
   }
 
+  function clearNotifyPolicy() {
+    S.notifyPolicy = S.notifyPolicyMeta = S.notifyPolicyDraft = null;
+    S.notifyPolicyLoaded = S.notifyPolicySaving = false;
+    S.notifyPolicyLoading = null;
+    S.notifyPolicyBaseline = "";
+    S.notifyQuietTouched = false;
+    S.notifyQuietInvalidEl = null;
+    S.notifySessionQuery = "";
+    S.notifySessionOnlyCustom = true;
+    S.el("notify-session-search").value = "";
+    ["notify-quiet-rows", "notify-kinds", "notify-channels", "notify-session-list"].forEach(function (id) {
+      S.el(id).replaceChildren();
+    });
+    var source = S.el("notify-policy-source");
+    source.hidden = true;
+    source.title = source.textContent = "";
+    notifySetQuietError("");
+    notifySetCompletedError("");
+    setNotifyStatus("");
+    notifyRefreshDirty();
+  }
+
+  function acceptNotifyPolicy(policy, meta) {
+    S.notifyPolicy = policy;
+    S.notifyPolicyMeta = meta || {};
+    S.notifyPolicyLoaded = true;
+    S.notifyPolicySaving = false;
+    S.notifyPolicyLoading = null;
+    S.notifyQuietTouched = false;
+    S.notifyQuietInvalidEl = null;
+    // 原生通知只需生效值；首次打开设置页时才复制草稿、计算基线并创建表单。
+    S.notifyPolicyDraft = null;
+    if (G.currentView() === "notifications") { renderNotifyPolicy(); }
+  }
+
   function loadNotifyPolicy(force) {
     if (S.notifyPolicyLoading) { return S.notifyPolicyLoading; }
-    if (S.notifyPolicyLoaded && !force) { return Promise.resolve(S.notifyPolicy); }
-    S.notifyPolicyLoading = G.apiJSON("/api/notify/policy").then(function (r) {
-      if (r.res.status === 401) { G.setAuthed(false); return S.notifyPolicy; }
+    if (S.notifyPolicySaving || (S.notifyPolicyLoaded && !force)) { return Promise.resolve(S.notifyPolicy); }
+    var signal = S.notifyRequests.signal;
+    S.notifyPolicyLoading = G.apiJSON("/api/notify/policy", { signal: signal }).then(function (r) {
+      if (signal.aborted) { return; }
       if (!r.res.ok || !r.body || !r.body.policy) {
         throw new Error("HTTP " + r.res.status + (r.body && r.body.error ? " " + r.body.error : ""));
       }
-      S.notifyPolicy = r.body.policy;
-      S.notifyPolicyMeta = r.body.meta || {};
-      S.notifyPolicyDraft = cloneJSON(S.notifyPolicy);
-      S.notifyPolicyBaseline = notifyCanonicalJSON(S.notifyPolicy);
-      S.notifyPolicyLoaded = true;
-      S.notifyPolicySaving = false;
-      S.notifyQuietTouched = false;
-      S.notifyQuietInvalidEl = null;
-      notifySetQuietError("");
-      renderNotifyPolicy();
+      acceptNotifyPolicy(r.body.policy, r.body.meta);
       return S.notifyPolicy;
     }).catch(function (err) {
+      if (signal.aborted) { return; }
+      S.notifyPolicyLoading = null;
       if (G.currentView() === "notifications") {
+        notifyRefreshDirty();
         G.notify("通知策略读取失败：" + (err && err.message ? err.message : err), "error");
       }
-      notifyRefreshDirty();
       return S.notifyPolicy;
     });
-    var pending = S.notifyPolicyLoading;
-    pending.finally(function () { if (S.notifyPolicyLoading === pending) { S.notifyPolicyLoading = null; } });
-    return pending;
+    if (G.currentView() === "notifications") { notifyRefreshDirty(); }
+    return S.notifyPolicyLoading;
   }
 
   function setNotifyStatus(text) {
@@ -661,7 +717,12 @@ Object.assign(G, {
   }
 
   function renderNotifyPolicy() {
-    if (!S.notifyPolicyDraft) { notifyRefreshDirty(); return; }
+    if (!S.notifyPolicyLoaded) { notifyRefreshDirty(); return; }
+    if (!S.notifyPolicyDraft) {
+      S.notifyPolicyDraft = cloneJSON(S.notifyPolicy);
+      S.notifyPolicyBaseline = notifyCanonicalJSON(S.notifyPolicy);
+      notifySetQuietError("");
+    }
     var global = S.notifyPolicyDraft.global || {};
     var enabled = S.el("notify-global-enabled");
     if (enabled) { enabled.checked = global.muted !== true; }
@@ -687,6 +748,7 @@ Object.assign(G, {
       source.hidden = false;
     }
     renderNotifyPolicyKinds();
+    G.renderNotifyIMKinds();
     renderNotifyPolicyChannels();
     renderNotifyPolicySessions();
     notifyRefreshDirty();
@@ -1023,7 +1085,7 @@ Object.assign(G, {
   }
 
   function saveNotifyPolicy() {
-    if (!S.notifyPolicyDraft || !S.notifyPolicyLoaded || S.notifyPolicySaving) { return; }
+    if (!S.notifyPolicyDraft || S.notifyPolicyLoading || S.notifyPolicySaving) { return; }
     if (!notifyCollectQuietRows(true)) {
       if (S.notifyQuietInvalidEl) { S.notifyQuietInvalidEl.focus(); }
       return;
@@ -1042,33 +1104,22 @@ Object.assign(G, {
     S.notifyPolicySaving = true;
     notifyRefreshDirty();
     setNotifyStatus("保存中…");
+    var signal = S.notifyRequests.signal;
     G.apiJSON("/api/notify/policy", {
       method: "PUT",
+      signal: signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }).then(function (r) {
-      if (r.res.status === 401) {
-        S.notifyPolicySaving = false;
-        setNotifyStatus("");
-        G.setAuthed(false);
-        return;
-      }
-      if (!r.res.ok) {
+      if (signal.aborted) { return; }
+      if (!r.res.ok || !r.body || !r.body.policy) {
         throw new Error((r.body && r.body.error) || ("HTTP " + r.res.status));
       }
-      S.notifyPolicy = r.body.policy;
-      S.notifyPolicyMeta = r.body.meta || S.notifyPolicyMeta;
-      S.notifyPolicyDraft = cloneJSON(S.notifyPolicy);
-      S.notifyPolicyBaseline = notifyCanonicalJSON(S.notifyPolicy);
-      S.notifyPolicyLoaded = true;
-      S.notifyPolicySaving = false;
-      S.notifyQuietTouched = false;
-      S.notifyQuietInvalidEl = null;
-      notifySetQuietError("");
       setNotifyStatus("");
-      renderNotifyPolicy();
+      acceptNotifyPolicy(r.body.policy, r.body.meta || S.notifyPolicyMeta);
       G.notify("通知策略已保存并立即生效", "ok");
     }).catch(function (err) {
+      if (signal.aborted) { return; }
       S.notifyPolicySaving = false;
       setNotifyStatus("");
       notifyRefreshDirty();

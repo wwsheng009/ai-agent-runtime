@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
   /* ─────────────────────── boot ──────────────────────────────── */
 
@@ -24,7 +24,7 @@ import { S, G } from "./runtime.js?v=105";
     window.addEventListener("load", function () {
       // ?v= is bumped with CACHE in sw.js on every release so CDN edges do not
       // keep serving an old worker script.
-      navigator.serviceWorker.register("./sw.js?v=105").catch(function () {});
+      navigator.serviceWorker.register("./sw.js?v=106").catch(function () {});
     });
   }
 
@@ -33,16 +33,9 @@ import { S, G } from "./runtime.js?v=105";
   G.syncFilterControls();
   G.syncTailToggle();
   G.syncMdToggle();
+  G.syncSubagentToggle();
   G.applyHashParams();
-  G.applyRoute();
-  // Probe once for an existing owner session; only fetch the device list when
-  // the probe authenticated, so a fresh visitor emits a single 401 (the
-  // probe itself) in the console instead of two.
-  G.loadNodes().then(function () {
-    if (S.authedState) {
-      G.loadDevices();
-      G.loadNotifyPolicy();
-    }
-  });
+  // 直达子页面和手动登录共用首份快照初始化，确认登录后再启动视图请求。
+  G.loadNodes();
   G.renderInstallHint();
   G.refreshPushState();

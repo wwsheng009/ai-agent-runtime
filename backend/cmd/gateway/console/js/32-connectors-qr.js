@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   connectorHasQRAction: connectorHasQRAction,
@@ -21,8 +21,6 @@ Object.assign(G, {
   closeConnectorQRDialog: closeConnectorQRDialog,
   connectorGenerateID: connectorGenerateID,
   startConnectorQRFromEditor: startConnectorQRFromEditor,
-  setConnBanner: setConnBanner,
-  subscribeEvents: subscribeEvents,
 });
 
   /* ──────────── connectors: QR login (start_login → poll → refill) ─────────── */
@@ -368,62 +366,5 @@ Object.assign(G, {
     }).catch(function (err) {
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "创建连接器"; }
       if (errBox) { errBox.hidden = false; errBox.textContent = "创建失败：" + (err && err.message ? err.message : err); }
-    });
-  }
-
-  S.eventsSubscribed = false;
-  S.lastEventAt = 0;
-  S.sseDropped = false;
-
-  // Visible connection state: a banner + the topbar chip tint. EventSource
-  // reconnects on its own; we only surface it and re-sync on reopen.
-  function setConnBanner(lost) {
-    var banner = S.el("conn-banner");
-    if (banner) { banner.hidden = !lost; }
-    var chip = S.el("conn-chip");
-    if (chip) { chip.classList.toggle("conn-lost", lost); }
-  }
-
-  function subscribeEvents() {
-    if (S.eventsSubscribed || typeof EventSource !== "function") { return; }
-    S.eventsSubscribed = true;
-    var source = new EventSource("/api/events");
-    source.addEventListener("open", function () {
-      S.lastEventAt = Date.now();
-      setConnBanner(false);
-      // A reopen after a drop can hide missed registry changes; re-align once.
-      if (S.sseDropped) { S.sseDropped = false; G.loadNodes(); }
-    });
-    source.addEventListener("nodes", function (event) {
-      S.lastEventAt = Date.now();
-      try {
-        var payload = JSON.parse(event.data);
-        S.lastNodes = (payload && payload.nodes) || [];
-        G.renderAll(S.lastNodes);
-        if (G.currentView() === "connectors" && S.connectorGatewaySettled) {
-          G.refreshConnectorNodes(false);
-        }
-        // 挂载登记随节点注册/断连变化；只在该视图打开时才多拉一次。
-        if (G.currentView() === "mcp") { G.loadMounts(); }
-        if (G.currentView() === "logs") { G.loadMounts().then(G.populateLogSlugOptions); }
-      } catch (err) { /* ignore malformed frame */ }
-    });
-    source.addEventListener("session", function (event) {
-      S.lastEventAt = Date.now();
-      try {
-        var payload = JSON.parse(event.data);
-        if (payload) { G.patchSession(payload.node_id, payload.session); }
-      } catch (err) { /* ignore malformed frame */ }
-    });
-    source.addEventListener("session-event", function (event) {
-      S.lastEventAt = Date.now();
-      try { G.pushStripEvent(JSON.parse(event.data)); } catch (err) { /* ignore */ }
-    });
-    source.addEventListener("error", function () {
-      S.sseDropped = true;
-      setConnBanner(true);
-      // SSE 断开也可能是 owner 会话过期（/api/events 受 RequireSession 保护）。
-      // 心跳会用一个轻量管理面请求复检，命中 401 就把用户送回登录页。
-      G.authHeartbeat();
     });
   }

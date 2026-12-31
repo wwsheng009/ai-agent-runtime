@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   chatRefreshToolToggles: chatRefreshToolToggles,
@@ -222,20 +222,20 @@ Object.assign(G, {
     st.pending = st.pending.filter(function (text) { return !seen[chatNormalize(text)]; });
   }
 
-  function closeSessionChat() {
+  function closeSessionChat(opts) {
     var st = S.chatState;
     if (!st) { return; }
+    G.saveChatDraft();
     G.closeSessionMenus(false);
     // 先断流再清状态：否则关闭过程中的帧会写进正在被清空的 DOM。
     chatDisconnect();
     S.chatState = null;
     G.chatRenderInteractive();
     G.chatUpdateNextPending();
-    delete S.presenceTargets[st.node.node_id + "|" + st.session.session_id];
-    G.sendPresence();
+    G.forgetPresence(st.node.node_id, st.session.session_id);
     var host = S.el("chat-list");
     if (host) { host.innerHTML = ""; }
-    G.imCloseChatPanel();
+    if (!opts || !opts.switching) { G.imCloseChatPanel(); }
   }
 
   // ── 实时面：SSE 增量 ────────────────────────────────────────
@@ -525,12 +525,16 @@ Object.assign(G, {
   function chatAdoptSession(newID) {
     var st = S.chatState;
     if (!st || !newID || newID === st.session.session_id) { return; }
-    delete S.presenceTargets[st.node.node_id + "|" + st.session.session_id];
+    G.saveChatDraft();
+    G.forgetPresence(st.node.node_id, st.session.session_id);
     var next = null;
     (st.node.sessions || []).forEach(function (s) {
       if (s && s.session_id === newID) { next = s; }
     });
     st.session = next || { session_id: newID, title: newID };
+    st.sending = false;
+    G.restoreChatDraft();
+    G.syncImActiveCard();
     G.setText(S.el("chat-modal-title"), G.sessionLabelOf(st.session));
     G.setText(S.el("chat-modal-sub"),
       G.nodeDisplayName(st.node) + " · " + (st.node.kind || "agent") +
@@ -650,6 +654,11 @@ Object.assign(G, {
       G.chatShowHint("该节点未开启输入通道。");
       return;
     }
+    var draft = G.saveChatDraft();
+    var key = st.node.node_id + "|" + st.session.session_id;
+    function stillCurrent() {
+      return S.chatState === st && key === st.node.node_id + "|" + st.session.session_id;
+    }
     st.sending = true;
     G.chatSetSending(true);
     G.chatShowHint("发送中…");
@@ -663,23 +672,31 @@ Object.assign(G, {
         if (!body || body.status !== "queued") {
           throw new Error((body && body.reason) || (body && body.status) || "发送被拒绝");
         }
-        if (S.chatState !== st) { return; }
+        if (S.chatDrafts.get(key) === draft) {
+          S.chatDrafts.delete(key);
+          var active = S.chatState;
+          if (active && key === active.node.node_id + "|" + active.session.session_id &&
+              input.value === draft.text) {
+            input.value = "";
+            G.chatAutoGrow();
+            G.chatSyncComposer();
+          }
+        }
+        if (!stillCurrent()) { return; }
         // 乐观回显：服务端 screen 里出现同文本 user 行时由 chatConfirmPending 释放。
         st.pending.push(text);
-        if (input) { input.value = ""; G.chatAutoGrow(); }
         G.chatShowHint("");
         G.chatSetSending(false);
         G.chatRender();
         chatScrollToBottom(true);
       });
     }).catch(function (err) {
-      if (S.chatState !== st) { return; }
+      if (!stillCurrent()) { return; }
       G.notify("发送失败：" + (err && err.message ? err.message : err), "error");
       G.chatShowHint("发送失败，可重试（草稿已保留）。");
       G.chatSetSending(false);
     }).finally(function () {
-      if (S.chatState !== st) { return; }
-      st.sending = false;
+      if (!stillCurrent()) { return; }
       G.chatSetSending(false);
     });
   }
@@ -696,5 +713,4 @@ Object.assign(G, {
     }
     chatConnect();
     G.chatFetchScreen();
-    G.sendPresence();
   });

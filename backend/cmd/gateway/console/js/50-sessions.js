@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   announceAttentionChange: announceAttentionChange,
@@ -54,13 +54,43 @@ Object.assign(G, {
     }, 1500);
   }
 
-  function updateStats(nodes) {
+  function runningSession(s) {
+    return !isSubagentSession(s) && (s.busy || isActiveSessionState(s.state));
+  }
+
+  function updateStats(nodes, inbox) {
+    var dashboard = G.currentView() === "dashboard";
     var live = 0, offline = 0, active = 0;
     (nodes || []).forEach(function (node) {
-      if (node.stale) { offline++; } else { live++; active += (node.sessions || []).length; }
+      if (node.stale) { offline++; return; }
+      live++;
+      if (!dashboard) { return; }
+      (node.sessions || []).forEach(function (s) { if (runningSession(s)) { active++; } });
     });
-    var attention = G.inboxItems(nodes).length;
+    var attention = (inbox || G.inboxItems(nodes)).length;
     announceAttentionChange(attention);
+    if (dashboard) { updateDashboardStats(live, offline, active, attention); }
+    var badge = S.el("nav-badge-sessions");
+    if (badge) {
+      badge.textContent = attention ? String(attention) : "";
+      badge.hidden = !attention;
+      badge.title = attention ? attention + " 项待处理" : "";
+    }
+    var navSessions = document.querySelector('.nav-item[data-view="sessions"]');
+    if (navSessions) {
+      navSessions.setAttribute("aria-label", attention ? "会话，" + attention + " 项待处理" : "会话");
+    }
+    var chip = S.el("conn-chip");
+    if (chip) {
+      var chipText = live ? live + " 个节点在线" : "无节点在线";
+      if (chip.textContent === chipText) { return; }
+      chip.innerHTML = '<span class="dot ' + (live ? "live" : "offline") + '"></span>' +
+        '<span class="conn-text"></span>';
+      chip.querySelector(".conn-text").textContent = chipText;
+    }
+  }
+
+  function updateDashboardStats(live, offline, active, attention) {
     S.el("stat-online").textContent = String(live);
     S.el("stat-offline").textContent = String(offline);
     S.el("stat-sessions").textContent = String(active);
@@ -75,23 +105,6 @@ Object.assign(G, {
       } else {
         attentionCard.removeAttribute("href");
       }
-    }
-    var badge = S.el("nav-badge-sessions");
-    if (badge) {
-      badge.textContent = attention ? String(attention) : "";
-      badge.hidden = !attention;
-      badge.title = attention ? attention + " 项待处理" : "";
-    }
-    var navSessions = document.querySelector('.nav-item[data-view="sessions"]');
-    if (navSessions) {
-      navSessions.setAttribute("aria-label", attention ? "会话，" + attention + " 项待处理" : "会话");
-    }
-    var chip = S.el("conn-chip");
-    if (chip) {
-      var chipText = live ? live + " 个节点在线" : "无节点在线";
-      chip.innerHTML = '<span class="dot ' + (live ? "live" : "offline") + '"></span>' +
-        '<span class="conn-text"></span>';
-      chip.querySelector(".conn-text").textContent = chipText;
     }
   }
 
@@ -109,11 +122,11 @@ Object.assign(G, {
     var visibleParents = {};
     var childrenByParent = {};
     items.forEach(function (item) {
-      if (!isSubagentSession(item.session)) { visibleParents[item.session.session_id] = true; }
+      if (!isSubagentSession(item.session)) { visibleParents[item.node.node_id + "|" + item.session.session_id] = true; }
     });
     items.forEach(function (item) {
       if (!isSubagentSession(item.session)) { return; }
-      var pid = item.session.parent.parent_session_id;
+      var pid = item.node.node_id + "|" + item.session.parent.parent_session_id;
       if (!visibleParents[pid]) { return; }
       (childrenByParent[pid] = childrenByParent[pid] || []).push(item);
     });
@@ -121,8 +134,8 @@ Object.assign(G, {
     items.forEach(function (item) {
       if (isSubagentSession(item.session)) { return; }
       out.push(item);
-      var kids = childrenByParent[item.session.session_id];
-      if (kids && kids.length) { out = out.concat(kids); }
+      var kids = childrenByParent[item.node.node_id + "|" + item.session.session_id];
+      if (kids) { kids.forEach(function (kid) { out.push(kid); }); }
     });
     return out;
   }
@@ -166,7 +179,7 @@ Object.assign(G, {
     if (S.sessionFilterKind === "attention" &&
         (item.node.stale || !G.isActionableAttention(s.attention) ||
          S.readAttention[G.attentionKey(item.node, s)])) { return false; }
-    if (S.sessionFilterKind === "running" && (item.node.stale || !(s.busy || isActiveSessionState(s.state)))) { return false; }
+    if (S.sessionFilterKind === "running" && (item.node.stale || !runningSession(s))) { return false; }
     if (S.sessionFilterKind === "offline" && !item.node.stale) { return false; }
     if (S.sessionFilterText) {
       var q = S.sessionFilterText.toLowerCase();
@@ -232,7 +245,8 @@ Object.assign(G, {
     form.addEventListener("click", function (e) { e.stopPropagation(); });
     form.addEventListener("submit", function (e) {
       e.preventDefault();
-      var text = (input.value || "").trim();
+      var submitted = input.value;
+      var text = submitted.trim();
       if (!text || busy) { return; }
       if (node.stale) {
         G.notify("节点「" + G.nodeDisplayName(node) + "」离线，无法回复。", "error");
@@ -253,7 +267,7 @@ Object.assign(G, {
           }
           if (body && body.status === "queued") {
             G.notify("已发送到会话：" + G.sessionLabelOf(session), "ok");
-            input.value = "";
+            if (input.value === submitted) { input.value = ""; }
             autoGrow();
             hint.hidden = true;
             hint.textContent = "";
@@ -271,6 +285,7 @@ Object.assign(G, {
     });
     // Enter submits; Shift+Enter inserts a newline (textarea default).
     input.addEventListener("keydown", function (e) {
+      if (e.isComposing || e.keyCode === 229) { return; }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         form.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -333,7 +348,7 @@ Object.assign(G, {
   // Reflect the current filter/sort on the static controls (boot restore,
   // deep links and programmatic changes share one path).
   function syncFilterControls() {
-    document.querySelectorAll(".seg-btn").forEach(function (b) {
+    document.querySelectorAll("[data-sfilter]").forEach(function (b) {
       var on = b.getAttribute("data-sfilter") === S.sessionFilterKind;
       b.classList.toggle("active", on);
       // These are toggle buttons in a group, not tabs: aria-pressed (not
@@ -396,11 +411,13 @@ Object.assign(G, {
     var parts = items.map(function (item) {
       var s = item.session;
       return [
-        item.node.node_id, item.node.stale ? 1 : 0, (item.node.capabilities || []).join(","),
+        item.node.node_id, item.node.name, item.node.kind, item.node.stale ? 1 : 0,
+        (item.node.capabilities || []).join(","), (item.node.routes || []).join(","),
         s.session_id, s.title || "", s.state || "", s.attention || "", s.busy ? 1 : 0,
         s.status_text || "", s.status_started_at || "", s.status_tail || "", s.updated_at || "",
         s.preview || "", s.last_message_role || "", s.last_message || "",
-        s.parent ? (s.parent.agent_id || "") : "",
+        s.synced_at, s.launch_command, s.mesh_window,
+        s.parent && s.parent.parent_session_id, s.parent && s.parent.agent_id, s.parent && s.parent.agent_type,
       ].join("\u0001");
     });
     // tailEnabled participates: toggling the live-output switch must rebuild
@@ -467,23 +484,24 @@ Object.assign(G, {
     document.querySelectorAll(".s-status-elapsed[data-started]").forEach(function (node) {
       var started = Date.parse(node.getAttribute("data-started"));
       if (isNaN(started)) { return; }
-      node.textContent = "· " + formatStatusElapsed(now - started);
+      G.setText(node, "· " + formatStatusElapsed(now - started));
     });
   }
   // Local 5s tick: elapsed clocks + relative labels (内容/同步/心跳) keep
   // advancing even when no SSE frame arrives.
   function refreshRelativeTimes() {
-    document.querySelectorAll("[data-rel-ts]").forEach(function (node) {
+    document.querySelectorAll(".view:not([hidden]) [data-rel-ts], #event-strip [data-rel-ts]").forEach(function (node) {
       var ms = parseInt(node.getAttribute("data-rel-ts"), 10);
       if (!ms) { return; }
       var prefix = node.getAttribute("data-rel-prefix") || "";
-      node.textContent = prefix + G.timeAgo(ms);
+      G.setText(node, prefix + G.timeAgo(ms));
       var staleMs = parseInt(node.getAttribute("data-rel-stale-ms") || "0", 10);
       node.classList.toggle("age-stale", !!(staleMs && Date.now() - ms > staleMs));
     });
   }
   setInterval(function () {
-    refreshStatusElapsed();
+    if (!S.authedState || document.hidden) { return; }
+    if (G.currentView() === "sessions") { refreshStatusElapsed(); }
     refreshRelativeTimes();
     G.pruneStripEvents();
   }, 5000);

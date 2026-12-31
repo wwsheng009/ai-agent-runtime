@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   doLogout: doLogout,
@@ -60,9 +60,7 @@ Object.assign(G, {
         window.location.assign(next);
         return;
       }
-      G.applyRoute();
-      G.loadNodes();
-      G.loadDevices();
+      return G.loadNodes();
     }).catch(function () {
       fail("登录失败：无法连接网关，请确认服务正在运行");
     });
@@ -116,7 +114,7 @@ Object.assign(G, {
   S.logSlugEl = S.el("log-slug");
   if (S.logSlugEl) {
     S.logSlugEl.addEventListener("change", function () {
-      if (S.logTab === "mounts") { G.loadMountLogs(); }
+      if (S.logTab === "mounts") { G.refreshLogs(); }
     });
   }
   S.logStatusEl = S.el("log-status");
@@ -128,7 +126,7 @@ Object.assign(G, {
   S.logTypeEl = S.el("log-type");
   if (S.logTypeEl) {
     S.logTypeEl.addEventListener("change", function () {
-      if (S.logTab === "audit") { G.loadAuditLogs(); }
+      if (S.logTab === "audit") { G.refreshLogs(); }
     });
   }
   S.logQueryEl = S.el("log-query");
@@ -137,7 +135,7 @@ Object.assign(G, {
     S.logQueryEl.addEventListener("input", function () {
       clearTimeout(logQueryTimer);
       logQueryTimer = setTimeout(function () {
-        if (S.logTab === "audit") { G.loadAuditLogs(); }
+        if (S.logTab === "audit") { G.refreshLogs(); }
       }, 300);
     });
   }
@@ -299,10 +297,22 @@ Object.assign(G, {
 
   // Mobile sidebar
   S.el("nav-toggle").addEventListener("click", function () {
-    S.el("sidebar").classList.add("open");
+    var sidebar = S.el("sidebar");
+    sidebar.inert = false;
+    sidebar.classList.add("open");
+    this.setAttribute("aria-expanded", "true");
+    document.querySelector(".workspace-main").inert = true;
     S.el("sidebar-scrim").hidden = false;
+    sidebar.querySelector(".nav-item.active").focus();
   });
   S.el("sidebar-scrim").addEventListener("click", G.closeSidebar);
+  S.el("nav").addEventListener("click", function (e) {
+    // 重复点击当前链接不会触发 hashchange，也应能收起导航。
+    if (e.target.closest(".nav-item") && G.isMobileViewport()) { G.closeSidebar(); }
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !S.el("sidebar-scrim").hidden) { G.closeSidebar(); }
+  });
 
   // Desktop collapse: icon rail, persisted across sessions.
   try {
@@ -318,11 +328,16 @@ Object.assign(G, {
   S.el("sidebar-expand").addEventListener("click", function () { setCollapsed(false); });
 
   // Session filters
+  S.el("session-options").addEventListener("click", function () {
+    var expanded = S.el("session-tools").classList.toggle("expanded");
+    this.setAttribute("aria-expanded", String(expanded));
+    this.textContent = expanded ? "收起设置" : "显示设置";
+  });
   S.el("session-filter").addEventListener("input", function (e) {
     S.sessionFilterText = e.target.value.trim();
     G.renderSessionTable(S.lastNodes);
   });
-  document.querySelectorAll(".seg-btn").forEach(function (btn) {
+  document.querySelectorAll("[data-sfilter]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       S.sessionFilterKind = btn.getAttribute("data-sfilter");
       G.syncFilterControls();
@@ -370,8 +385,6 @@ Object.assign(G, {
       G.renderSessionTable(S.lastNodes);
     });
   }
-  syncSubagentToggle();
-
   // 消息 Markdown 渲染开关（持久化，默认开，见 renderMarkdown）：关闭回落纯文本。
   function syncMdToggle() {
     var btn = S.el("md-toggle");
@@ -396,6 +409,8 @@ Object.assign(G, {
   // c/o/a act on the focused card (站内会话 / 原版 Web / 审批·回答).
   // Session-level management actions live in the right-hand chat header.
   document.addEventListener("keydown", function (e) {
+    if (!S.authedState || G.currentView() !== "sessions" || !S.el("sidebar-scrim").hidden ||
+        e.isComposing || e.keyCode === 229) { return; }
     // 任一模态打开时不接管快捷键：会话面板里有输入框与滚动区，全局的 "/" 聚焦、
     // ↑/↓ 走卡片在这里都不该生效（另一条 typing 守卫只挡输入类元素）。
     if (G.imChatPageOpen() || G.modalIsOpen("session-modal") ||
@@ -669,11 +684,13 @@ Object.assign(G, {
       });
     }
     S.el("chat-input").addEventListener("input", function () {
+      G.saveChatDraft();
       G.chatAutoGrow();
       G.chatSyncSendState();
     });
     // Enter 发送 / Shift+Enter 换行（与卡片回复表单一致）。
     S.el("chat-input").addEventListener("keydown", function (e) {
+      if (e.isComposing || e.keyCode === 229) { return; }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         G.chatSend();
@@ -749,7 +766,7 @@ Object.assign(G, {
     });
     // 系统/手势返回：会话流页回退时收起面板（浏览器已经回退了那条记录）。
     window.addEventListener("popstate", function () {
-      if (!G.imChatIsOpen()) { return; }
+      if (!S.imChatHistoryPushed || !G.imChatIsOpen()) { return; }
       S.imSuppressHistoryBack = true;
       G.closeSessionChat();
       S.imSuppressHistoryBack = false;
@@ -759,8 +776,8 @@ Object.assign(G, {
     if (window.matchMedia) {
       var imMq = window.matchMedia("(max-width: 860px)");
       var onImMq = function () {
-        if (imMq.matches) { return; }
-        document.body.classList.remove("im-chat-open");
+        G.closeSidebar();
+        document.body.classList.toggle("im-chat-open", imMq.matches && G.imChatIsOpen());
       };
       if (imMq.addEventListener) { imMq.addEventListener("change", onImMq); }
     }
@@ -824,6 +841,10 @@ Object.assign(G, {
     var q = h.indexOf("?");
     if (q === -1) { return; }
     var params = new URLSearchParams(h.slice(q + 1));
+    if (params.get("attention") || params.get("running")) {
+      S.sessionFilterText = "";
+      S.el("session-filter").value = "";
+    }
     if (params.get("attention")) {
       S.sessionFilterKind = "attention";
       G.syncFilterControls();
@@ -839,6 +860,5 @@ Object.assign(G, {
     var sessionParam = params.get("session") || "";
     if (sessionParam) {
       S.pendingLocate = { nodeID: nodeParam, sessionID: sessionParam };
-      if (S.authedState) { G.flushPendingLocate(); }
     }
   }

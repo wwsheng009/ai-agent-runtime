@@ -3,7 +3,7 @@
 // 共享面：S = 可变状态（原单文件闭包里的顶层 var），G = 函数注册表（原顶层 function）。
 // 本模块只依赖 ./runtime.js，不 import 其它功能模块——模块求值顺序 = 入口 import 顺序，
 // 与原单文件的顶层语句顺序一致。
-import { S, G } from "./runtime.js?v=105";
+import { S, G } from "./runtime.js?v=106";
 
 Object.assign(G, {
   escapeHTML: escapeHTML,
@@ -228,7 +228,8 @@ Object.assign(G, {
       node.innerHTML = renderMarkdown(src);
     } else {
       node.classList.remove("md");
-      setText(node, src);
+      // 即使纯文本恰好等于富文本的 textContent，也必须移除原来的段落和链接。
+      node.textContent = src;
     }
   }
 
@@ -399,8 +400,9 @@ Object.assign(G, {
   // nodes are moved (never re-created) into place. Element identity — and with
   // it scroll position, text selection, focus and listeners — is preserved.
   function reconcileChildren(host, desired) {
+    var keep = new Set(desired);
     Array.prototype.slice.call(host.children).forEach(function (child) {
-      if (desired.indexOf(child) === -1) { child.remove(); }
+      if (!keep.has(child)) { child.remove(); }
     });
     var refNode = host.firstChild;
     desired.forEach(function (child) {
@@ -426,18 +428,24 @@ Object.assign(G, {
     var key = "c:" + item.node.node_id + "|" + item.session.session_id;
     var kind = G.isSubagentSession(item.session) ? "child" : "card";
     var rowEl = S.sessionRowEls[key];
-    if (rowEl && rowEl.__kind === kind) {
-      if (kind === "card") { updateSessionCard(rowEl, item); }
-      else { G.updateSubagentRow(rowEl, item); }
+    if (!rowEl || rowEl.__kind !== kind) {
+      rowEl = kind === "child" ? G.createSubagentRow() : createSessionCard();
+      rowEl.setAttribute("data-rkey", key);
+      rowEl.__kind = kind;
+      S.sessionRowEls[key] = rowEl;
+    }
+    // patchSession 只替换有变化的 session；完整快照会替换 node。
+    // 排序、分组及高亮在行外同步，无须重新写入其它行的 DOM。
+    var prev = rowEl.__item;
+    if (prev && prev.node === item.node && prev.session === item.session &&
+        rowEl.__markdown === S.mdEnabled && rowEl.__tail === S.tailEnabled) {
       return rowEl;
     }
-    var created = kind === "child" ? G.createSubagentRow() : createSessionCard();
-    created.setAttribute("data-rkey", key);
-    created.__kind = kind;
-    S.sessionRowEls[key] = created;
-    if (kind === "card") { updateSessionCard(created, item); }
-    else { G.updateSubagentRow(created, item); }
-    return created;
+    if (kind === "card") { updateSessionCard(rowEl, item); }
+    else { G.updateSubagentRow(rowEl, item); }
+    rowEl.__markdown = S.mdEnabled;
+    rowEl.__tail = S.tailEnabled;
+    return rowEl;
   }
 
   function ensureSessionGroup(node) {
@@ -474,26 +482,25 @@ Object.assign(G, {
     // 子代理行跟随父会话：先按可见父行重排（孤儿子行直接丢弃），节点分组只按
     // 顶层会话计数，避免"1 个父 + N 个子"把节点误判成多会话分组。
     items = G.orderSessionsWithChildren(items);
-    var nodeCounts = {};
+    var byNode = new Map();
     items.forEach(function (item) {
-      if (G.isSubagentSession(item.session)) { return; }
-      var k = item.node.node_id;
-      nodeCounts[k] = (nodeCounts[k] || 0) + 1;
+      var key = item.node.node_id;
+      if (!byNode.has(key)) { byNode.set(key, { items: [], parents: 0 }); }
+      var bucket = byNode.get(key);
+      bucket.items.push(item);
+      if (!G.isSubagentSession(item.session)) { bucket.parents++; }
     });
-    var renderedNodes = {};
     var desired = [];
-    items.forEach(function (item) {
-      var nodeID = item.node.node_id;
-      if (renderedNodes[nodeID]) { return; }
-      renderedNodes[nodeID] = true;
-      var nodeItems = items.filter(function (it) { return it.node.node_id === nodeID; });
-      if (nodeCounts[nodeID] > 1) {
+    byNode.forEach(function (bucket) {
+      var nodeItems = bucket.items;
+      if (bucket.parents > 1) {
         // Grouped nodes: reconcile the rows inside the group body first, then
         // the group itself at board level — a row that flips between flat and
         // grouped moves parent without losing DOM identity.
-        var group = ensureSessionGroup(item.node);
+        var node = nodeItems[0].node;
+        var group = ensureSessionGroup(node);
         reconcileChildren(group.querySelector(".group-body"), nodeItems.map(ensureSessionRow));
-        updateSessionGroup(group, item.node, nodeItems);
+        updateSessionGroup(group, node, nodeItems);
         desired.push(group);
         return;
       }
@@ -503,7 +510,6 @@ Object.assign(G, {
     pruneSessionRowEls();
     G.restoreSessionDrafts(host);
     G.syncImActiveCard();
-    if (G.currentView() === "sessions") { setTimeout(G.autoSelectFirstSession, 0); }
     if (!S.sessionsScrollRestored) {
       S.sessionsScrollRestored = true;
       setTimeout(G.restoreSessionsScroll, 0);
