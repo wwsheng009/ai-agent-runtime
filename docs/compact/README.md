@@ -2,7 +2,7 @@
 
 ## 目标
 
-`ai-agent-runtime` 根据模型能力和会话历史决定何时压缩。前四种模式可配置到模型，`handoff` 仅用于手动命令和会话 API。
+`ai-agent-runtime` 根据模型能力和会话历史决定何时压缩。前五种模式可配置到模型，`handoff` 仅用于手动命令和会话 API。
 
 | 模式 | 名称 | 如何缩短上下文 |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | `summary` | 模型摘要压缩 | 通过普通模型接口（Codex 的 `/responses`）请求摘要，客户端重建历史；不是离线运行 |
 | `native` | 原生协议压缩 | 调用供应商的专用接口（Codex 的 `/responses/compact`），回放返回的压缩状态 |
 | `deterministic` | 本地规则摘要 | 不请求模型，按规则提取要点并替换当前上下文 |
+| `custom` | 自定义文件交接 | 以普通对话生成交接文档，按续接提示词读取文件；Codex 是否保留线程和预算内的用户意图由 `compact_session_strategy` 决定 |
 | `handoff` | 新会话交接文本 | 从可读对话生成纯文本，不请求模型、不替换历史、不新建会话 |
 
 升级时请将 `auto_compact_mode`、命令和 API 中的旧值 `local` 改为 `summary`，`remote` 改为 `native`。能力开关 `supports_remote_compact` 的名称不变。
@@ -87,6 +88,7 @@
 - `auto_compact_round_limit`
 - `auto_compact_round_mode`
 - `auto_compact_mode`
+- `compact_session_strategy`（仅 Codex）
 - `supports_remote_compact`
 
 示例：
@@ -138,14 +140,16 @@ providers:
 
 | `auto_compact_round_mode` | 当前窗口的计数单位 | 示例（上限 80） |
 | --- | --- | --- |
-| `turn`（默认） | 发给模型的 `user` 消息数 + 已提交的助手消息数。以 `user` 发送的上下文和摘要也计入。仅含工具调用的助手消息算 1 条；工具结果不计 | `[3+2] 5/80 turn` |
-| `request` | 当前 provider/model 成功的用户请求数 + 助手续请求数。传输重试、流片段、失败调用和内部摘要不另计 | `[1+1] 2/80 req` |
+| `turn`（默认） | 同一次模型输入中的 `user` 消息数 + `assistant` 消息数。以 `user` 发送的上下文和摘要也计入。仅含工具调用的助手消息算 1 条；工具结果不计 | `[3+1] 4/80 turn` |
+| `request` | 当前 provider/model 成功完成的业务请求数。传输重试、流片段、失败调用和内部摘要不另计。括号仍表示消息数 | `[3+1] msg 2/80 req` |
 
-例如一次提交 2 条提问，再注入 1 条包含 `AGENTS.md` 和环境信息的 `user` 消息。助手用一条消息调用两个工具，收到结果后再回复一次，即为表中两种读数。注入消息不是一次用户提交，不增加 `req`。状态栏只显示当前模式；空间不足或旧记录拆分未知时只显示总数。这不是上游配额。
+例如一次提交 2 条提问，再注入 1 条包含 `AGENTS.md` 和环境信息的 `user` 消息。助手用一条消息调用两个工具，收到结果后发出第二次请求，即为表中两种读数。第二次请求生成的回复尚未作为输入发出，不增加右侧数字。本地追加的待发消息也不计。空间不足时只显示总数。
 
-`turn` 看当前完整请求视图，不把历次请求相加。相同上下文随工具续请求重发仍只算 1 条；同一消息中的多个内容块也只算 1 条。`system`、`developer` 消息及仅因协议转换而包装成 `user` 的工具结果不计。
+状态栏读取最近一次业务请求的输入快照，不把历次请求相加。相同上下文随工具续请求重发仍只算 1 条；同一消息中的多个内容块也只算 1 条。`system`、`developer` 消息及仅因协议转换而包装成 `user` 的工具结果不计。压缩触发判断则在发送前检查即将发送的窗口。
 
-切换模型只换请求计数桶。**会话压缩提交**才开启新窗口：所有模型的旧桶一起失效，`turn` 按新请求视图重算。即使重算后已达上限，也不会仅因重新注入上下文或摘要而再次压缩。若用户请求在旧窗口已成功，新窗口的第一次工具续接是 `[0+1] 1/80 req`，不能因保留用户原文再加 1。SQLite 恢复读取当前窗口，不扫描旧日志累计。详见[窗口计数与双模型验证](../plan/aicli-request-progress-20261229.md)。
+Codex 用户可以用 `/status` 查看当前窗口、当前模型最近一次成功请求的明细，即使未配置轮数上限也可查看。`Logical history` 是协议转换前的消息数；`Full input` 是转换后的完整输入，工具调用、工具结果和推理项分别计数。账本、团队摘要和知识检索等宿主资料标为参考输入，不算助手正文或新的用户提交。WebSocket 增量帧的项数和字节数单列，不与完整输入相加。底栏只显示简要进度。
+
+切换模型时读取该模型的计数和快照。**会话压缩提交**后所有模型的旧计数一起失效，首次发送前显示 `0/80 turn`，不把刚生成的摘要当成已发送消息。仅重新注入上下文或摘要不会再次触发压缩。SQLite 恢复读取当前窗口，旧记录只有请求次数而缺少输入快照时显示 `-/80 turn`，不按本地转录推算。
 
 ### Prompt 预算与 context manager
 
@@ -154,8 +158,8 @@ providers:
 当前实现里，普通 `contextmgr.Manager.Build()` 默认保留完整原始 history，不会因为 balanced profile 的 `MaxPromptTokens=12000`、`MaxMessages` 或 `KeepRecentMessages` 提前裁掉长会话目标。recent-window / ledger / summary 重组由 `BuildInput.EnablePromptCompaction` 显式打开；生产请求路径默认关闭这条 prompt-view compaction，避免在 session-level compact 前破坏 provider prompt cache 或导致 `ctx used` 从大到小抖动。
 
 压缩 replacement 不只保留模型生成的 handoff prose。`active_goal`、`todo_state`、`fact_ledger`、`team` 等 durable world-state 会按 stage 保留最新快照：
-- `summary`：pre-turn 放在 summary 之后；mid-turn 放在真实 user request 与 tool replay 之间
-- `native`：对 provider 返回的 replacement 再 merge 同一份 durable 快照
+- `summary`：回合前和回合中都放在摘要之后、工具回放之前。
+- `native`：只接收检查点，不重放服务端回显的旧提问或旧回答。系统消息和持久快照取自本地。同一作用域使用原生检查点，不额外发送一份文本摘要。
 
 若 mid-turn compact 后 active turn 中出现 compaction checkpoint 且仍缺少 `fact_ledger`，下一次 context build 允许 append-only rehydrate 权威 ledger；普通 ReAct tool replay 不会因此反复注入。workspace / recall 等瞬时投影仍不跨 compact 钉住，由下一轮按需重新构建。（ledger 自身的边界见下文「Fact ledger 的边界」。）
 
@@ -248,14 +252,70 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 | `true`（启用） | 模型策略为 `auto` 时优先尝试 `native` | 可尝试 |
 | `false`（关闭） | 跳过原生接口，即使模型策略是 `native` 也改用 `summary`；刷新模型卡保留关闭设置 | 不发请求，返回 `remote_compact_disabled` |
 
-`auto_compact_mode` 选择策略，`supports_remote_compact` 控制能否使用原生接口。自动触发或 `/compact auto` 时，模型策略指定 `summary` 或 `deterministic` 就直接采用该策略，不因开关开启而改用原生接口。显式 `/compact native` 只测试原生路径，不自动降级。
+`auto_compact_mode` 选择策略，`supports_remote_compact` 控制能否使用原生接口。自动触发或 `/compact auto` 时，模型策略指定 `summary`、`deterministic` 或 `custom` 就直接采用该策略，不因开关开启而改用原生接口。显式 `/compact native` 只测试原生路径，不自动降级。
+
+### 压缩后会话（仅 Codex）
+
+两个模型编辑器的“压缩后会话”与“自动压缩模式”分别控制**成功后如何续接**和**如何生成检查点**。手动、轮前、轮内及超限恢复共用这一策略。改变配置只影响下次成功提交；失败不会提前切换身份。本地聊天记录、任务和工具权限不变。
+
+| `compact_session_strategy` | 上游行为 | 恢复内容 |
+| --- | --- | --- |
+| `codex`（默认） | 保留线程、根线程和基础缓存键，推进窗口号 | 预算内的原始用户意图、检查点、可用的配对工具记录和未处理输入 |
+| `new_session` | 新建上游线程，窗口从 0 开始 | 稳定指令、当前环境、可移植摘要或文件续接提示、未处理输入；不重放已处理的用户问题、旧工具调用和旧助手消息 |
+
+例如前两轮已完成、第三轮尚未发送：默认 `codex` 在生成模型摘要时带上当前会话的稳定指令和环境，恢复时把会话上下文放在最后一条预算内保留的原始问题前（没有保留问题时放在检查点前）。`new_session` 不插入第一、第二轮问答，第三轮仍发送一次。摘要本身可能概括旧问题；若不希望摘要正文进入新会话，请选择 `custom` 文件交接配合 `new_session`，用续接提示指定按需读取的文件。文件交接也可配合 `codex` 沿用线程。
+
+直连和网关都先查请求模型名（含别名），再查 `*`；两者都没有能力卡时才回退到映射目标。模型卡未指定会话策略时继承 `*`，默认使用 `codex`。选择“继承”移除模型字段。旧版已有 `custom` 且无显式策略时保留新会话行为；编辑器首次保存后记录 `compact_session_version: 1`，再清空时不会重复迁移。手写新配置可直接标注版本或显式指定策略。
+
+`new_session` 不可与 `native` 同用。选择 `auto` 时如原本会调用原生接口，改用模型摘要，原因是 `new_session_requires_portable_summary`。HTTP 使用无状态重放；WS 压缩后首帧发送完整窗口，不链接旧响应或预热响应。后续增量仍须验证连接、窗口和前缀。
+
+### 自定义文件交接（`custom`）
+
+在 `aicli` 微型 Web 或 `frontend` 的提供商设置中选择具体模型，设置“自动压缩模式 → 自定义文件交接”。两段提示词均为空时，选择该模式会填入可编辑的默认值；切换模式不会覆盖已填写的提示词。保存时两段均须非空。中文默认值如下：
+
+```yaml
+providers:
+  items:
+    my-provider:
+      protocol: codex
+      compact_session_version: 1
+      model_capabilities:
+        my-model:
+          auto_compact_mode: custom
+          compact_session_strategy: new_session
+          auto_compact_ratio: 0.75
+          auto_compact_prompt: 请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。
+          auto_compact_resume_prompt: 阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。
+```
+
+**自动文件名**：`{{file}}` 只代表文件名，不含目录。任一提示词中出现 `{{file}}` 时，运行时用同一个 `HANDOFF-<UUID>.md` 替换两段中的所有占位符，并在 `write` 工具说明中提供文件名。模型按提示指定写入目录，工具按生成的文件名新建文件，不覆盖旧文件。运行时不再把模型回复直接保存到工作区根目录。
+
+**指定目录**：在两段提示词中写明同一路径。例如把交接文档放在 `tmp` 子目录：
+
+```yaml
+auto_compact_prompt: 用 write 将目标、进度和下一步写入 ./tmp/{{file}}。
+auto_compact_resume_prompt: 阅读 ./tmp/{{file}}，继续执行。
+```
+
+**固定路径**：两段都不含 `{{file}}` 时，原样发送提示词，不解析自然语言路径，不额外生成 `HANDOFF-*.md`。例如：
+
+```yaml
+auto_compact_prompt: 用 write 将目标、进度和下一步写入 notes/next.md。
+auto_compact_resume_prompt: 读取 notes/next.md，继续执行。
+```
+
+所有路径都要求模型调用一次宿主的本地 `write` 工具写入完整文档，遵循工具权限、审批和工作区限制。获准写入时可创建缺少的父目录。固定路径可能覆盖同名文件，请使用专用路径。只有收到与正文匹配的成功回执后才续接；工具不可用、拒绝授权、只回复文本、生成的文件名不匹配或请求多个工具时，均不替换历史。已保存的提示词不会自动更新；若旧提示词要求“只输出正文”，请改为调用 `write` 写入文件。
+
+- 沿用比例、token 或轮次阈值。请为交接请求预留上下文和输出空间。可用 `/compact custom` 提前触发，也可用 `/compact auto` 采用当前模型策略。
+- 本地仍在同一聊天记录中，保留系统指令和待处理输入。上例新建上游会话；要保留原 Codex 线程则设为 `codex`。模型按第二段提示词调用文件读取工具，需要可读写工作区和可用的读取工具。写入成功不等于已读取。
+- 空输出、输出截断、写入失败等不会用摘要或半截文档替换历史。交接文档可能含敏感信息，请审阅后自行归档、清理或将 `HANDOFF-*.md` 加入项目忽略规则。
 
 ### 失败时如何继续
 
 - 自动选择了 `native`，但接口不支持、请求失败，或 HTTP 200 正文包含普通错误、没有可回放结果：改用 `summary`。回合前事件记录 `fallback_from_mode: native`，回合中回退事件记录 `from_mode: native` 和 `to_mode: summary`。
 - `summary` 先尝试复用摘要检查点，必要时请求普通模型接口。普通失败、空摘要或摘要被截断时，使用本地规则摘要，`usage_source` 为 `deterministic_fallback`。取消操作不会触发下一次请求。
 - 上游明确要求新开会话，或返回 `invalid_vault_reference`：停止回放这段历史，不执行替换。自动流程返回错误；手动压缩有可读对话时返回交接文本。仅提示“不支持上下文压缩”而未要求新会话，不属于这一类。
-- `deterministic` 会保留部分近期原始消息，不能用来修复失效的历史引用。需要新会话时用 `handoff`，检查文本后再复制。
+- `deterministic` 可能保留近期完整工具调用及结果，不能用来修复失效的历史引用。需要新会话时用 `handoff`，检查文本后再复制。
 
 `context.compactionMode` 仅表示 context manager 的摘要/ledger 策略，不选择上述压缩方式。
 
@@ -270,7 +330,7 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 
 它不再负责 auto compact 的 token trigger line。
 
-当前正式语义里，`context.keepRecentMessages` 不会让普通请求自动丢弃旧 history；它只影响“压缩后保留多少近期原始消息”或显式开启 prompt compaction 时的 recent-window 大小。
+`context.keepRecentMessages` 不会让普通请求自动丢弃旧 history；它限制摘要后可回放的近期工具消息数量，或显式开启 prompt compaction 时的 recent-window 大小，不用于保留已消费的用户原文。
 
 ## 压缩实现
 
@@ -286,12 +346,13 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 
 1. 保留所有 system 消息。
 2. 优先复用已有 checkpoint，否则通过当前模型的普通接口请求摘要，失败时用规则摘要兜底。
-3. 根据剩余预算保留关键状态和近期原始消息。
+3. 根据剩余预算保留关键状态和近期完整工具调用及结果。
 4. 构造 replacement history：
    - system 消息
-   - 一条 compaction summary
-   - 近期原始消息
-5. 成功后由调用方替换并持久化 session history。
+   - 一条 `user` 摘要，替代已消费的对话，不再附加旧用户消息
+   - 持久状态和完整工具调用及结果
+   - 压缩前隔离的未消费输入后缀（如有）
+5. 成功后由调用方替换并持久化模型可见历史。完整转录仍可用于历史查看。
 
 模型摘要请求约束：
 
@@ -301,7 +362,7 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 - provider 返回 `finish_reason=length` / `max_tokens` / `max_output_tokens*` 时视为摘要被截断，走 deterministic fallback，不把半截摘要替换进历史。
 - `temperature=0`。
 - metadata 带 `internal_operation=compact`。
-- 沿用 `session_id`。基础键优先取显式 `PromptCacheKey`，否则和普通 Chat 一样从会话 ID 与当前 epoch 派生。epoch 为 0 时用裸 ID；例如 epoch 为 4 时用 `s#prompt-cache-epoch-4`。压缩准备和自动降级沿用旧代，成功安装后下次发送才进入新代。
+- 压缩准备及降级使用源窗口身份。未记录策略的旧窗口沿用原基础键（显式 `PromptCacheKey` 或由 ID 和 epoch 派生）。Codex 提交后按检查点恢复基础键，不再仅因本地代次推进而更换键；账号和工具路由隔离仍生效。
 - 这次请求不会写成用户可见会话回合。
 
 #### 本地规则摘要（`deterministic`）
@@ -312,7 +373,7 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 - **任务与决定**：优先采用最近一次有效的工具 `todos` 快照（包括显式空列表），其次使用最新 `todo_state`，再参考对话中的下一步。区分进行中、待处理、阻塞和已完成，不再回放已被结构化快照取代的 `todo_state`。
 - **执行证据**：区分文件引用和实际修改。命令按退出码、执行错误和任务状态分类；后台任务的 `completed` 本身不代表退出码为零，等待超时转后台也不等于执行失败。相同命令或任务的新结果会更新验证与失败列表。
 - **连续压缩**：按栏目合并已有规则摘要，保留目标、决定、任务、修改文件和验证结果，不递归嵌套旧摘要头、报错和工具输出。无固定结构的模型摘要只保留有长度限制的文本片段。规则只能识别明确的标记和文字，不能恢复旧摘要已经丢失的内容。
-- **预算**：提供 `ReplacementTokenLimit` 时，用调用方的 token 计数器核对完整替换历史。优先保留系统消息和最新真实用户请求，分档缩短摘要，工具调用及结果整组取舍。仍放不下则返回 `replacement_budget_exceeded`，不替换历史、不写入超预算检查点。非强制的 token 触发还要求本地替换比原历史更短。
+- **预算**：提供 `ReplacementTokenLimit` 时，用调用方的 token 计数器核对完整替换历史。先为未消费输入和系统消息预留预算，分档缩短摘要，工具调用及结果整组取舍。仍放不下则跳过替换，不写入超预算检查点。非强制的 token 触发还要求本地替换比原历史更短。
 
 ### 3. checkpoint 复用
 
@@ -324,13 +385,14 @@ Codex 协议不代表站点支持 `/responses/compact`。在模型编辑器的�
 
 当前项目使用原生 `types.Message`，不照搬 Codex 的内部 item 形状。
 
-`summary` 在回合前生成的 replacement history 示意：
+`summary` 在回合前和回合中生成的 replacement history 示意：
 
 ```text
 system prompt(s)
 user: Compacted context from earlier turns: ...
 durable context
-recent raw messages
+complete assistant/tool exchanges (optional)
+pending input suffix (optional)
 ```
 
 compaction message 的 metadata 包含：
@@ -339,7 +401,7 @@ compaction message 的 metadata 包含：
 - `compact_mode=summary`
 - `summary_source=provider`（模型摘要）、`deterministic_fallback`（本地兜底）或 `deterministic`（显式本地模式，此时 `compact_mode=deterministic`）
 - `summary_version=rules-v2`
-- `compact_phase=pre_turn`
+- `compact_phase=pre_turn` 或 `mid_turn`
 - `checkpoint_id`
 - `segment_start`
 - `segment_end`
@@ -437,7 +499,7 @@ compaction message 的 metadata 包含：
 `aicli chat` 中已增加：
 
 ```text
-/compact [auto|summary|native|deterministic|handoff]
+/compact [auto|summary|native|deterministic|custom|handoff]
 ```
 
 支持：
@@ -450,6 +512,8 @@ compaction message 的 metadata 包含：
   - 只尝试原生协议压缩，不支持时报告原因
 - `/compact deterministic`
   - 使用本地规则摘要替换当前上下文，不调用模型
+- `/compact custom`
+  - 使用当前模型的交接与续接提示词写入工作区文件，Codex 按压缩后会话策略继续
 - `/compact handoff`
   - 只生成供新会话使用的纯文本；Web 上下文面板可直接复制，不改变用量或压缩计数
 
@@ -460,6 +524,7 @@ compaction message 的 metadata 包含：
 ## Codex 原生协议压缩（`native`）
 
 - `llm.ProviderWrapper` 和 `llm.GatewayClient` 都支持 `POST /v1/responses/compact`
+- `codex` 策略在原生请求中也注入冻结的会话指令和工作区环境，不把请求前缀写入替换历史。该接口沿用独立请求格式，不等同于普通 `/responses` 中的 `compaction_trigger`。回显的分段环境文本不能充当新摘要。
 - 供应商返回的 `compaction` item 持久化为可回放的 assistant message，标记 `compact_mode=native`
 - 同一条检查点保存原生项与从源历史生成的规则摘要。请求投影只选其一，不从密文提取正文。
 - 只有 Codex 且回放范围匹配时才通过 `reasoning_details.metadata.response_output_items` 回放原生压缩项。不同账户、模型、端点或协议使用通用摘要；旧记录缺少可用表示时拒绝投影，不把占位文本当摘要。

@@ -116,7 +116,26 @@ model_capabilities:
     use_responses_lite: false
 ```
 
-`true` 强制使用 Lite，删除该字段恢复按模型卡选择。此项只影响 Codex 自动标题的工具格式，不改变主会话工具或 HTTP/WebSocket 传输选择。
+`use_responses_lite` 同时影响 Codex 普通对话和自动标题的请求格式，不改变工具权限或 HTTP/WebSocket 传输选择。出站格式按请求别名显式值 → 实际模型显式值 → `*` 显式值 → 实际模型的内置卡解析。`true` 使用 Lite，`false` 使用标准 Responses；删除字段恢复继承。精确模型卡只配置上下文等其他能力时，仍继承 `*` 的格式选择。别名覆盖仅选择格式，不替换实际模型或其余能力。
+
+`codex.request_profile` 是独立的兼容开关，省略或设为 `legacy` 保持原布局。仅对已验证的 Codex 网关启用 `cli`：
+
+- 标准 Responses 将前导 system 和 developer 按原顺序逐项作为 developer 写入 `input`，不再合并成 `instructions`。普通 user、developer 和 Lite 的 `additional_tools` 使用客户端生成的稳定 ID；不改写上游原生消息和推理块。Lite 的工具位置和推理格式不变。
+- 标准模式不把隐式本地预留作为 `max_output_tokens`，保留显式请求、环境覆盖和网关支持限制。推理有 effort 时默认 `summary: auto`，没有显式 verbosity 时不添加该字段。普通函数默认允许并行；显式并行设置、图像工具限制及宿主权限仍然有效。
+- 标准模型摘要的工具声明为 `tools: []`、`tool_choice: auto`、`parallel_tool_calls: false`，不提供可调用工具；恢复后继续使用本会话原有工具。专用 `/responses/compact` 接口不受该开关影响，`cli` 不开启 V2 或 WebSocket。
+
+例如网关要求标准 Responses、逐项指令和完整逻辑身份时，可在现有 Codex Provider 下合并以下字段。`identity_mode` 不负责选择请求格式或布局。`full` 为已确认的根线程发送当前轮次的 `root_turn_id`，不为缺少委派信息的子会话补造根轮次。客户端仍使用 AICLI 自身身份。
+
+```yaml
+codex:
+  identity_mode: full
+  request_profile: cli
+model_capabilities:
+  "*":
+    use_responses_lite: false
+  "example-lite-model":
+    use_responses_lite: true
+```
 
 **上游限制**：切换声明格式不保证上游接受标题任务。2026-12-29 经 Magpie 测试 `pirten/gpt-6.3-astra` 时，网关在两种格式中都识别到了 `submit_title`，但均收到上游 400。若路由不支持独立标题请求，可在同一 Provider 的 `session_title.model` 指定支持该任务的模型，或设置 `session_title.enabled: false` 只保留本地临时标题。
 
@@ -248,12 +267,47 @@ model_capabilities:
 - `auto`：自动选择。`supports_remote_compact: true` 时优先使用原生协议，否则使用模型摘要。
 - `summary`：模型摘要压缩。通过普通模型接口生成摘要，不是离线模式；摘要不可用时保留规则兜底。
 - `native`：原生协议压缩。使用供应商专用接口，例如 Codex 的 `/responses/compact`。自动压缩时若接口不可用，会尝试模型摘要。
+- `deterministic`：本地规则摘要，不调用模型。
+- `custom`：自定义文件交接。与模式同级填写 `auto_compact_prompt` 和 `auto_compact_resume_prompt`，两个编辑器会为新配置预填简短提示词。模型调用 `write` 写入文档，再按续接提示词读取同一路径。`{{file}}` 只替换为同一个 `HANDOFF-<UUID>.md` 文件名，可在两段中指定 `./tmp/{{file}}`，也可使用固定路径 `notes/next.md`。详见[自定义文件交接](../compact/README.md#自定义文件交接custom)。
 
 旧配置中的 `local`、`remote` 需分别改为 `summary`、`native`。`supports_remote_compact` 仍是能力声明，不是压缩模式。详见[上下文压缩](../compact/README.md)。
 
 `providers.items.<provider>.codex.remote_compaction` 单独选择 Codex 原生压缩协议。省略或 `v1` 使用专用 `/responses/compact`，仅确认网关支持时设 `v2`。V2 在该供应商的普通 Responses 路径通过 HTTP/SSE 发送 `compaction_trigger`，不使用 WebSocket。此开关不改变模型的 `supports_remote_compact`、压缩触发阈值、`request_profile` 或身份设置。
 
 两个前端都可在编辑 `codex` 供应商时设置「Codex 原生压缩协议」：主前端进入「连接与凭据」，AICLI Micro Web 在供应商表单中、Codex WebSocket 设置上方选择。「默认（V1）」删除 `remote_compaction`，另两项显式写入 `v1` 或 `v2`。此选择适用于该供应商下所有使用原生压缩的模型，即使强制 HTTP 也可用。模型级的「原生压缩接口」仅声明支持能力，不能切换协议版本。
+
+例如，在现有 Codex 供应商下配置（将 `example-model` 替换为实际模型名）：
+
+```yaml
+codex:
+  remote_compaction: v2
+model_capabilities:
+  example-model:
+    supports_remote_compact: true
+    auto_compact_mode: auto
+    compact_reasoning_effort: high
+```
+
+V2 需要 `response.completed` 的成功终态和唯一的可回放加密压缩块。普通文本、截断、重复或冲突的压缩块都不算成功。自动模式失败后可转入一次既有摘要流程，不再尝试 V1；明确指定原生探测、取消或上游拒绝历史时不改写历史重试。
+
+`aicli exec --disable-tools` 的纯文本请求在 V2 压缩和摘要回退时同样省略工具声明和工具控制字段，包括 Lite 的 `additional_tools`。这与只禁止执行、仍保留工具前缀的权限策略不同；后者不会因此丢失会话工具快照。
+
+### Codex 压缩后的会话
+
+`compact_session_strategy` 与 `auto_compact_mode` 同级。`codex` 保留上游线程并推进窗口，`new_session` 另开上游线程但保留本地聊天。优先级是具体模型、`*`、默认 `codex`。清空表示继承。`native` 不允许搭配 `new_session`；`auto` 需要跨线程时选择可移植摘要。
+
+```yaml
+providers:
+  items:
+    example:
+      protocol: codex
+      compact_session_version: 1
+      model_capabilities:
+        '*': {compact_session_strategy: codex}
+        isolated: {auto_compact_mode: summary, compact_session_strategy: new_session}
+```
+
+没有版本号、也没有显式策略的旧 `custom` 配置按原行为迁移到 `new_session`。新配置建议写明版本号。更改在下次成功压缩时生效，不重新绑定已保存窗口。
 
 ### 模型级按计数自动压缩
 
@@ -267,12 +321,20 @@ model_capabilities:
     auto_compact_round_mode: request
 ```
 
-- `auto_compact_round_mode: turn`（省略时默认）：按当前请求中的 **`role: user` 消息数 + 已提交的助手消息数** 计数。以 `user` 发送的上下文、提醒和压缩摘要都算；一条消息中的多个内容块或多个工具调用仍只算 1 条。工具结果不计。
+- `auto_compact_round_mode: turn`（省略时默认）：按同一次模型输入中的 **`user` 消息数 + `assistant` 消息数** 计数。以 `user` 发送的上下文、提醒和压缩摘要都算；一条消息中的多个内容块或多个工具调用仍只算 1 条。工具结果不计。
 - `auto_compact_round_mode: request`：按该 provider/model 成功完成的模型请求计数；带工具的回合中每次实际模型请求各计一次，失败请求、工具调用本身和摘要请求不计入。
 - 达到 `auto_compact_round_limit` 后，在下一次业务模型请求前检查压缩。会话压缩成功后，`turn` 按新窗口的请求消息重新计数，所有模型的 `request` 计数归零。计数可随 SQLite 会话恢复，不代表上游配额。
 - `auto_compact_round_limit: 0` 或省略会关闭该触发器，且不影响 token/比例阈值、`auto_compact_mode` 或原生协议压缩能力。
 
-例如，Codex 请求将 `AGENTS.md` 和环境信息合成一条 `role: user` 消息，用户提问是另一条。若助手已提交 12 条消息，上限为 80，状态栏显示 `[2+12] 14/80 turn`。工具续请求再次携带相同上下文时不重复累加。详见[按计数触发](../compact/README.md#按计数触发)。
+例如，Codex 请求将 `AGENTS.md` 和环境信息合成一条 `role: user` 消息，用户提问是另一条。若该请求还携带 12 条助手消息，上限为 80，状态栏显示 `[2+12] 14/80 turn`。本次新生成的回复在下次作为输入发送前不计入，工具续请求再次携带相同上下文也不重复累加。详见[按计数触发](../compact/README.md#按计数触发)。
+
+### Codex 请求明细与回放
+
+输入 `/status` 查看当前窗口、供应商和模型的**最近一次成功请求**。`Logical history` 是投影前的角色数和模型输出数，`Full input` 是本次完整的 Responses 输入项数，`Assistant text` 只计带非空 `output_text` 的助手消息。纯工具调用不会多算一条正文。`WebSocket frame` 单列实际帧的项数和字节数，增量帧不代表完整历史。相同数据可从 `/debug/chat/status` 的 `last_codex_request` 读取。
+
+不设轮次上限也能查看明细；底栏不增加这些字段。重试不会累加，失败保留上次成功值。压缩提交后，直到新窗口首次请求成功前不显示旧明细。
+
+`providers.items.<provider>.codex.supports_internal_replay` 仅适用于 Codex 协议。默认仅对 OpenAI API 和 ChatGPT Codex 的 HTTPS 端点回放内部归属、普通输出密文及加密工具参数。仅在确认中转端点支持这些字段时设为 `true`，设为 `false` 可显式关闭。此设置不改变原有路由隔离，也不会删除合法的推理或压缩密文。
 
 ## 六、运行中切换：一条命令的三段式处理
 
