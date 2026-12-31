@@ -36,30 +36,33 @@ func Classify(req ClassifyRequest) *Classification {
 // 完整字段视图（与 ChatWebConfigModel 同源，fetch-models 的 model_metadata
 // 直接复用它），前端「模型编辑器」面板据此回显 /models 元数据。
 type ModelMetadata struct {
-	ID                     string                        `json:"id"`
-	Name                   string                        `json:"name"`
-	ReasoningModel         bool                          `json:"reasoning_model"`
-	ReasoningEfforts       []string                      `json:"reasoning_efforts,omitempty"`
-	ReasoningEffortBudgets map[string]int                `json:"reasoning_effort_budgets,omitempty"`
-	DefaultReasoningEffort string                        `json:"default_reasoning_effort,omitempty"`
-	CompactReasoningEffort string                        `json:"compact_reasoning_effort,omitempty"`
-	MaxContextTokens       int                           `json:"max_context_tokens,omitempty"`
-	MaxTokens              int                           `json:"max_tokens,omitempty"`
-	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
-	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
-	AutoCompactRoundLimit  int                           `json:"auto_compact_round_limit,omitempty"`
-	AutoCompactRoundMode   string                        `json:"auto_compact_round_mode,omitempty"`
-	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
-	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
-	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
-	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
-	UserAgent              string                        `json:"user_agent,omitempty"`
-	CodexVersion           string                        `json:"codex_version,omitempty"`
-	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
-	UseResponsesLite       *bool                         `json:"use_responses_lite,omitempty"`
-	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
-	InputModalities        []string                      `json:"input_modalities,omitempty"`
-	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
+	ID                      string                        `json:"id"`
+	Name                    string                        `json:"name"`
+	ReasoningModel          bool                          `json:"reasoning_model"`
+	ReasoningEfforts        []string                      `json:"reasoning_efforts,omitempty"`
+	ReasoningEffortBudgets  map[string]int                `json:"reasoning_effort_budgets,omitempty"`
+	DefaultReasoningEffort  string                        `json:"default_reasoning_effort,omitempty"`
+	CompactReasoningEffort  string                        `json:"compact_reasoning_effort,omitempty"`
+	MaxContextTokens        int                           `json:"max_context_tokens,omitempty"`
+	MaxTokens               int                           `json:"max_tokens,omitempty"`
+	AutoCompactRatio        float64                       `json:"auto_compact_ratio,omitempty"`
+	AutoCompactTokenLimit   int                           `json:"auto_compact_token_limit,omitempty"`
+	AutoCompactRoundLimit   int                           `json:"auto_compact_round_limit,omitempty"`
+	AutoCompactRoundMode    string                        `json:"auto_compact_round_mode,omitempty"`
+	AutoCompactMode         string                        `json:"auto_compact_mode,omitempty"`
+	CompactSessionStrategy  string                        `json:"compact_session_strategy,omitempty"`
+	AutoCompactPrompt       string                        `json:"auto_compact_prompt,omitempty"`
+	AutoCompactResumePrompt string                        `json:"auto_compact_resume_prompt,omitempty"`
+	SupportsRemoteCompact   *bool                         `json:"supports_remote_compact,omitempty"`
+	ReplayReasoningContent  *bool                         `json:"replay_reasoning_content,omitempty"`
+	UserAgentMode           string                        `json:"user_agent_mode,omitempty"`
+	UserAgent               string                        `json:"user_agent,omitempty"`
+	CodexVersion            string                        `json:"codex_version,omitempty"`
+	PreferWebsockets        *bool                         `json:"prefer_websockets,omitempty"`
+	UseResponsesLite        *bool                         `json:"use_responses_lite,omitempty"`
+	InlineReasoning         *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
+	InputModalities         []string                      `json:"input_modalities,omitempty"`
+	NativeTools             config.NativeToolCapabilities `json:"native_tools"`
 }
 
 // MetadataRequest 是一次元数据匹配请求（覆盖重匹配语义）。
@@ -115,30 +118,33 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 		// 会多于快照回显的字段（或反之），造成保存后配置“凭空多出/少掉”。
 		view := ModelCapabilityView(modelID, spec)
 		out[modelID] = ModelMetadata{
-			ID:                     view.Name,
-			Name:                   view.Name,
-			ReasoningModel:         view.ReasoningModel,
-			ReasoningEfforts:       view.ReasoningEfforts,
-			ReasoningEffortBudgets: view.ReasoningEffortBudgets,
-			DefaultReasoningEffort: view.DefaultReasoningEffort,
-			CompactReasoningEffort: view.CompactReasoningEffort,
-			MaxContextTokens:       view.MaxContextTokens,
-			MaxTokens:              view.MaxTokens,
-			AutoCompactRatio:       view.AutoCompactRatio,
-			AutoCompactTokenLimit:  view.AutoCompactTokenLimit,
-			AutoCompactRoundLimit:  view.AutoCompactRoundLimit,
-			AutoCompactRoundMode:   view.AutoCompactRoundMode,
-			AutoCompactMode:        view.AutoCompactMode,
-			SupportsRemoteCompact:  view.SupportsRemoteCompact,
-			ReplayReasoningContent: view.ReplayReasoningContent,
-			UserAgentMode:          view.UserAgentMode,
-			UserAgent:              view.UserAgent,
-			CodexVersion:           view.CodexVersion,
-			PreferWebsockets:       view.PreferWebsockets,
-			UseResponsesLite:       view.UseResponsesLite,
-			InlineReasoning:        config.CloneInlineReasoningConfig(view.InlineReasoning),
-			InputModalities:        view.InputModalities,
-			NativeTools:            view.NativeTools,
+			ID:                      view.Name,
+			Name:                    view.Name,
+			ReasoningModel:          view.ReasoningModel,
+			ReasoningEfforts:        view.ReasoningEfforts,
+			ReasoningEffortBudgets:  view.ReasoningEffortBudgets,
+			DefaultReasoningEffort:  view.DefaultReasoningEffort,
+			CompactReasoningEffort:  view.CompactReasoningEffort,
+			MaxContextTokens:        view.MaxContextTokens,
+			MaxTokens:               view.MaxTokens,
+			AutoCompactRatio:        view.AutoCompactRatio,
+			AutoCompactTokenLimit:   view.AutoCompactTokenLimit,
+			AutoCompactRoundLimit:   view.AutoCompactRoundLimit,
+			AutoCompactRoundMode:    view.AutoCompactRoundMode,
+			AutoCompactMode:         view.AutoCompactMode,
+			CompactSessionStrategy:  view.CompactSessionStrategy,
+			AutoCompactPrompt:       view.AutoCompactPrompt,
+			AutoCompactResumePrompt: view.AutoCompactResumePrompt,
+			SupportsRemoteCompact:   view.SupportsRemoteCompact,
+			ReplayReasoningContent:  view.ReplayReasoningContent,
+			UserAgentMode:           view.UserAgentMode,
+			UserAgent:               view.UserAgent,
+			CodexVersion:            view.CodexVersion,
+			PreferWebsockets:        view.PreferWebsockets,
+			UseResponsesLite:        view.UseResponsesLite,
+			InlineReasoning:         config.CloneInlineReasoningConfig(view.InlineReasoning),
+			InputModalities:         view.InputModalities,
+			NativeTools:             view.NativeTools,
 		}
 	}
 	return out

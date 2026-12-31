@@ -55,6 +55,17 @@ func TestCodexWebSocketValidation(test *testing.T) {
 	require.Contains(test, string(raw), "incremental: false")
 }
 
+func TestCodexInternalReplaySurvivesWebsocketUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "providers:\n  items:\n    p:\n      protocol: codex\n      codex:\n        supports_internal_replay: false\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	saved, err := UpdateProviderConfig(path, ProviderConfigUpdate{Name: "p", CodexSupportsWebsockets: new(true)})
+	require.NoError(t, err)
+	require.NotNil(t, saved.Codex.SupportsInternalReplay)
+	require.False(t, saved.Codex.InternalReplayEnabled("https://api.openai.com", "/v1/responses"))
+	require.ErrorContains(t, saved.Codex.Validate("openai"), "supports_internal_replay")
+}
+
 func TestCodexIdentityEffectiveHeaders(t *testing.T) {
 	t.Setenv(buildinfo.OriginatorOverrideEnv, "test-client")
 	full := CodexConfig{IdentityMode: "full"}
@@ -239,6 +250,8 @@ func TestUpdateProviderConfig_AutoCompactRoundMode(t *testing.T) {
 		"legacy":    {AutoCompactRoundLimit: 8},
 		"auto":      {AutoCompactMode: "auto"},
 		"summary":   {AutoCompactMode: "summary"},
+		"custom":    {AutoCompactMode: "custom", AutoCompactPrompt: "交接：\n保留文件路径", AutoCompactResumePrompt: "读取 {{file}} 继续"},
+		"own-path":  {AutoCompactMode: "custom", AutoCompactPrompt: "  写入 notes/next.md\n", AutoCompactResumePrompt: "读取 notes/next.md 继续\n"},
 		"opt-out":   {SupportsRemoteCompact: new(false)},
 		"opt-in":    {SupportsRemoteCompact: new(true)},
 		"mode-only": {AutoCompactRoundMode: "turn"},
@@ -260,8 +273,23 @@ func TestUpdateProviderConfig_AutoCompactRoundMode(t *testing.T) {
 			t.Errorf("%s: supports_remote_compact changed on reload", name)
 		}
 		if !ok || got.AutoCompactRoundLimit != want.AutoCompactRoundLimit ||
-			got.AutoCompactRoundMode != want.AutoCompactRoundMode || got.AutoCompactMode != want.AutoCompactMode {
+			got.AutoCompactRoundMode != want.AutoCompactRoundMode || got.AutoCompactMode != want.AutoCompactMode ||
+			got.AutoCompactPrompt != want.AutoCompactPrompt || got.AutoCompactResumePrompt != want.AutoCompactResumePrompt {
 			t.Errorf("%s: reloaded capability = %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+func TestCustomHandoffRequiresPrompts(t *testing.T) {
+	for _, spec := range []ModelCapabilitySpec{
+		{AutoCompactMode: "custom", AutoCompactResumePrompt: "read {{file}}"},
+		{AutoCompactMode: " CUSTOM ", AutoCompactPrompt: "write a note", AutoCompactResumePrompt: " \n"},
+	} {
+		caps := map[string]ModelCapabilitySpec{"m": spec}
+		cfg := Config{}
+		cfg.Providers.Items = map[string]Provider{"p": {ModelCapabilities: caps}}
+		if err := ValidateConfig(&cfg); err == nil || !strings.Contains(err.Error(), "providers.items.p.model_capabilities.m.auto_compact_") {
+			t.Fatalf("missing model-scoped prompt validation: %v", err)
 		}
 	}
 }
@@ -522,4 +550,17 @@ func boolPtr(v bool) *bool {
 
 func intPtr(v int) *int {
 	return &v
+}
+
+func TestCodexRequestProfile(t *testing.T) {
+	for _, version := range []string{"", "v1", "v2"} {
+		require.NoError(t, (CodexConfig{RemoteCompaction: version}).Validate("codex"))
+	}
+	require.ErrorContains(t, (CodexConfig{RemoteCompaction: "auto"}).Validate("codex"), "remote_compaction")
+	require.ErrorContains(t, (CodexConfig{RemoteCompaction: "v2"}).Validate("openai"), "requires codex protocol")
+	for _, profile := range []string{"", "legacy", "cli"} {
+		require.NoError(t, (CodexConfig{RequestProfile: profile}).Validate("codex"))
+	}
+	require.ErrorContains(t, (CodexConfig{RequestProfile: "full"}).Validate("codex"), "request_profile")
+	require.ErrorContains(t, (CodexConfig{RequestProfile: "cli"}).Validate("openai"), "requires codex protocol")
 }

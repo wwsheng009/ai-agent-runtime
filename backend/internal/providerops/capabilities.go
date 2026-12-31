@@ -21,30 +21,35 @@ import (
 // 子集。新增 capability 字段时必须同步补充这里的投影与写入结构，否则 Web
 // 端编辑该字段会被静默丢弃。
 type ChatWebConfigModel struct {
-	Name                   string                        `json:"name"`
-	ReasoningModel         bool                          `json:"reasoning_model"`
-	ReasoningEfforts       []string                      `json:"reasoning_efforts,omitempty"`
-	ReasoningEffortBudgets map[string]int                `json:"reasoning_effort_budgets,omitempty"`
-	DefaultReasoningEffort string                        `json:"default_reasoning_effort,omitempty"`
-	CompactReasoningEffort string                        `json:"compact_reasoning_effort,omitempty"`
-	MaxContextTokens       int                           `json:"max_context_tokens,omitempty"`
-	MaxTokens              int                           `json:"max_tokens,omitempty"`
-	AutoCompactRatio       float64                       `json:"auto_compact_ratio,omitempty"`
-	AutoCompactTokenLimit  int                           `json:"auto_compact_token_limit,omitempty"`
-	AutoCompactRoundLimit  int                           `json:"auto_compact_round_limit,omitempty"`
-	AutoCompactRoundMode   string                        `json:"auto_compact_round_mode,omitempty"`
-	AutoCompactMode        string                        `json:"auto_compact_mode,omitempty"`
-	PrivacyEnabled         *bool                         `json:"privacy_enabled,omitempty"`
-	SupportsRemoteCompact  *bool                         `json:"supports_remote_compact,omitempty"`
-	ReplayReasoningContent *bool                         `json:"replay_reasoning_content,omitempty"`
-	UserAgentMode          string                        `json:"user_agent_mode,omitempty"`
-	UserAgent              string                        `json:"user_agent,omitempty"`
-	CodexVersion           string                        `json:"codex_version,omitempty"`
-	PreferWebsockets       *bool                         `json:"prefer_websockets,omitempty"`
-	UseResponsesLite       *bool                         `json:"use_responses_lite,omitempty"`
-	InlineReasoning        *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
-	InputModalities        []string                      `json:"input_modalities,omitempty"`
-	NativeTools            config.NativeToolCapabilities `json:"native_tools"`
+	Name                            string                        `json:"name"`
+	ReasoningModel                  bool                          `json:"reasoning_model"`
+	ReasoningEfforts                []string                      `json:"reasoning_efforts,omitempty"`
+	ReasoningEffortBudgets          map[string]int                `json:"reasoning_effort_budgets,omitempty"`
+	DefaultReasoningEffort          string                        `json:"default_reasoning_effort,omitempty"`
+	CompactReasoningEffort          string                        `json:"compact_reasoning_effort,omitempty"`
+	MaxContextTokens                int                           `json:"max_context_tokens,omitempty"`
+	MaxTokens                       int                           `json:"max_tokens,omitempty"`
+	AutoCompactRatio                float64                       `json:"auto_compact_ratio,omitempty"`
+	AutoCompactTokenLimit           int                           `json:"auto_compact_token_limit,omitempty"`
+	AutoCompactRoundLimit           int                           `json:"auto_compact_round_limit,omitempty"`
+	AutoCompactRoundMode            string                        `json:"auto_compact_round_mode,omitempty"`
+	AutoCompactMode                 string                        `json:"auto_compact_mode,omitempty"`
+	CompactSessionStrategy          string                        `json:"compact_session_strategy,omitempty"`
+	EffectiveCompactSessionStrategy string                        `json:"effective_compact_session_strategy,omitempty"`
+	CompactSessionSource            string                        `json:"compact_session_source,omitempty"`
+	AutoCompactPrompt               string                        `json:"auto_compact_prompt,omitempty"`
+	AutoCompactResumePrompt         string                        `json:"auto_compact_resume_prompt,omitempty"`
+	PrivacyEnabled                  *bool                         `json:"privacy_enabled,omitempty"`
+	SupportsRemoteCompact           *bool                         `json:"supports_remote_compact,omitempty"`
+	ReplayReasoningContent          *bool                         `json:"replay_reasoning_content,omitempty"`
+	UserAgentMode                   string                        `json:"user_agent_mode,omitempty"`
+	UserAgent                       string                        `json:"user_agent,omitempty"`
+	CodexVersion                    string                        `json:"codex_version,omitempty"`
+	PreferWebsockets                *bool                         `json:"prefer_websockets,omitempty"`
+	UseResponsesLite                *bool                         `json:"use_responses_lite,omitempty"`
+	InlineReasoning                 *config.InlineReasoningConfig `json:"inline_reasoning,omitempty"`
+	InputModalities                 []string                      `json:"input_modalities,omitempty"`
+	NativeTools                     config.NativeToolCapabilities `json:"native_tools"`
 }
 
 // ModelCapabilityView 把 model_capabilities 条目投影为前端字段视图。GET
@@ -52,29 +57,32 @@ type ChatWebConfigModel struct {
 // 两个入口，否则「模型编辑器」回显的字段集合会与写回集合不一致。
 func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebConfigModel {
 	view := ChatWebConfigModel{
-		Name:                   strings.TrimSpace(name),
-		ReasoningModel:         spec.ReasoningModel,
-		ReasoningEfforts:       append([]string(nil), spec.ReasoningEfforts...),
-		DefaultReasoningEffort: strings.TrimSpace(spec.DefaultReasoningEffort),
-		CompactReasoningEffort: strings.TrimSpace(spec.CompactReasoningEffort),
-		MaxContextTokens:       spec.MaxContextTokens,
-		MaxTokens:              spec.MaxTokens,
-		AutoCompactRatio:       spec.AutoCompactRatio,
-		AutoCompactTokenLimit:  spec.AutoCompactTokenLimit,
-		AutoCompactRoundLimit:  spec.AutoCompactRoundLimit,
-		AutoCompactRoundMode:   strings.TrimSpace(spec.AutoCompactRoundMode),
-		AutoCompactMode:        strings.TrimSpace(spec.AutoCompactMode),
-		PrivacyEnabled:         cloneOptionalBool(spec.PrivacyEnabled),
-		SupportsRemoteCompact:  cloneOptionalBool(spec.SupportsRemoteCompact),
-		ReplayReasoningContent: spec.ReplayReasoningContent,
-		UserAgentMode:          strings.TrimSpace(spec.UserAgentMode),
-		UserAgent:              strings.TrimSpace(spec.UserAgent),
-		CodexVersion:           strings.TrimSpace(spec.CodexVersion),
-		PreferWebsockets:       cloneOptionalBool(spec.PreferWebsockets),
-		UseResponsesLite:       cloneOptionalBool(spec.UseResponsesLite),
-		InlineReasoning:        config.CloneInlineReasoningConfig(spec.InlineReasoning),
-		InputModalities:        append([]string(nil), spec.InputModalities...),
-		NativeTools:            spec.NativeTools,
+		Name:                    strings.TrimSpace(name),
+		ReasoningModel:          spec.ReasoningModel,
+		ReasoningEfforts:        append([]string(nil), spec.ReasoningEfforts...),
+		DefaultReasoningEffort:  strings.TrimSpace(spec.DefaultReasoningEffort),
+		CompactReasoningEffort:  strings.TrimSpace(spec.CompactReasoningEffort),
+		MaxContextTokens:        spec.MaxContextTokens,
+		MaxTokens:               spec.MaxTokens,
+		AutoCompactRatio:        spec.AutoCompactRatio,
+		AutoCompactTokenLimit:   spec.AutoCompactTokenLimit,
+		AutoCompactRoundLimit:   spec.AutoCompactRoundLimit,
+		AutoCompactRoundMode:    strings.TrimSpace(spec.AutoCompactRoundMode),
+		AutoCompactMode:         strings.TrimSpace(spec.AutoCompactMode),
+		CompactSessionStrategy:  strings.TrimSpace(spec.CompactSessionStrategy),
+		AutoCompactPrompt:       spec.AutoCompactPrompt,
+		AutoCompactResumePrompt: spec.AutoCompactResumePrompt,
+		PrivacyEnabled:          cloneOptionalBool(spec.PrivacyEnabled),
+		SupportsRemoteCompact:   cloneOptionalBool(spec.SupportsRemoteCompact),
+		ReplayReasoningContent:  spec.ReplayReasoningContent,
+		UserAgentMode:           strings.TrimSpace(spec.UserAgentMode),
+		UserAgent:               strings.TrimSpace(spec.UserAgent),
+		CodexVersion:            strings.TrimSpace(spec.CodexVersion),
+		PreferWebsockets:        cloneOptionalBool(spec.PreferWebsockets),
+		UseResponsesLite:        cloneOptionalBool(spec.UseResponsesLite),
+		InlineReasoning:         config.CloneInlineReasoningConfig(spec.InlineReasoning),
+		InputModalities:         append([]string(nil), spec.InputModalities...),
+		NativeTools:             spec.NativeTools,
 	}
 	if len(spec.ReasoningEffortBudgets) > 0 {
 		budgets := make(map[string]int, len(spec.ReasoningEffortBudgets))
@@ -123,6 +131,9 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.AutoCompactRoundLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
+		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&
+		strings.TrimSpace(spec.AutoCompactPrompt) == "" &&
+		strings.TrimSpace(spec.AutoCompactResumePrompt) == "" &&
 		spec.PrivacyEnabled == nil &&
 		spec.SupportsRemoteCompact == nil &&
 		spec.ReplayReasoningContent == nil &&

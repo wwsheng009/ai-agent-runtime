@@ -73,6 +73,39 @@ func TestLocalConfigDocumentServiceSaveStructured(t *testing.T) {
 	require.Equal(t, resolveAbsolutePath(configPath), document.Path)
 }
 
+func TestCompactSessionDocumentRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	initial := `providers:
+  items:
+    test:
+      protocol: codex
+      model_capabilities:
+        sample: {auto_compact_mode: custom, auto_compact_prompt: write, auto_compact_resume_prompt: read}
+`
+	require.NoError(t, os.WriteFile(path, []byte(initial), 0600))
+	service := NewLocalConfigDocumentService(path)
+	document, err := service.LoadDocument()
+	require.NoError(t, err)
+	request := runtimeapi.ConfigDocumentSaveRequest{Mode: "structured", Parsed: document.Parsed}
+	saved, err := service.SaveDocument(request)
+	require.NoError(t, err)
+	require.Contains(t, saved.Raw, "compact_session_version: 1")
+	require.Contains(t, saved.Raw, "compact_session_strategy: new_session")
+	request.Parsed = saved.Parsed
+	provider := configDocumentProviderItems(saved.Parsed.(map[string]any))["test"].(map[string]any)
+	card := provider["model_capabilities"].(map[string]any)["sample"].(map[string]any)
+	delete(card, "compact_session_strategy")
+	sparse, err := service.SaveDocument(request)
+	require.NoError(t, err)
+	require.Contains(t, sparse.Raw, "compact_session_strategy: new_session")
+	request.ChangedBy = "workspace_frontend"
+	cleared, err := service.SaveDocument(request)
+	require.NoError(t, err)
+	require.NotContains(t, cleared.Raw, "compact_session_strategy")
+	require.Contains(t, cleared.Raw, "compact_session_version: 1")
+	require.Equal(t, runtimeConfigPathHotReload, classifyConfigDocumentPath("providers.items.test.model_capabilities.sample.compact_session_strategy"))
+}
+
 func TestLocalConfigDocumentServiceCodexRemoteCompaction(test *testing.T) {
 	require.Equal(test, runtimeConfigPathHotReload, classifyConfigDocumentPath("providers.items.test.codex.remote_compaction"))
 	path := filepath.Join(test.TempDir(), "config.yaml")

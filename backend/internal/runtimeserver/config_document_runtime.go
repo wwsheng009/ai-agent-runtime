@@ -444,6 +444,7 @@ func classifyProviderItemPath(path string) runtimeConfigPathDisposition {
 		hasConfigPathPrefix(fieldPath, "privacy"),
 		hasConfigPathPrefix(fieldPath, "session_title"),
 		hasConfigPathPrefix(fieldPath, "model_capabilities"),
+		hasConfigPathPrefix(fieldPath, "compact_session_version"),
 		hasConfigPathPrefix(fieldPath, "base_url"),
 		hasConfigPathPrefix(fieldPath, "api_key"),
 		hasConfigPathPrefix(fieldPath, "api_keys"),

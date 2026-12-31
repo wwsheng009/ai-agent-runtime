@@ -461,6 +461,7 @@ func (s *LocalConfigDocumentService) resolveDocumentBytesWithCurrent(
 	if mergedSparseStructured {
 		normalizedParsed = mergeConfigDocumentValues(currentParsed, normalizedParsed)
 	}
+	prepareCompactSessionSave(currentParsed, normalizedParsed, isAuthoritativeStructuredSave(req))
 
 	content, err := marshalConfigDocumentValue(normalizedParsed, format)
 	if err != nil {

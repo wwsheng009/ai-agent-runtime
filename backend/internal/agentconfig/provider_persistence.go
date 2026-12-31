@@ -98,6 +98,19 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 			upsertYAMLMappingValue(itemsNode, update.Name, providerNode)
 		}
 		providerNode.Style = 0
+		var previous Provider
+		if err := decodeYAMLNode(providerNode, &previous); err != nil {
+			return err
+		}
+		previous.MigrateCompactSessions()
+		if update.ModelCapabilities == nil {
+			for model, card := range previous.ModelCapabilities {
+				if card.CompactSessionMigrated {
+					cards := mappingValue(providerNode, "model_capabilities")
+					upsertYAMLMappingValue(mappingValue(cards, model), "compact_session_strategy", stringYAMLNode(card.CompactSessionStrategy))
+				}
+			}
+		}
 
 		if err := applyProviderConfigYAMLUpdate(providerNode, update); err != nil {
 			return err
@@ -119,6 +132,13 @@ func UpdateProviderConfig(configPath string, update ProviderConfigUpdate) (*Prov
 		}
 		if err := decoded.Codex.Validate(decoded.GetProtocol(), globalHeaders, decoded.Headers); err != nil {
 			return fmt.Errorf("providers.items.%s: %w", update.Name, err)
+		}
+		if err := decoded.validateCompactSessions(update.Name); err != nil {
+			return err
+		}
+		if decoded.GetProtocol() == "codex" && decoded.CompactSessionVersion == 0 {
+			decoded.CompactSessionVersion = CompactSessionVersion
+			upsertYAMLMappingValue(providerNode, "compact_session_version", intYAMLNode(CompactSessionVersion))
 		}
 		updated = decoded
 		return nil
@@ -614,6 +634,13 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	upsertNonZeroIntYAMLValue(node, "auto_compact_round_limit", spec.AutoCompactRoundLimit)
 	upsertNonZeroStringYAMLValue(node, "auto_compact_round_mode", spec.AutoCompactRoundMode)
 	upsertNonZeroStringYAMLValue(node, "auto_compact_mode", strings.ToLower(strings.TrimSpace(spec.AutoCompactMode)))
+	upsertNonZeroStringYAMLValue(node, "compact_session_strategy", strings.ToLower(strings.TrimSpace(spec.CompactSessionStrategy)))
+	if strings.TrimSpace(spec.AutoCompactPrompt) != "" {
+		upsertYAMLMappingValue(node, "auto_compact_prompt", stringYAMLNode(spec.AutoCompactPrompt))
+	}
+	if strings.TrimSpace(spec.AutoCompactResumePrompt) != "" {
+		upsertYAMLMappingValue(node, "auto_compact_resume_prompt", stringYAMLNode(spec.AutoCompactResumePrompt))
+	}
 	if spec.SupportsRemoteCompact != nil {
 		upsertYAMLMappingValue(node, "supports_remote_compact", boolYAMLNode(*spec.SupportsRemoteCompact))
 	}
@@ -647,6 +674,9 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		spec.AutoCompactRoundLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
+		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&
+		strings.TrimSpace(spec.AutoCompactPrompt) == "" &&
+		strings.TrimSpace(spec.AutoCompactResumePrompt) == "" &&
 		spec.SupportsRemoteCompact == nil &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == "" &&
 		spec.SupportsSearchTool == nil &&

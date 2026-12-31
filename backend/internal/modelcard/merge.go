@@ -8,6 +8,8 @@ import (
 
 func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	var merged agentconfig.ModelCapabilitySpec
+	merged.CompactSessionStrategy = existing.CompactSessionStrategy
+	merged.CompactSessionMigrated = existing.CompactSessionMigrated
 	// Outbound privacy is local policy, never a capability advertised by a model.
 	if existing.PrivacyEnabled != nil {
 		merged.PrivacyEnabled = new(*existing.PrivacyEnabled)
@@ -23,6 +25,8 @@ func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilityS
 // any remaining provider-local fields that the card does not set.
 func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	card.PrivacyEnabled = existing.PrivacyEnabled
+	card.CompactSessionStrategy = existing.CompactSessionStrategy
+	card.CompactSessionMigrated = existing.CompactSessionMigrated
 	// Refresh may discover support, but must not undo a local opt-out.
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
 		card.SupportsRemoteCompact = nil
@@ -46,6 +50,8 @@ func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) a
 // 已保存的显式配置，刷新命令才做覆盖。
 func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	remote.PrivacyEnabled = existing.PrivacyEnabled
+	remote.CompactSessionStrategy = existing.CompactSessionStrategy
+	remote.CompactSessionMigrated = existing.CompactSessionMigrated
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
 		remote.SupportsRemoteCompact = nil
 	}
@@ -171,6 +177,12 @@ func fillCapabilityMissing(target *agentconfig.ModelCapabilitySpec, source agent
 	}
 	if strings.TrimSpace(target.AutoCompactMode) == "" && strings.TrimSpace(source.AutoCompactMode) != "" {
 		target.AutoCompactMode = strings.TrimSpace(source.AutoCompactMode)
+	}
+	if strings.TrimSpace(target.AutoCompactPrompt) == "" {
+		target.AutoCompactPrompt = source.AutoCompactPrompt
+	}
+	if strings.TrimSpace(target.AutoCompactResumePrompt) == "" {
+		target.AutoCompactResumePrompt = source.AutoCompactResumePrompt
 	}
 	if target.SupportsRemoteCompact == nil && source.SupportsRemoteCompact != nil {
 		target.SupportsRemoteCompact = new(*source.SupportsRemoteCompact)
@@ -299,6 +311,15 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if strings.TrimSpace(spec.AutoCompactMode) != "" {
 		fields = append(fields, "auto_compact_mode")
 	}
+	if strings.TrimSpace(spec.CompactSessionStrategy) != "" {
+		fields = append(fields, "compact_session_strategy")
+	}
+	if strings.TrimSpace(spec.AutoCompactPrompt) != "" {
+		fields = append(fields, "auto_compact_prompt")
+	}
+	if strings.TrimSpace(spec.AutoCompactResumePrompt) != "" {
+		fields = append(fields, "auto_compact_resume_prompt")
+	}
 	if spec.SupportsRemoteCompact != nil {
 		fields = append(fields, "supports_remote_compact")
 	}
@@ -362,7 +383,9 @@ func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
 	if strings.TrimSpace(a.AutoCompactRoundMode) != strings.TrimSpace(b.AutoCompactRoundMode) {
 		return false
 	}
-	if strings.TrimSpace(a.AutoCompactMode) != strings.TrimSpace(b.AutoCompactMode) {
+	if strings.TrimSpace(a.AutoCompactMode) != strings.TrimSpace(b.AutoCompactMode) ||
+		strings.TrimSpace(a.CompactSessionStrategy) != strings.TrimSpace(b.CompactSessionStrategy) ||
+		a.AutoCompactPrompt != b.AutoCompactPrompt || a.AutoCompactResumePrompt != b.AutoCompactResumePrompt {
 		return false
 	}
 	if strings.TrimSpace(a.CompactReasoningEffort) != strings.TrimSpace(b.CompactReasoningEffort) {
@@ -462,6 +485,9 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		spec.AutoCompactRoundLimit == 0 &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
+		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&
+		strings.TrimSpace(spec.AutoCompactPrompt) == "" &&
+		strings.TrimSpace(spec.AutoCompactResumePrompt) == "" &&
 		spec.SupportsRemoteCompact == nil &&
 		strings.TrimSpace(spec.CompactReasoningEffort) == ""
 }

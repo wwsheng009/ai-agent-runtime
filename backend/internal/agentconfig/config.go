@@ -268,15 +268,19 @@ type ModelCapabilitySpec struct {
 	// PreferWebsockets enables the Codex Responses-over-WebSocket transport for
 	// this model. A pointer keeps an omitted value distinct from an explicit
 	// false so model-card fallbacks and provider overrides can be merged safely.
-	PreferWebsockets      *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
-	UseResponsesLite      *bool   `yaml:"use_responses_lite,omitempty" mapstructure:"use_responses_lite" json:"use_responses_lite,omitempty"`
-	MaxContextTokens      int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
-	MaxTokens             int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
-	AutoCompactRatio      float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
-	AutoCompactTokenLimit int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
-	AutoCompactRoundLimit int     `yaml:"auto_compact_round_limit" mapstructure:"auto_compact_round_limit" json:"auto_compact_round_limit"`
-	AutoCompactRoundMode  string  `yaml:"auto_compact_round_mode" mapstructure:"auto_compact_round_mode" json:"auto_compact_round_mode"`
-	AutoCompactMode       string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"`
+	PreferWebsockets        *bool   `yaml:"prefer_websockets,omitempty" mapstructure:"prefer_websockets" json:"prefer_websockets,omitempty"`
+	UseResponsesLite        *bool   `yaml:"use_responses_lite,omitempty" mapstructure:"use_responses_lite" json:"use_responses_lite,omitempty"`
+	MaxContextTokens        int     `yaml:"max_context_tokens" mapstructure:"max_context_tokens" json:"max_context_tokens"`
+	MaxTokens               int     `yaml:"max_tokens" mapstructure:"max_tokens" json:"max_tokens"`
+	AutoCompactRatio        float64 `yaml:"auto_compact_ratio" mapstructure:"auto_compact_ratio" json:"auto_compact_ratio"`
+	AutoCompactTokenLimit   int     `yaml:"auto_compact_token_limit" mapstructure:"auto_compact_token_limit" json:"auto_compact_token_limit"`
+	AutoCompactRoundLimit   int     `yaml:"auto_compact_round_limit" mapstructure:"auto_compact_round_limit" json:"auto_compact_round_limit"`
+	AutoCompactRoundMode    string  `yaml:"auto_compact_round_mode" mapstructure:"auto_compact_round_mode" json:"auto_compact_round_mode"`
+	AutoCompactMode         string  `yaml:"auto_compact_mode" mapstructure:"auto_compact_mode" json:"auto_compact_mode"`
+	CompactSessionStrategy  string  `yaml:"compact_session_strategy,omitempty" mapstructure:"compact_session_strategy" json:"compact_session_strategy,omitempty"`
+	CompactSessionMigrated  bool    `yaml:"-" mapstructure:"-" json:"-"`
+	AutoCompactPrompt       string  `yaml:"auto_compact_prompt,omitempty" mapstructure:"auto_compact_prompt" json:"auto_compact_prompt,omitempty"`
+	AutoCompactResumePrompt string  `yaml:"auto_compact_resume_prompt,omitempty" mapstructure:"auto_compact_resume_prompt" json:"auto_compact_resume_prompt,omitempty"`
 	// nil inherits capability discovery; explicit false also blocks manual native requests.
 	SupportsRemoteCompact  *bool  `yaml:"supports_remote_compact,omitempty" mapstructure:"supports_remote_compact" json:"supports_remote_compact,omitempty"`
 	CompactReasoningEffort string `yaml:"compact_reasoning_effort" mapstructure:"compact_reasoning_effort" json:"compact_reasoning_effort"`
@@ -318,32 +322,33 @@ func (s ModelCapabilitySpec) EffectiveNativeWebSearch() NativeWebSearchCapabilit
 // Provider holds provider configuration.
 type Provider struct {
 	// Bound on configuration load for standalone CLI and gateway routes.
-	GlobalPrivacy      *privacy.Config                `yaml:"-" mapstructure:"-" json:"-"`
-	Privacy            privacy.ProviderConfig         `yaml:"privacy,omitempty" mapstructure:"privacy" json:"privacy,omitzero"`
-	SessionTitle       SessionTitleConfig             `yaml:"session_title,omitempty" mapstructure:"session_title" json:"session_title,omitzero"`
-	Enabled            bool                           `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
-	Type               string                         `yaml:"type" mapstructure:"type" json:"type"`
-	Protocol           string                         `yaml:"protocol" mapstructure:"protocol" json:"protocol"`
-	Compatibility      CompatibilityConfig            `yaml:"compatibility,omitempty" mapstructure:"compatibility" json:"compatibility,omitempty"`
-	Codex              CodexConfig                    `yaml:"codex,omitempty" mapstructure:"codex" json:"codex,omitempty"`
-	BaseURL            string                         `yaml:"base_url" mapstructure:"base_url" json:"base_url"`
-	APIPath            string                         `yaml:"api_path" mapstructure:"api_path" json:"api_path"`
-	ForwardURL         string                         `yaml:"forward_url" mapstructure:"forward_url" json:"forward_url"`
-	APIKey             string                         `yaml:"api_key" mapstructure:"api_key" json:"api_key"`
-	APIKeys            []string                       `yaml:"api_keys" mapstructure:"api_keys" json:"api_keys"`
-	APIKeyRef          string                         `yaml:"api_key_ref" mapstructure:"api_key_ref" json:"api_key_ref"`
-	AuthMode           string                         `yaml:"auth_mode,omitempty" mapstructure:"auth_mode" json:"auth_mode,omitempty"`
-	AuthRef            string                         `yaml:"auth_ref,omitempty" mapstructure:"auth_ref" json:"auth_ref,omitempty"`
-	ModelsPath         string                         `yaml:"models_path,omitempty" mapstructure:"models_path" json:"models_path,omitempty"`
-	ModelsVerifiedAt   string                         `yaml:"models_verified_at,omitempty" mapstructure:"models_verified_at" json:"models_verified_at,omitempty"`
-	DefaultModel       string                         `yaml:"default_model" mapstructure:"default_model" json:"default_model"`
-	SupportedModels    []string                       `yaml:"supported_models" mapstructure:"supported_models" json:"supported_models"`
-	Headers            map[string]string              `yaml:"headers" mapstructure:"headers" json:"headers"`
-	HeaderMappings     map[string]string              `yaml:"header_mappings" mapstructure:"header_mappings" json:"header_mappings"`
-	HeaderMappingRules []HeaderMappingRule            `yaml:"header_mapping_rules" mapstructure:"header_mapping_rules" json:"header_mapping_rules"`
-	SupportTypes       []string                       `yaml:"support_types" mapstructure:"support_types" json:"support_types"`
-	ModelMappings      map[string]string              `yaml:"model_mappings" mapstructure:"model_mappings" json:"model_mappings"`
-	ModelCapabilities  map[string]ModelCapabilitySpec `yaml:"model_capabilities" mapstructure:"model_capabilities" json:"model_capabilities"`
+	GlobalPrivacy         *privacy.Config                `yaml:"-" mapstructure:"-" json:"-"`
+	Privacy               privacy.ProviderConfig         `yaml:"privacy,omitempty" mapstructure:"privacy" json:"privacy,omitzero"`
+	SessionTitle          SessionTitleConfig             `yaml:"session_title,omitempty" mapstructure:"session_title" json:"session_title,omitzero"`
+	Enabled               bool                           `yaml:"enabled" mapstructure:"enabled" json:"enabled"`
+	Type                  string                         `yaml:"type" mapstructure:"type" json:"type"`
+	Protocol              string                         `yaml:"protocol" mapstructure:"protocol" json:"protocol"`
+	Compatibility         CompatibilityConfig            `yaml:"compatibility,omitempty" mapstructure:"compatibility" json:"compatibility,omitempty"`
+	Codex                 CodexConfig                    `yaml:"codex,omitempty" mapstructure:"codex" json:"codex,omitempty"`
+	BaseURL               string                         `yaml:"base_url" mapstructure:"base_url" json:"base_url"`
+	APIPath               string                         `yaml:"api_path" mapstructure:"api_path" json:"api_path"`
+	ForwardURL            string                         `yaml:"forward_url" mapstructure:"forward_url" json:"forward_url"`
+	APIKey                string                         `yaml:"api_key" mapstructure:"api_key" json:"api_key"`
+	APIKeys               []string                       `yaml:"api_keys" mapstructure:"api_keys" json:"api_keys"`
+	APIKeyRef             string                         `yaml:"api_key_ref" mapstructure:"api_key_ref" json:"api_key_ref"`
+	AuthMode              string                         `yaml:"auth_mode,omitempty" mapstructure:"auth_mode" json:"auth_mode,omitempty"`
+	AuthRef               string                         `yaml:"auth_ref,omitempty" mapstructure:"auth_ref" json:"auth_ref,omitempty"`
+	ModelsPath            string                         `yaml:"models_path,omitempty" mapstructure:"models_path" json:"models_path,omitempty"`
+	ModelsVerifiedAt      string                         `yaml:"models_verified_at,omitempty" mapstructure:"models_verified_at" json:"models_verified_at,omitempty"`
+	DefaultModel          string                         `yaml:"default_model" mapstructure:"default_model" json:"default_model"`
+	SupportedModels       []string                       `yaml:"supported_models" mapstructure:"supported_models" json:"supported_models"`
+	Headers               map[string]string              `yaml:"headers" mapstructure:"headers" json:"headers"`
+	HeaderMappings        map[string]string              `yaml:"header_mappings" mapstructure:"header_mappings" json:"header_mappings"`
+	HeaderMappingRules    []HeaderMappingRule            `yaml:"header_mapping_rules" mapstructure:"header_mapping_rules" json:"header_mapping_rules"`
+	SupportTypes          []string                       `yaml:"support_types" mapstructure:"support_types" json:"support_types"`
+	ModelMappings         map[string]string              `yaml:"model_mappings" mapstructure:"model_mappings" json:"model_mappings"`
+	ModelCapabilities     map[string]ModelCapabilitySpec `yaml:"model_capabilities" mapstructure:"model_capabilities" json:"model_capabilities"`
+	CompactSessionVersion int                            `yaml:"compact_session_version,omitempty" mapstructure:"compact_session_version" json:"compact_session_version,omitempty"`
 	// ResponseMarkerRules lists provider-scoped response marker strip rules.
 	// Each rule matches a set of models (glob, case-insensitive) and strips
 	// the configured literal markers from streamed assistant content before
@@ -387,10 +392,32 @@ type ResponseMarkerRule struct {
 // CodexConfig is opt-in per selected provider. Neither routing affinity nor
 // cache inheritance is configurable: Session-Id follows the final wire key.
 type CodexConfig struct {
-	RemoteCompaction   string               `yaml:"remote_compaction,omitempty" mapstructure:"remote_compaction" json:"remote_compaction,omitempty"`
-	IdentityMode       string               `yaml:"identity_mode,omitempty" mapstructure:"identity_mode" json:"identity_mode,omitempty"`
-	SupportsWebsockets *bool                `yaml:"supports_websockets,omitempty" mapstructure:"supports_websockets" json:"supports_websockets,omitempty"`
-	Websocket          CodexWebSocketConfig `yaml:"websocket,omitempty" mapstructure:"websocket" json:"websocket,omitempty"`
+	RequestProfile         string               `yaml:"request_profile,omitempty" mapstructure:"request_profile" json:"request_profile,omitempty"`
+	RemoteCompaction       string               `yaml:"remote_compaction,omitempty" mapstructure:"remote_compaction" json:"remote_compaction,omitempty"`
+	IdentityMode           string               `yaml:"identity_mode,omitempty" mapstructure:"identity_mode" json:"identity_mode,omitempty"`
+	SupportsInternalReplay *bool                `yaml:"supports_internal_replay,omitempty" mapstructure:"supports_internal_replay" json:"supports_internal_replay,omitempty"`
+	SupportsWebsockets     *bool                `yaml:"supports_websockets,omitempty" mapstructure:"supports_websockets" json:"supports_websockets,omitempty"`
+	Websocket              CodexWebSocketConfig `yaml:"websocket,omitempty" mapstructure:"websocket" json:"websocket,omitempty"`
+}
+
+func (c CodexConfig) InternalReplayEnabled(baseURL, apiPath string) bool {
+	if c.SupportsInternalReplay != nil {
+		return *c.SupportsInternalReplay
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = "https://api.openai.com"
+	}
+	endpoint, err := url.Parse(JoinBaseURLAndPath(baseURL, apiPath))
+	if err != nil || endpoint.Scheme != "https" || endpoint.User != nil {
+		return false
+	}
+	switch strings.ToLower(endpoint.Hostname()) {
+	case "api.openai.com":
+		return true
+	case "chatgpt.com":
+		return strings.HasPrefix(endpoint.Path+"/", "/backend-api/codex/")
+	}
+	return false
 }
 
 // CodexWebSocketConfig applies after WebSocket selection. Keep overrides
@@ -463,6 +490,17 @@ func (c CodexConfig) Validate(protocol string, layers ...map[string]string) erro
 		if !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
 			return fmt.Errorf("codex.remote_compaction requires codex protocol")
 		}
+	}
+	if c.RequestProfile != "" {
+		if c.RequestProfile != "legacy" && c.RequestProfile != "cli" {
+			return fmt.Errorf("invalid codex.request_profile %q (want legacy or cli)", c.RequestProfile)
+		}
+		if !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+			return fmt.Errorf("codex.request_profile requires codex protocol")
+		}
+	}
+	if c.SupportsInternalReplay != nil && !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		return fmt.Errorf("codex.supports_internal_replay requires codex protocol")
 	}
 	if (c.SupportsWebsockets != nil || c.Websocket != (CodexWebSocketConfig{})) && !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
 		return fmt.Errorf("codex websocket options require codex protocol")
@@ -1827,6 +1865,8 @@ const (
 	CompactModeSummary       = "summary"
 	CompactModeNative        = "native"
 	CompactModeDeterministic = "deterministic"
+	CompactModeCustom        = "custom"
+	HandoffFilePlaceholder   = "{{file}}"
 )
 
 // NormalizeAutoCompactMode keeps an unset override distinct from explicit auto
@@ -1834,17 +1874,40 @@ const (
 func NormalizeAutoCompactMode(raw string) (string, bool) {
 	mode := strings.ToLower(strings.TrimSpace(raw))
 	switch mode {
-	case "", CompactModeAuto, CompactModeSummary, CompactModeNative, CompactModeDeterministic:
+	case "", CompactModeAuto, CompactModeSummary, CompactModeNative, CompactModeDeterministic, CompactModeCustom:
 		return mode, true
 	default:
 		return "", false
 	}
 }
 
+func (spec ModelCapabilitySpec) ValidateAutoCompact() error {
+	strategy, valid := NormalizeCompactSessionStrategy(spec.CompactSessionStrategy)
+	if !valid {
+		return fmt.Errorf("compact_session_strategy: expected codex or new_session, got %q", spec.CompactSessionStrategy)
+	}
+	mode, ok := NormalizeAutoCompactMode(spec.AutoCompactMode)
+	if strategy == CompactSessionNew && mode == CompactModeNative {
+		return fmt.Errorf("compact_session_strategy: native cannot use new_session")
+	}
+	if !ok {
+		return fmt.Errorf("auto_compact_mode: expected auto, summary, native, deterministic or custom, got %q", spec.AutoCompactMode)
+	}
+	if mode == CompactModeCustom {
+		if strings.TrimSpace(spec.AutoCompactPrompt) == "" {
+			return fmt.Errorf("auto_compact_prompt: required for custom file handoff")
+		}
+		if strings.TrimSpace(spec.AutoCompactResumePrompt) == "" {
+			return fmt.Errorf("auto_compact_resume_prompt: required for custom file handoff")
+		}
+	}
+	return nil
+}
+
 func validateAutoCompactModes(provider string, capabilities map[string]ModelCapabilitySpec) error {
 	for model, spec := range capabilities {
-		if _, ok := NormalizeAutoCompactMode(spec.AutoCompactMode); !ok {
-			return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s.auto_compact_mode: expected auto, summary, native or deterministic, got %q", provider, model, spec.AutoCompactMode)
+		if err := spec.ValidateAutoCompact(); err != nil {
+			return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s.%w", provider, model, err)
 		}
 	}
 	return nil
@@ -1882,6 +1945,11 @@ func ValidateConfig(cfg *Config) error {
 		if err := validateAutoCompactModes(name, provider.ModelCapabilities); err != nil {
 			return err
 		}
+		provider.MigrateCompactSessions()
+		if err := provider.validateCompactSessions(name); err != nil {
+			return err
+		}
+		cfg.Providers.Items[name] = provider
 		for model, spec := range provider.ModelCapabilities {
 			if err := spec.ValidateUserAgent(); err != nil {
 				return fmt.Errorf("invalid providers.items.%s.model_capabilities.%s: %w", name, model, err)
