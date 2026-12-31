@@ -43,15 +43,12 @@ func newPermissionGrantStores(root string) (*runtimepolicy.MemoryGrantStore, run
 	return session, store
 }
 
-// permissionWorkspaceRoot resolves the workspace root used for the durable
-// grant store: the tool policy anchor first (hosts set it from the runtime
-// workspace config), then the process working directory.
+// A server hosts multiple projects. Scope durable grants to the same root as
+// file tools, not to the server-wide policy anchor when a session is bound.
 func (a *SessionActor) permissionWorkspaceRoot() string {
-	if a != nil && a.agent != nil {
-		if policy := a.agent.GetToolExecutionPolicy(); policy != nil {
-			if root := strings.TrimSpace(policy.PathAnchorRoot); root != "" {
-				return root
-			}
+	if a != nil {
+		if root := a.agent.EffectiveToolWorkspaceRoot(); root != "" {
+			return root
 		}
 	}
 	if root, err := os.Getwd(); err == nil {

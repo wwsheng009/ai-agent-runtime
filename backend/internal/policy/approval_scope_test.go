@@ -190,8 +190,10 @@ func TestEngineApprovalRememberScopeRoutesToStores(t *testing.T) {
 	assert.Equal(t, RememberScopeProject, grants[0].Scope)
 	assert.Equal(t, GrantPatternPath+"docs/a.md", grants[0].Pattern)
 
-	// A brand-new session (fresh memory store) still sees the durable grant.
-	freshSession := &Engine{Mode: ModeDefault, Grants: &MemoryGrantStore{}, ProjectGrants: projectStore}
+	// Reopen from disk, not the original store's in-memory cache.
+	reopened, err := OpenProjectGrantStore(projectRoot)
+	require.NoError(t, err)
+	freshSession := &Engine{Mode: ModeDefault, Grants: &MemoryGrantStore{}, ProjectGrants: reopened}
 	decision, err = freshSession.Evaluate(context.Background(), EvalRequest{
 		ToolName: "write",
 		Args:     map[string]interface{}{"file_path": "docs/a.md", "content": "y"},
@@ -211,6 +213,18 @@ func TestEngineApprovalRememberScopeRoutesToStores(t *testing.T) {
 	// headless deny: proof the narrow pattern did not match.
 	assert.Equal(t, DecisionDeny, decision.Type)
 	assert.NotEqual(t, StageGrants, decision.Stage)
+
+	// The same relative path in a different project must ask again.
+	other, err := OpenProjectGrantStore(t.TempDir())
+	require.NoError(t, err)
+	otherSession := &Engine{Mode: ModeDefault, Grants: &MemoryGrantStore{}, ProjectGrants: other}
+	decision, err = otherSession.Evaluate(context.Background(), EvalRequest{
+		ToolName: "write",
+		Args:     map[string]interface{}{"file_path": "docs/a.md", "content": "y"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, DecisionDeny, decision.Type)
+	assert.NotEqual(t, StageGrants, decision.Stage)
 }
 
 func TestEngineApprovalSessionScopeStaysInMemory(t *testing.T) {
@@ -223,14 +237,27 @@ func TestEngineApprovalSessionScopeStaysInMemory(t *testing.T) {
 		ProjectGrants: projectStore,
 		AskHandler:    rememberScopeApprovalHandler{scope: RememberScopeSession},
 	}
-	_, err = engine.Evaluate(context.Background(), EvalRequest{
+	request := EvalRequest{
 		ToolName: "write",
 		Args:     map[string]interface{}{"file_path": "a.go", "content": "x"},
-	})
+	}
+	_, err = engine.Evaluate(context.Background(), request)
 	require.NoError(t, err)
 	require.Len(t, sessionStore.List(), 1)
 	assert.Empty(t, projectStore.List())
 	assert.Equal(t, GrantPatternPath+"a.go", sessionStore.List()[0].Pattern)
+
+	engine.AskHandler = denyApprovalHandler{}
+	repeated, err := engine.Evaluate(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, StageGrants, repeated.Stage)
+	assert.Equal(t, DecisionAllow, repeated.Type)
+
+	freshSession := &Engine{Mode: ModeDefault, Grants: &MemoryGrantStore{}, ProjectGrants: projectStore}
+	decision, err := freshSession.Evaluate(context.Background(), request)
+	require.NoError(t, err)
+	assert.Equal(t, DecisionDeny, decision.Type)
+	assert.NotEqual(t, StageGrants, decision.Stage)
 }
 
 func TestEngineApprovalFeedbackEntersDenyReason(t *testing.T) {
