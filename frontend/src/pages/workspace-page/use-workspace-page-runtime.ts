@@ -46,7 +46,7 @@ export function useWorkspacePageRuntime() {
   } = useWorkspaceSessionSwitchGuard({
     currentSessionResponding,
     onSelectThread: handleSelectThread,
-    selectedThread,
+    selectedThread: selectedThread ?? null,
     threads,
   });
   // P0-2：多会话运行时接线（后台订阅候选 / 建连游标 / 事件归约 / 活动投影 /
@@ -67,6 +67,7 @@ export function useWorkspacePageRuntime() {
     responding: currentSessionResponding,
     selectedSessionId: selectedThread?.sessionId ?? null,
     stopSelectedSession: handleStopResponding,
+    stopBackground: turn.stopResponding,
     threads,
     trajectoryStorePool,
   });

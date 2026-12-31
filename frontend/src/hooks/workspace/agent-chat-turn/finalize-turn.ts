@@ -155,7 +155,7 @@ export function createTurnFinalizer(deps: TurnFinalizerDeps): TurnFinalizer {
     const finalText =
       terminalText ||
       (stopped
-        ? "Response stopped before any text was returned."
+        ? ""
         : "Runtime request completed, but no textual output was returned.");
 
     // 冲刷轨迹批处理器：确保快照包含全部 SSE 事件后再做双跑校验。

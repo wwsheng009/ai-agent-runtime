@@ -1,6 +1,7 @@
 // 由 components/workspace/workspace-shell.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
+import { WorkspaceDirectoryAddDialog } from "@/components/workspace/workspace-directory-add-dialog";
 
 import { MessageComposer } from "@/components/workspace/message-composer";
 import { ComposerContextUsageControl } from "@/components/workspace/composer-context-usage-control";
@@ -19,6 +20,7 @@ import {
 import { type WorkspaceMainSectionProps } from "@/components/workspace/workspace-shell/main-section-props";
 import { WorkspaceMainSectionCommandDialogs } from "@/components/workspace/workspace-shell/main-section-command-dialogs";
 import { SessionInteractionDock } from "@/components/workspace/workspace-shell/session-interaction-dock";
+import { TurnFeedback } from "./turn-feedback";
 import { NewThreadPlaceholder } from "@/components/workspace/workspace-shell/new-thread-placeholder";
 import { useWorkspaceMainSectionController } from "@/components/workspace/workspace-shell/use-main-section-controller";
 import { WorkspaceViewTabBar } from "@/components/workspace/workspace-shell/view-tab-bar";
@@ -86,6 +88,7 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
     onRetryConnection,
     onSelectBacktrackNavigationMessage,
     onSelectWorkspaceDirectory,
+    onAddWorkspaceDirectory,
     onStopResponding,
     onToggleRightRail,
     openSettings,
@@ -152,6 +155,9 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
     skillsSurfaceVisible,
     workspaceSelection,
   } = useWorkspaceMainSectionController(props);
+  const [adding, setAdding] = useState(false);
+  const missingDirectory = workspaceSelection?.selectedId &&
+    !workspaceSelection.options.some((dir) => dir.id === workspaceSelection.selectedId);
 
   return (
     <section
@@ -297,8 +303,9 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
               )}
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 px-3 sm:px-4">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 sm:px-4">
               <NewThreadPlaceholder
+                draft={draft}
                 onDraftChange={onDraftChange}
                 suggestions={newThreadSuggestions}
                 t={t}
@@ -320,8 +327,8 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
             className={cn(
               "pointer-events-none z-30 px-3 sm:px-4 lg:px-5",
               isNewThread
-                ? "relative inset-auto mx-auto w-full pb-0"
-                : "absolute inset-x-0 bottom-0 pb-3",
+                ? "relative inset-auto mx-auto w-full shrink-0 pb-0 max-h-[calc(100%-4.5rem)] overflow-y-auto has-[[data-composer-menu]]:overflow-visible"
+                : "absolute inset-x-0 bottom-0 max-h-full overflow-y-auto pb-3 has-[[data-composer-menu]]:overflow-visible",
             )}
           >
             {chatSurfaceVisible ? (
@@ -332,6 +339,7 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
                   snapshot={selectedThread.todoSnapshot}
                 />
                 {/* 批次 F2 + §4.6：停靠卡 = W − 32px（plan/托管状态行 + 待交互卡片，同一条宽度轴）。 */}
+                <TurnFeedback />
                 <SessionInteractionDock
                   interaction={pendingInteraction ?? null}
                   onAnswerQuestion={onAnswerPendingQuestion}
@@ -347,6 +355,28 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
                 />
                 {/* 批次 F2：输入卡 = W + 32px（比转录列宽一档）。 */}
                 <div className="pointer-events-auto mx-auto w-full max-w-[var(--app-chat-content-width-composer)]">
+                  {workspaceSelection && (
+                    <div className="mb-1 flex items-center gap-2 text-xs">
+                      <select className="min-w-0 flex-1 truncate bg-surface-solid p-1"
+                        aria-label={workspaceSelection.label}
+                        aria-invalid={!!missingDirectory}
+                        title={workspaceSelection.options.find((dir) => dir.id === workspaceSelection.selectedId)?.path}
+                        value={workspaceSelection.selectedId ?? ""}
+                        onChange={(e) => onSelectWorkspaceDirectory?.(e.target.value || null)}>
+                        <option value="">{t("composer.menu.workspaceDefault")}</option>
+                        {missingDirectory && <option value={workspaceSelection.selectedId ?? ""}>{t("composer.menu.workspaceMissing")}</option>}
+                        {workspaceSelection.options.map((dir) =>
+                          <option key={dir.id} value={dir.id}>{dir.label === dir.path ? dir.path : `${dir.label} — ${dir.path}`}</option>)}
+                      </select>
+                      <button type="button" className="shrink-0 p-1 underline" onClick={() => setAdding(true)}>
+                        {t("composer.menu.workspaceAdd")}
+                      </button>
+                      <WorkspaceDirectoryAddDialog open={adding} onClose={() => setAdding(false)} onAdd={onAddWorkspaceDirectory} />
+                    </div>
+                  )}
+                  {workspaceSelection?.statusText && <div role="status" className="text-xs">
+                    {workspaceSelection.statusText}
+                  </div>}
                   <MessageComposer
                     attachments={composerAttachments}
                     commands={composerCommandSurface.commands}
@@ -368,14 +398,19 @@ export function WorkspaceMainSection(props: WorkspaceMainSectionProps) {
                     isNewThread={isNewThread}
                     isResponding={isResponding}
                     modelOptions={modelOptions}
+                    modelSources={props.runtimeModels?.providers.find((provider) =>
+                      provider.name === selectedProvider)?.model_sources}
                     onMenuStateChange={handleComposerMenuStateChange}
                     reasoningEffortDefault={reasoningEffortDefault}
                     reasoningEffortError={reasoningEffortError}
                     reasoningEffortOptions={reasoningEffortOptions}
                     referenceGroups={composerReferenceGroups}
                     skillGroups={composerSkillGroups}
-                    workspaceSelection={workspaceSelection}
-                    onWorkspaceSelect={onSelectWorkspaceDirectory}
+                    workspaceSelection={workspaceSelection && { ...workspaceSelection, options: [
+                      { id: ":register", label: t("composer.menu.workspaceAdd"), path: "" },
+                      ...workspaceSelection.options,
+                    ] }}
+                    onWorkspaceSelect={(id) => id === ":register" ? setAdding(true) : onSelectWorkspaceDirectory?.(id)}
                     onModelChange={onModelChange}
                     onProviderChange={onProviderChange}
                     onReasoningEffortChange={onReasoningEffortChange}

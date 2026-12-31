@@ -438,6 +438,7 @@ export function useComposerMenu({
 
   const reportBlocked = useCallback(
     (classification: ComposerSubmitClassification) => {
+      close();
       if (classification.kind === "unknown-command") {
         setNotice({ kind: "unknown-command", name: classification.name });
         return;
@@ -446,7 +447,7 @@ export function useComposerMenu({
         setNotice({ kind: "incomplete-command" });
       }
     },
-    [],
+    [close],
   );
 
   return {

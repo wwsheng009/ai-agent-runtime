@@ -7,11 +7,13 @@
  *
  * 语义（与 `image-prompt-turn` 一致，绝无乐观伪造）：
  * - 只投递**已上传成功**的服务端路径（调用方传进来的就是这些）；
- * - 会话忙（202 pending）：回滚乐观消息并保留草稿轨，给出可见原因；
- * - 无会话（新线程）：不发送，给出可见原因（不静默丢附件）。
+ * - 新聊天先初始化真实会话，202 转交运行时事件流，绝不自动重发。
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createImageSessionSetup, UnconfirmedSessionCreation } from "./image-session";
+import type { submissionStore } from "./submissions";
+import type { TurnStops } from "../stop-responding";
 import { type Dispatch, type SetStateAction } from "react";
 
 import { type Thread } from "@/data/mock";
@@ -45,11 +47,17 @@ export type UseComposerImageSubmitOptions = {
   turnRegistry: SessionTurnRegistry;
   deltaCoordinator?: RuntimeDeltaCoordinator;
   clearAttachments: () => void;
+  bindSubmission?: (id: string, paths: readonly string[]) => () => void;
+  onCreated?: (sessionId: string) => void;
+  store?: ReturnType<typeof submissionStore>;
+  stops?: TurnStops;
+  draft?: string;
   onSessionTouched?: () => void;
 };
 
 export type ComposerImageSubmitController = {
   notice: ComposerImageSubmitNotice | null;
+  pendingCommand?: { sessionId: string; localId: string; turnId?: string };
   dismissNotice: () => void;
   /** 返回 false = 未启动（无会话 / 会话忙 / 无图）。 */
   start: (
@@ -69,9 +77,15 @@ export function useComposerImageSubmit({
   turnRegistry,
   deltaCoordinator,
   clearAttachments,
+  bindSubmission, onCreated, store, stops, draft,
   onSessionTouched,
 }: UseComposerImageSubmitOptions): ComposerImageSubmitController {
   const [notice, setNotice] = useState<ComposerImageSubmitNotice | null>(null);
+  const [pendingCommand, setPendingCommand] =
+    useState<ComposerImageSubmitController["pendingCommand"]>();
+  const [setup] = useState(createImageSessionSetup);
+  const current = useRef(selectedTurnKey);
+  useEffect(() => { current.current = selectedTurnKey; }, [selectedTurnKey]);
 
   const dismissNotice = useCallback(() => {
     setNotice(null);
@@ -87,9 +101,8 @@ export function useComposerImageSubmit({
       if (!selectedThread || normalized.length === 0) {
         return false;
       }
-      const sessionId = normalizeSessionId(selectedThread.sessionId ?? "");
-      if (!sessionId) {
-        // 附件只挂在已落库会话上：新线程先发一条文字消息创建会话（不静默丢附件）。
+      const existing = normalizeSessionId(selectedThread.sessionId ?? "");
+      if (!existing && (selectedThread.id !== "new" || !onCreated)) {
         setNotice({
           tone: "error",
           messageKey: "composer.attachments.needsSession",
@@ -101,17 +114,32 @@ export function useComposerImageSubmit({
         return false;
       }
       const prepared = prepareTurn(prompt, selectedThread, teamRef);
+      prepared.turnState.imagePrompt = true;
       turnRegistry.beginTurn({
-        key: prepared.turnKey,
+        key: selectedTurnKey,
         threadId: prepared.threadId,
         turnId: prepared.turnId,
         controller: prepared.controller,
         turnState: prepared.turnState,
       });
-      turnRegistry.setStalled(prepared.turnKey, false);
+      turnRegistry.setStalled(selectedTurnKey, false);
+      store?.start(prepared.turnId, selectedTurnKey, selectedTurnKey, draft ?? prompt, true);
       setDraft("");
       setNotice(null);
       prepared.turnTrajectoryStore.reset();
+      const finishTurn = () => {
+        deltaCoordinator?.endTurn(prepared.turnId);
+        turnRegistry.finishTurn(prepared.turnId);
+      };
+      const dispatch = (sessionId: string) => {
+      if (!existing) {
+        prepared.threadSnapshot = { ...prepared.threadSnapshot, id: sessionId, sessionId };
+        prepared.threadId = sessionId;
+        prepared.turnState.currentSessionId = sessionId;
+        turnRegistry.adopt(selectedTurnKey, sessionId);
+        store?.update(prepared.turnId, { thread: sessionId, origin: sessionId });
+        if (current.current === selectedTurnKey) onCreated?.(sessionId);
+      }
 
       const updateCurrentThread = (updater: (thread: Thread) => Thread) => {
         setThreads((current) => {
@@ -156,19 +184,36 @@ export function useComposerImageSubmit({
         controller: prepared.controller,
         updateCurrentThread,
         setNotice,
-        clearAttachments,
+        clearAttachments: bindSubmission?.(sessionId, normalized) ?? clearAttachments,
+        settle: (state, serverTurnId) => {
+          if (state === "pending") {
+            setPendingCommand({ sessionId, localId: prepared.turnId, turnId: serverTurnId });
+          }
+          if (!state || state === "rejected") stops?.finish(sessionId, prepared.turnId);
+          store?.update(prepared.turnId, state && state !== "pending" ? { state } : undefined);
+        },
         onSessionTouched: () => {
           onSessionTouched?.();
         },
-        finishTurn: () => {
-          deltaCoordinator?.endTurn(prepared.turnId);
-          turnRegistry.finishTurn(prepared.turnId);
-        },
+        finishTurn,
+      });
+      };
+      if (existing) dispatch(existing);
+      else void setup(prepared.requestPayload, prepared.controller.signal).then(dispatch, (error) => {
+        const unconfirmed = error instanceof UnconfirmedSessionCreation;
+        store?.update(prepared.turnId, { state: unconfirmed ? "creationUnknown" : "rejected" });
+        if (!prepared.controller.signal.aborted && !(unconfirmed && store)) {
+          setNotice({ tone: "error", messageKey: "composer.attachments.setupFailed",
+            values: { reason: String(error) } });
+        }
+        onSessionTouched?.();
+        finishTurn();
       });
       return true;
     },
     [
       clearAttachments,
+      bindSubmission, setup, onCreated, store, stops, draft,
       deltaCoordinator,
       onSessionTouched,
       prepareTurn,
@@ -181,5 +226,5 @@ export function useComposerImageSubmit({
     ],
   );
 
-  return { notice, dismissNotice, start };
+  return { notice, pendingCommand, dismissNotice, start };
 }

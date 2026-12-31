@@ -85,6 +85,7 @@ export type WorkspaceMainSectionProps = Pick<
   | "workspaceDirectoriesLoading"
   | "selectedWorkspaceDirectoryId"
   | "onSelectWorkspaceDirectory"
+  | "onAddWorkspaceDirectory"
   | "sessionRefreshing"
   | "streamStalled"
   | "trajectoryStore"

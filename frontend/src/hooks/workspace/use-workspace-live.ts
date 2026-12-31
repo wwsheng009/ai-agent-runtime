@@ -8,7 +8,6 @@ import {
   type SetStateAction,
 } from "react";
 
-import { requestSessionTurnInterrupt } from "@/api/runtime/session-turn-control";
 import { type Thread } from "@/data/mock";
 import { type ConnectionStatus } from "@/lib/connection-status";
 import {
@@ -60,6 +59,7 @@ import { isThreadResponding } from "./use-workspace-thread-selection";
 const UNOWNED_TURN_REFRESH_MS = 3_000;
 
 export type UseWorkspaceLiveOptions = {
+  stopTurn: (sessionId: string, turnId: string) => void;
   /** 本地直连回合身份（`/api/agent/chat` 的 POST 拥有者）；空 = 本地没有在途回合。 */
   localTurnId: string | null;
   /** 本地直连回合是否在跑（与 localTurnId 同源）。 */
@@ -103,17 +103,7 @@ export type UseWorkspaceLiveResult = {
    * 两者皆无时为 null。合并成一个 prop 下传，调用方不拼两个可空值。
    */
   parkedTurn: ParkedTurnSurface | null;
-  /**
-   * P4-刷新续传：停止「服务端仍在跑、本地没有请求可 abort」的续传回合。
-   *
-   * 本地回合不走这里——那条路径由 chat-turn hook 在 abort 的同时带本地回合身份
-   * 投递 interrupt（见 use-workspace-agent-chat-turn.stopResponding）。这里只补
-   * 刷新后的入口：新页面没有本地回合，停止按钮不显式发命令就只是本地幻觉
-   * （`resume_on_disconnect` 之后 abort ≠ 服务端回合结束）。
-   *
-   * best-effort（网络失败 / 409 回合已换代都不阻塞 UI），随后主动刷新一次快照让
-   * `active_turn` 收敛，不必等下一次心跳（5s）按钮才变回发送态。
-   */
+  /** 续传没有本地请求，按认领身份走同一停止控制器。 */
   stopResumedTurn: () => Promise<void>;
 };
 
@@ -131,6 +121,7 @@ export type UseWorkspaceLiveResult = {
  * 3. 建连 / 续传：`useSessionRuntimeStream` 按游标重连并渲染增量。
  */
 export function useWorkspaceLive({
+  stopTurn,
   deltaCoordinator,
   localResponding,
   localTurnId,
@@ -220,6 +211,9 @@ export function useWorkspaceLive({
   // 全局 isResponding 保持 true，因此按会话归属（流式消息挂在哪个线程上）判断；
   // 续传回合同理——它挂在刷新后重新认领的那条消息上。
   const currentSessionResponding =
+    // An actor command may complete without any delta or assistant checkpoint.
+    // Keep the send gate closed and sync history when its snapshot goes idle.
+    (resumedTurnActive && sessionActiveTurn?.source === "session_actor") ||
     isThreadResponding(selectedThread, localTurnId) ||
     isThreadResponding(selectedThread, resumedTurnId);
   // 增量闸门：请求在跑（本地或续传）且认领到了回合身份，runtime/stream 的打字机
@@ -271,9 +265,8 @@ export function useWorkspaceLive({
     if (!resumedTurnId) {
       return;
     }
-    await requestSessionTurnInterrupt(sessionId, resumedTurnId);
-    refreshRuntimeState?.();
-  }, [refreshRuntimeState, resumedTurnId, sessionId]);
+    if (normalizedSessionId) stopTurn(normalizedSessionId, resumedTurnId);
+  }, [stopTurn, resumedTurnId, normalizedSessionId]);
   const { connectionStatus, retryConnection } = useSessionRuntimeStream({
     applyRuntimeEventToThread,
     applyRuntimeDeltaToThread,

@@ -10,7 +10,8 @@ import {
 
 type SessionRuntimeEntry = {
   sessionId: string;
-  snapshot: RuntimeSessionSnapshot;
+  snapshot: RuntimeSessionSnapshot | null;
+  commandId?: string;
 };
 
 type SessionRuntimeFailure = {
@@ -22,7 +23,7 @@ export type UseSessionRuntimeStateResult = {
   snapshot: RuntimeSessionSnapshot | null;
   state: RuntimeSessionState | null;
   /**
-   * P4-刷新续传：本会话此刻的在途回合（快照 `active_turn`），无则 null。
+   * 本会话此刻的在途回合：直连 `active_turn` 优先，命令走 durable actor。
    *
    * 与 `state` 相互独立：web 直连会话没有 durable state（`state` 恒为 null），
    * 但在途回合仍会出现在这里——刷新后据此重新挂载回合身份，续传增量流。
@@ -60,8 +61,13 @@ function isNotFound(error: unknown): boolean {
  */
 export function useSessionRuntimeState(
   sessionId?: string,
+  pendingCommand?: { sessionId: string; localId: string; turnId?: string },
 ): UseSessionRuntimeStateResult {
   const trimmedSessionId = sessionId?.trim() ?? "";
+  const command = pendingCommand?.sessionId === trimmedSessionId ? pendingCommand : undefined;
+  const commandId = command?.localId;
+  const receiptId = command?.turnId;
+  const [receipt, setReceipt] = useState<{ id: string; remaining: number }>();
   const [entry, setEntry] = useState<SessionRuntimeEntry | null>(null);
   const [failure, setFailure] = useState<SessionRuntimeFailure | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -79,35 +85,62 @@ export function useSessionRuntimeState(
         }
         // snapshot === null 是后端显式空态（会话存在、无 durable runtime state）：
         // 清掉本会话的陈旧快照，避免把上一轮结果当成当前状态。
-        setEntry(
-          snapshot ? { sessionId: trimmedSessionId, snapshot } : null,
-        );
+        setEntry({ sessionId: trimmedSessionId, commandId, snapshot });
+        if (commandId) {
+          // 202 can arrive before the actor's first durable checkpoint. The
+          // previous idle projection is not completion of this command. Keep
+          // the existing heartbeat for up to two more reads on old runtimes.
+          const state = snapshot?.state;
+          const stale = receiptId && !snapshot?.activeTurn && !snapshot?.parkedTurn &&
+            (!state || (state.status === "idle" && state.finalizedTurnId !== receiptId));
+          setReceipt((previous) => {
+            if (previous?.id === commandId && !previous.remaining) return previous;
+            const remaining = previous?.id === commandId ? previous.remaining - 1 : 2;
+            return { id: commandId, remaining: stale ? remaining : 0 };
+          });
+        }
         setFailure(null);
       })
       .catch((error: unknown) => {
-        if (!active || controller.signal.aborted || isNotFound(error)) {
+        if (!active || controller.signal.aborted) {
           return;
         }
-        setEntry(null);
-        setFailure({ sessionId: trimmedSessionId, error });
+        // A transient fetch failure is not proof that the actor went idle.
+        // Keep the existing heartbeat alive until a new snapshot is available.
+        if (isNotFound(error)) {
+          setEntry({ sessionId: trimmedSessionId, commandId, snapshot: null });
+          if (commandId) setReceipt({ id: commandId, remaining: 0 });
+        }
+        setFailure(isNotFound(error) ? null : { sessionId: trimmedSessionId, error });
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [reloadToken, trimmedSessionId]);
+  }, [commandId, receiptId, reloadToken, trimmedSessionId]);
 
   const refresh = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
 
-  const snapshot =
-    entry && entry.sessionId === trimmedSessionId ? entry.snapshot : null;
+  // A session-open fetch can predate submit_prompt. Invalidate it on 202 and
+  // bridge to the first fresh snapshot using only the actor's receipt.
+  const current = entry?.sessionId === trimmedSessionId && entry.commandId === commandId;
+  const snapshot = current ? entry.snapshot : null;
+  const state = snapshot?.state;
+  // Never replay an old command receipt on returning to a completed session.
+  const awaitingSnapshot = command && (receipt?.id !== commandId || !!receipt?.remaining);
+  const running = state?.sessionId === trimmedSessionId && !snapshot?.parkedTurn &&
+    ["running", "waiting_approval", "waiting_input"].includes(state.status);
+  const actorId = awaitingSnapshot ? command.turnId : running ? state.currentTurnId : undefined;
+  const activeTurn = snapshot?.activeTurn ?? (actorId ? {
+    sessionId: trimmedSessionId, turnId: actorId, source: "session_actor", detached: true,
+  } : null);
 
   return {
     snapshot,
     state: snapshot?.state ?? null,
-    activeTurn: snapshot?.activeTurn ?? null,
+    activeTurn,
     parkedTurn: snapshot?.parkedTurn ?? null,
     error:
       failure && failure.sessionId === trimmedSessionId ? failure.error : null,

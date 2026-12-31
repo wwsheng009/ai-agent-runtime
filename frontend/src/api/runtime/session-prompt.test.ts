@@ -106,12 +106,15 @@ describe("submitRuntimeSessionPrompt", () => {
     });
   });
 
-  it("202 pending 如实回传（会话忙，本轮未执行）", async () => {
-    installFetch(jsonResponse({ ok: true, pending: true, state: { status: "running" } }, 202));
+  it("202 pending 使用命令回执中的回合 ID，不把排队时的其他回合当作目标", async () => {
+    const queued = { ok: true, pending: true, state: { status: "running", current_turn_id: "other" } };
+    expect(normalizeRuntimeSessionPromptPayload(queued).turnId).toBeUndefined();
+    installFetch(jsonResponse({ ...queued, turn_id: "actual" }, 202));
 
     const result = await submitRuntimeSessionPrompt("s-1", "hi", { images: ["/a.png"] });
 
     expect(result.pending).toBe(true);
+    expect(result.turnId).toBe("actual");
     expect(result.attachedImages).toBeNull();
   });
 

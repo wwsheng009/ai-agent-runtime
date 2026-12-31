@@ -87,14 +87,16 @@ export function readComposerTextareaMetrics(
   };
 }
 
-/**
- * 写入布局（幂等）：1px 内不重写样式，避免 auto-grow 与 scrollHeight 互相
- * 反馈造成的抖动；返回最终布局便于测试断言。
- */
+/** 重新测量内容高度，保留 CSS 的最小高度和已溢出草稿的滚动位置。 */
 export function applyComposerTextareaLayout(
   element: HTMLTextAreaElement,
   maxLines: number = COMPOSER_MAX_VISIBLE_LINES,
 ): ComposerTextareaLayout {
+  // scrollHeight 至少等于 clientHeight。撤销插入、删行或加宽窗口后，
+  // 若内容已不再溢出，先解除旧高度的下限，否则输入框只增不减。
+  if (element.style.height && element.scrollHeight <= element.clientHeight) {
+    element.style.height = "0px";
+  }
   const layout = resolveComposerTextareaLayout(
     readComposerTextareaMetrics(element),
     maxLines,

@@ -9,7 +9,6 @@
 
 import { useEffect, useMemo } from "react";
 
-import { requestSessionTurnInterrupt } from "@/api/runtime/session-turn-control";
 import { buildSidebarSessionActivity } from "@/components/workspace/workspace-sidebar/session-row-status";
 import type { Thread } from "@/data/mock";
 import {
@@ -27,7 +26,6 @@ import {
   type SessionActivitySignal,
 } from "@/lib/session-runtime/activity";
 import { MULTI_SESSION_REGISTRY_ENABLED } from "@/lib/session-runtime/flags";
-import { dismissSessionRuntimeNoticesForSession } from "@/lib/session-runtime/notices";
 import type { SessionRuntimeEntrySnapshot } from "@/lib/session-runtime/types";
 import { normalizeSessionId } from "@/lib/session-id";
 import type { TrajectoryStorePool } from "@/lib/trajectory/store-pool";
@@ -42,7 +40,7 @@ export type UseWorkspaceMultiSessionRuntimeOptions = {
   pendingInteractionKind: "approval" | "question" | "plan_review" | null;
   /** 选中会话是否在途（本地 + 续传）。 */
   responding: boolean;
-  /** 选中会话的完整停止路径（收敛未决卡片 + 本地 abort）。 */
+  stopBackground: (sessionId: string, turnId?: string) => void;
   stopSelectedSession: () => void;
   /** 选中会话 id（未归一，可空）。 */
   selectedSessionId: string | null;
@@ -71,6 +69,7 @@ export function useWorkspaceMultiSessionRuntime({
   pendingInteractionKind,
   responding,
   stopSelectedSession,
+  stopBackground,
   selectedSessionId,
   threads,
   trajectoryStorePool,
@@ -192,9 +191,6 @@ export function useWorkspaceMultiSessionRuntime({
   }
 
   // §4.8：侧栏行内停止 —— 按会话投递 interrupt，后台会话没有本地 controller 也能停。
-  // 选中会话且（本地或续传的）在途回合就挂在停止按钮上，复用完整路径（收敛未决卡片 +
-  // 本地 abort）；其余会话只发服务端命令，回合状态由该会话的注册表条目自然收敛。
-  // best-effort：`requestSessionTurnInterrupt` 吞掉 409 / 网络错误，不做重试风暴。
   function handleStopRuntimeSession(sessionId: string) {
     if (!MULTI_SESSION_REGISTRY_ENABLED) {
       return;
@@ -210,12 +206,7 @@ export function useWorkspaceMultiSessionRuntime({
     const entry = sessionRuntimeEntries.find(
       (item) => normalizeSessionId(item.sessionId) === targetSessionId,
     );
-    void requestSessionTurnInterrupt(
-      targetSessionId,
-      entry?.activeTurn?.turnId ?? null,
-    );
-    // 用户已就地处置该会话，清掉它的待办提示，避免「已经停了还挂着等审批」。
-    dismissSessionRuntimeNoticesForSession(targetSessionId);
+    stopBackground(targetSessionId, entry?.activeTurn?.turnId);
   }
 
   return {

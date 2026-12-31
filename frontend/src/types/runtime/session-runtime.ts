@@ -43,6 +43,7 @@ export type RuntimeSessionState = {
   /** 后端状态机原样透传（`running` / `waiting_approval` …），前端不做枚举收窄。 */
   status: string;
   currentTurnId?: string;
+  finalizedTurnId?: string;
   currentCheckpointId?: string;
   /** 未决工具审批（无则 null）；与 `approval_requested` 事件同身份。 */
   pendingApproval: RuntimeSessionApproval | null;

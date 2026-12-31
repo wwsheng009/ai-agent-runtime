@@ -224,6 +224,7 @@ export function WorkspaceSidebar({
 
   // 合并方案 §3.4：原两段显示条件的**并集**——任一段原本会出现的场景，合并段都仍然出现。
   const showWorkspaceSection =
+    typeof onAddWorkspaceDirectory === "function" ||
     sessionThreads.length > 0 ||
     runtimeSessions.length > 0 ||
     runtimeSessionsLoading ||
@@ -476,10 +477,7 @@ export function WorkspaceSidebar({
           unregisteredDirectories={unregisteredDirectories}
           onRegisterDirectory={registerDirectoryFromManager}
           onRegisterAndCreateSession={registerAndCreateSession}
-          onRequestAdd={() => {
-            setDirectoryManageOpen(false);
-            setDirectoryAddOpen(true);
-          }}
+          onRequestAdd={() => setDirectoryAddOpen(true)}
           onCreateSession={handleCreateSessionFromManager}
           onRenameDirectory={renameDirectoryById}
           onRequestRemove={handleRequestRemoveDirectory}

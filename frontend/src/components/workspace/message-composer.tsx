@@ -1,5 +1,5 @@
 import { PlusIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useId } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useId } from "react";
 
 import {
   ComposerAttachmentRail,
@@ -14,6 +14,7 @@ import { ComposerSurfaceProvider } from "@/components/workspace/composer-surface
 import { useComposerSurface } from "@/components/workspace/composer-surface-store";
 import { ComposerTrailingActions } from "@/components/workspace/composer-trailing-actions";
 import { type MessageComposerProps } from "@/components/workspace/message-composer-types";
+import { TurnFeedbackContext } from "@/components/workspace/workspace-shell/turn-feedback-context";
 import { useComposerMenu } from "@/hooks/workspace/composer/use-composer-menu";
 import { useComposerMenuArbitration } from "@/hooks/workspace/composer/use-composer-menu-arbitration";
 import { type ComposerCommandDefinition } from "@/lib/composer-commands";
@@ -47,6 +48,7 @@ function MessageComposerSurface({
   isNewThread = false,
   isResponding,
   modelOptions,
+  modelSources,
   onCommand,
   onDismissCommandResult,
   onModelChange,
@@ -83,24 +85,20 @@ function MessageComposerSurface({
     ? t("composer.placeholder.newThread")
     : t("composer.placeholder.thread");
   // P2-3 / P2-5：发送按钮文案与 disabled 原因（纯结算，见 lib/composer）。
-  const { label: submitButtonLabel, title: submitButtonTitle } =
-    resolveComposerSubmitCopy(
-      {
-        hasSession,
-        isNewThread,
-        isResponding,
-        draftEmpty: !draft.trim(),
-        unsettledAttachmentCount: attachments.unsettledCount,
-      },
-      t,
-    );
-  const submitDisabled =
-    !isResponding && (!draft.trim() || attachments.unsettledCount > 0);
+  const missingDirectory = !!workspaceSelection?.selectedId &&
+    !workspaceSelection.options.some((dir) => dir.id === workspaceSelection.selectedId);
+  const blockedReason = useContext(TurnFeedbackContext)?.recovery?.blockedReason;
+  const submit = resolveComposerSubmitCopy({
+    hasSession,
+    isNewThread,
+    isResponding,
+    draftEmpty: !draft.trim(),
+    unsettledAttachmentCount: attachments.unsettledCount,
+    uploadingAttachmentCount: attachments.uploadingCount,
+    missingDirectory,
+    blockedReason,
+  }, t);
   const submitDisabledHintId = useId();
-  const submitDisabledHint =
-    attachments.unsettledCount > 0
-      ? t("composer.submit.disabledAttachments")
-      : t("composer.submit.disabledEmpty");
   const showModelPicker = modelOptions.length > 0;
   const runtimeModelStatusLabel = runtimeModelsLoading
     ? t("composer.loadingModels")
@@ -114,7 +112,7 @@ function MessageComposerSurface({
   // 无需在 effect 里 setState（react-hooks/set-state-in-effect）。
   const [submitBlocked, setSubmitBlocked] = useState<{
     key: string;
-    reason: "in-flight" | "attachments" | "no-session";
+    reason: "in-flight" | "attachments";
   } | null>(null);
   const submitBlockedHere =
     submitBlocked !== null && submitBlocked.key === (focusKey ?? "");
@@ -182,13 +180,6 @@ function MessageComposerSurface({
       focusInput();
       return;
     }
-    // 附件只挂在已落库会话上（submit_prompt.images 需要 session id）：
-    // 新线程先发一条文字消息创建会话，这里如实拦下而不是丢弃图片。
-    if (!hasSession && attachments.uploadedCount > 0) {
-      setSubmitBlocked({ key: focusKey ?? "", reason: "no-session" });
-      focusInput();
-      return;
-    }
     // 命令行永不静默降级为普通 prompt：未知/不完整命令阻塞提交并给出可见原因。
     const classification = menu.classifySubmit();
     if (
@@ -213,6 +204,7 @@ function MessageComposerSurface({
       focusInput();
       return;
     }
+    if (missingDirectory || blockedReason) return;
     // 只投递已上传成功的服务端路径；无附件时保持 onSubmit() 的旧调用形态。
     const images = attachments.uploadedPaths;
     const started = onSubmit(images.length > 0 ? { images } : undefined);
@@ -285,7 +277,10 @@ function MessageComposerSurface({
             <button
               type="button"
               data-composer-command-notice-dismiss
-              onClick={menu.dismissNotice}
+                onClick={() => {
+                  menu.dismissNotice();
+                  textareaRef.current?.focus();
+                }}
               className="shrink-0 underline-offset-2 hover:underline"
             >
               {t("composer.commands.dismiss")}
@@ -303,9 +298,7 @@ function MessageComposerSurface({
                 ? t("composer.attachments.blockedUnsettled", {
                     count: attachments.unsettledCount,
                   })
-                : submitBlocked?.reason === "no-session"
-                  ? t("composer.attachments.needsSession")
-                  : t("composer.submit.blockedInFlight")}
+                : t("composer.submit.blockedInFlight")}
             </span>
             <button
               type="button"
@@ -380,8 +373,11 @@ function MessageComposerSurface({
             placeholder={isNewThread ? undefined : placeholder}
             className={cn(
               "app-chat-input block w-full min-w-0 max-w-none resize-none bg-transparent text-foreground outline-none",
+              // 窄屏工具栏会换行。即使高度超过短屏断点，也要为任务卡、目录、附件和发送按钮留位。
+              "[@media(max-height:650px)]:max-h-[clamp(4rem,calc(100dvh-27rem),12rem)] [@media(max-height:650px)]:overflow-y-auto!",
+              isNewThread && "max-sm:max-h-[max(4rem,calc(100dvh-27rem))] max-sm:overflow-y-auto!",
               isNewThread
-                ? "min-h-[7rem] px-3.5 py-3.5"
+                ? "min-h-[7rem] px-3.5 py-3.5 [@media(max-height:650px)]:min-h-16 [@media(max-height:650px)]:py-2"
                 : isCompact
                   ? "min-h-[4.25rem] px-3 py-2.5"
                   : "min-h-[5rem] px-3.5 py-3",
@@ -439,7 +435,7 @@ function MessageComposerSurface({
                 />
               ) : null}
             </div>
-            <div className="min-w-0 w-full max-w-[min(100%,28rem)] flex-[1_1_18rem]">
+            <div className="min-w-0 w-full max-w-[min(100%,28rem)] flex-[1_1_12rem] sm:flex-[1_1_18rem]">
               <ComposerModelPanel
                 disabled={runtimeModelsLoading || isResponding}
                 disabledReason={
@@ -448,6 +444,7 @@ function MessageComposerSurface({
                     : t("composer.loadingModels")
                 }
                 modelOptions={modelOptions}
+                modelSources={modelSources}
                 onModelChange={onModelChange}
                 onProviderChange={onProviderChange}
                 onReasoningEffortChange={onReasoningEffortChange}
@@ -492,10 +489,10 @@ function MessageComposerSurface({
             onSubmit={handleSubmit}
             onStop={handleStop}
             profileControl={profileControl}
-            submitButtonLabel={submitButtonLabel}
-            submitButtonTitle={submitButtonTitle}
-            submitDisabled={submitDisabled}
-            submitDisabledHint={submitDisabledHint}
+            submitButtonLabel={submit.label}
+            submitButtonTitle={submit.title}
+            submitDisabled={submit.blockedHint !== null}
+            submitDisabledHint={submit.blockedHint ?? ""}
             submitDisabledHintId={submitDisabledHintId}
           />
         </div>

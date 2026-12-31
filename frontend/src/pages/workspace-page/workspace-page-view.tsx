@@ -3,13 +3,17 @@
 import { SessionSwitchConfirmDialog } from "@/components/workspace/session-switch-confirm-dialog";
 import { SessionRuntimeNotices } from "@/components/workspace/session-runtime-notices";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+import { useLocation } from "react-router-dom";
+import { TurnFeedbackContext } from "@/components/workspace/workspace-shell/turn-feedback-context";
 import { normalizeSessionId } from "@/lib/session-id";
 import { WorkspaceThreadStoreContext } from "@/lib/thread-state/thread-store";
 
 import { useWorkspacePageRuntime } from "./use-workspace-page-runtime";
 
 export function WorkspacePage() {
+  const location = useLocation();
   const {
+    turnFeedback,
     runtimeClient,
     handleResetRuntimeClientIdentity,
     handleRefreshRuntimeRuns,
@@ -243,7 +247,9 @@ export function WorkspacePage() {
   return (
     <>
       <WorkspaceThreadStoreContext.Provider value={threadStore}>
-        {shell}
+        <TurnFeedbackContext.Provider value={{
+          ...turnFeedback, missing: !!location.state?.missingLocalThread,
+        }}>{shell}</TurnFeedbackContext.Provider>
       </WorkspaceThreadStoreContext.Provider>
       <SessionSwitchConfirmDialog
         open={pendingSessionSwitch !== null}

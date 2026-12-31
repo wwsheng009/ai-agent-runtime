@@ -29,6 +29,15 @@
 //     `turn.resumed` 仍按会话记一条瞬时通知；它与挂起态分开存放、互不冒充，
 //     同会话新一轮 `turn.suspended` 到达即清除（新生命周期开始）。
 
+import {
+  readBoolean,
+  readCount,
+  readOptionalBoolean,
+  readOptionalCount,
+  readString,
+  readStringArray,
+} from "./event-payload";
+
 /** 单条挂起快照（只保留 UI 需要的字段，未知字段不透传）。 */
 export type ParkedTurnSnapshot = {
   sessionId: string;
@@ -133,112 +142,6 @@ export function emptyParkedTurnState(): ParkedTurnState {
 
 export function normalizeParkedTurnEventType(type: string): string {
   return type.trim().toLowerCase();
-}
-
-function readString(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): string {
-  if (!payload) {
-    return "";
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return String(value);
-    }
-  }
-  return "";
-}
-
-/** 计数字段：只接受非负有限数；缺失 / 非法回退 0（不伪造义务数）。 */
-function readCount(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): number {
-  if (!payload) {
-    return 0;
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return Math.floor(value);
-    }
-  }
-  return 0;
-}
-
-/** 布尔字段：只接受真布尔；缺失 / 非法回退 false（不把未知当终态）。 */
-function readBoolean(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): boolean {
-  if (!payload) {
-    return false;
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === "boolean") {
-      return value;
-    }
-  }
-  return false;
-}
-
-/** 可选布尔字段：缺失 / 非法保持 undefined，避免把旧后端伪造成确定状态。 */
-function readOptionalBoolean(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): boolean | undefined {
-  if (!payload) {
-    return undefined;
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === "boolean") {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-/** 可选计数：0 是有效值，因此不能复用 readCount 的“缺失 = 0”口径。 */
-function readOptionalCount(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): number | undefined {
-  if (!payload) {
-    return undefined;
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-      return Math.floor(value);
-    }
-  }
-  return undefined;
-}
-
-/** 字符串数组字段：逐项 trim、剔除空项；缺失 / 非法回退空数组。 */
-function readStringArray(
-  payload: Record<string, unknown> | undefined,
-  ...keys: string[]
-): string[] {
-  if (!payload) {
-    return [];
-  }
-  for (const key of keys) {
-    const value = payload[key];
-    if (Array.isArray(value)) {
-      return value
-        .map((item) => (typeof item === "string" ? item.trim() : ""))
-        .filter((item) => item !== "");
-    }
-  }
-  return [];
 }
 
 /** 删除会话键；无该键时原样返回（保持引用稳定，避免无意义重渲染）。 */

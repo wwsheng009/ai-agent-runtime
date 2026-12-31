@@ -6,7 +6,7 @@
 //   * `images` 只接受落在附件目录内的路径（resolveRuntimeUploadImages），
 //     目录外路径逐条以 `image_notes` 回报；
 //   * 带了 images 却一张都不可用 → 400（`images rejected: …`），**绝不静默降级成纯文本**；
-//   * 会话忙 / 等审批 / 等输入 → 202 `{ok, pending, state}`（本轮未执行）；
+//   * 超出同步等待预算 / 等审批 / 等输入 → 202 `{ok, pending, state, turn_id?}`；
 //   * 完成 → 200 `{result, attached_images?, image_notes?}`；
 //   * `attached_images` / `image_notes` 只在带 images 的请求里出现（旧契约不变）。
 //
@@ -51,8 +51,10 @@ export function normalizeRuntimeSessionPromptPayload(
     throw new Error("runtime prompt payload is not an object");
   }
   const attached = record.attached_images;
+  const turnId = typeof record.turn_id === "string" ? record.turn_id.trim() : "";
   return {
     pending: record.pending === true,
+    ...(turnId ? { turnId } : {}),
     attachedImages:
       typeof attached === "number" && Number.isFinite(attached) && attached >= 0
         ? attached
@@ -80,6 +82,8 @@ export function normalizeRuntimePromptImages(
 }
 
 export type RuntimeSessionPromptOptions = {
+  /** Correlation only; the actor selects the final ID. */
+  turnId?: string;
   /** 已上传成功的服务端路径（来自 `POST /api/runtime/uploads`）。 */
   images?: readonly string[];
   /** 本回合显式选择的已发布 Team Template；服务端重新按可信身份校验。 */
@@ -116,6 +120,7 @@ export async function submitRuntimeSessionPrompt(
       body: JSON.stringify({
         type: "submit_prompt",
         prompt: normalizedPrompt,
+        ...(images.length && options.turnId ? { turn_id: options.turnId } : {}),
         ...(options.teamRef
           ? {
               team_ref: {

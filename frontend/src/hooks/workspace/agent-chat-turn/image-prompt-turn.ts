@@ -7,8 +7,7 @@
  *
  * 语义边界（如实呈现，不伪造）：
  * - 只投递**已上传成功**的服务端路径；空数组不发该字段（保持旧响应契约）；
- * - 202 `{pending:true}` = 会话忙、本轮未执行：**回滚乐观消息并保留草稿轨**，
- *   由调用方给出可见原因（既不假装已发送，也不静默丢弃附件）；
+ * - 202 `{pending:true}` = 等待运行时结果，保留消息，不重复投递；
  * - 200 `{result, attached_images?, image_notes?}`：把服务端 result 文本落到助手
  *   消息（文本以服务端为准），`image_notes` 原样交给 UI 呈现；
  * - 失败：保留错误原文与分类，交给 composer 通知条。
@@ -18,6 +17,7 @@ import {
   isSessionPromptUnavailable,
   submitRuntimeSessionPrompt,
 } from "@/api/runtime/session-prompt";
+import { RuntimeApiError } from "@/api/runtime/shared";
 import { type ChatMessage, type Thread } from "@/data/mock";
 import { updateThreadMessage } from "@/lib/workspace-thread-state";
 import type { RuntimeTeamReference } from "@/types/runtime";
@@ -65,6 +65,7 @@ export type ImagePromptTurnInput = {
   onSessionTouched: () => void;
   /** 回合收尾（注册表条目 / 轨迹账目 / 在途标记）。 */
   finishTurn: () => void;
+  settle?: (state?: "rejected" | "unknown" | "pending", serverTurnId?: string) => void;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -116,24 +117,11 @@ function describePromptFailure(error: unknown): string {
   return String(error);
 }
 
-/** 主动停止（Stop / 会话切换 abort）：收掉占位消息的流式态，不写任何伪造正文。 */
-function markPromptStopped(
-  input: ImagePromptTurnInput,
-  label: "stopped" | "failed",
-): void {
-  input.updateCurrentThread((thread) =>
-    updateThreadMessage(thread, input.assistantMessageId, (message) => ({
-      ...message,
-      streaming: false,
-      label,
-    })),
-  );
-}
-
 export function startImagePromptTurn(input: ImagePromptTurnInput): void {
   void (async () => {
     try {
       const response = await submitRuntimeSessionPrompt(input.sessionId, input.prompt, {
+        turnId: input.turnId,
         images: input.images,
         teamRef: input.teamRef,
         signal: input.controller.signal,
@@ -142,17 +130,26 @@ export function startImagePromptTurn(input: ImagePromptTurnInput): void {
         return;
       }
       if (response.pending) {
-        // 会话忙：本轮未执行 → 回滚乐观消息，附件保留在草稿轨。
+        // Hand off to the runtime snapshot. A queued command without a receipt
+        // must not leave a permanently streaming client-only placeholder.
         input.updateCurrentThread((thread) =>
-          removeMessages(thread, [input.userMessage.id, input.assistantMessageId]),
+          updateThreadMessage(thread, input.assistantMessageId, (message) => ({
+            ...message,
+            runtimeTurnId: response.turnId,
+            streaming: Boolean(response.turnId),
+          })),
         );
+        input.settle?.("pending", response.turnId);
+        input.clearAttachments();
+        input.onSessionTouched();
         input.setNotice({
-          tone: "error",
+          tone: "success",
           messageKey: "composer.attachments.busyPending",
         });
         return;
       }
       const text = extractImagePromptResultText(response.result);
+      input.settle?.();
       input.updateCurrentThread((thread) =>
         updateThreadMessage(thread, input.assistantMessageId, (message) => ({
           ...message,
@@ -178,21 +175,16 @@ export function startImagePromptTurn(input: ImagePromptTurnInput): void {
       });
       input.onSessionTouched();
     } catch (error) {
-      if (input.controller.signal.aborted) {
-        markPromptStopped(input, "stopped");
+      if (input.controller.signal.aborted) return;
+      if (!(error instanceof RuntimeApiError) || error.status >= 500 || error.status === 408) {
+        input.settle?.("unknown");
+        input.onSessionTouched();
         return;
       }
-      // 失败：保留乐观消息（服务端可能已受理），把原因写进助手消息与通知条。
+      input.settle?.("rejected");
       const reason = describePromptFailure(error);
       input.updateCurrentThread((thread) =>
-        updateThreadMessage(thread, input.assistantMessageId, (message) => ({
-          ...message,
-          streaming: false,
-          label: "failed",
-          ...(hasTextSegment(message.segments) ? {} : {
-            segments: [{ type: "text" as const, content: reason }],
-          }),
-        })),
+        removeMessages(thread, [input.userMessage.id, input.assistantMessageId]),
       );
       input.setNotice({
         tone: "error",

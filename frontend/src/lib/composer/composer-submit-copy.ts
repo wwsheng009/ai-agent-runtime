@@ -12,14 +12,30 @@ export type ComposerSubmitCopyInput = {
   isResponding: boolean;
   draftEmpty: boolean;
   unsettledAttachmentCount: number;
+  uploadingAttachmentCount: number;
+  missingDirectory?: boolean;
+  blockedReason?: "uncertain" | "creationUnknown" | "reselectImages";
 };
 
 type Translate = TFunction<"workspace">;
 
+function disabledHint(input: ComposerSubmitCopyInput, t: Translate): string | null {
+  // 恢复快照和失效目录只拦发送，不拦正在执行的回合停止。
+  if (input.isResponding) return null;
+  if (input.blockedReason) return t(`panels.messages.control.${input.blockedReason}`);
+  if (input.missingDirectory) return t("composer.menu.workspaceMissing");
+  const failedCount = input.unsettledAttachmentCount - input.uploadingAttachmentCount;
+  if (failedCount > 0) {
+    return t("composer.attachments.blockedUnsettled", { count: failedCount });
+  }
+  if (input.unsettledAttachmentCount > 0) return t("composer.submit.disabledAttachments");
+  return input.draftEmpty ? t("composer.submit.disabledEmpty") : null;
+}
+
 export function resolveComposerSubmitCopy(
   input: ComposerSubmitCopyInput,
   t: Translate,
-): { label: string; title: string } {
+) {
   const label = input.isResponding
     ? t("composer.submit.stopResponse")
     : input.isNewThread
@@ -28,19 +44,11 @@ export function resolveComposerSubmitCopy(
         ? t("composer.submit.sendTurn")
         : t("composer.submit.startThread");
 
-  const blockedHint = input.isResponding
-    ? null
-    : input.unsettledAttachmentCount > 0
-      ? t("composer.submit.disabledAttachments")
-      : input.draftEmpty
-        ? t("composer.submit.disabledEmpty")
-        : null;
-
-  const title = input.isResponding
-    ? label
-    : blockedHint
-      ? `${label} · ${blockedHint} (${t("composer.shortcuts")})`
-      : `${label} (${t("composer.shortcuts")})`;
-
-  return { label, title };
+  const blockedHint = disabledHint(input, t);
+  if (input.isResponding) return { label, title: label, blockedHint };
+  if (blockedHint && (input.blockedReason || input.missingDirectory)) {
+    return { label, title: blockedHint, blockedHint };
+  }
+  const title = `${label}${blockedHint ? ` · ${blockedHint}` : ""} (${t("composer.shortcuts")})`;
+  return { label, title, blockedHint };
 }

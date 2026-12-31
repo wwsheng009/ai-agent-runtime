@@ -43,6 +43,7 @@ import {
 } from "./stream-handlers-helpers";
 
 export type AgentChatContentStreamHandlersDeps = {
+  onIdentity?: (sessionId: string, serverTurnId: string) => void;
   assistantMessageId: string;
   deltaCoordinator?: RuntimeDeltaCoordinator;
   frameScheduler: FrameScheduler;
@@ -97,6 +98,10 @@ export function createAgentChatContentStreamHandlers(
       setPhaseAndRef("first-token");
       if (payload.session_id) {
         turnState.currentSessionId = payload.session_id;
+      }
+      turnState.serverTurnId = payload.turn_id?.trim() || turnState.serverTurnId || turnId;
+      if (turnState.currentSessionId) {
+        deps.onIdentity?.(turnState.currentSessionId, turnState.serverTurnId);
       }
       if (payload.source) {
         turnState.currentSource = payload.source;

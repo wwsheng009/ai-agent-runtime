@@ -175,6 +175,9 @@ export function normalizeSessionRuntimeState(
     ...(pickOptionalString(record, "current_turn_id", "currentTurnId")
       ? { currentTurnId: pickString(record, "current_turn_id", "currentTurnId") }
       : {}),
+    ...(pickOptionalString(record, "finalized_turn_id", "finalizedTurnId")
+      ? { finalizedTurnId: pickString(record, "finalized_turn_id", "finalizedTurnId") }
+      : {}),
     ...(pickOptionalString(
       record,
       "current_checkpoint_id",

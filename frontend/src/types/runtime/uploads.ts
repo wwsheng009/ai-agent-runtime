@@ -35,8 +35,10 @@ export type RuntimeUploadResult = {
 };
 
 export type RuntimeSessionPromptResult = {
-  /** true = 会话忙，本轮未执行（后端 202 `{ok, pending, state}`）。 */
+  /** true = 仍在运行、排队或等待交互，不能自动重发。 */
   pending: boolean;
+  /** 仅来自命令回执；不同于客户端提议的 ID 和会话中的其他活动回合。 */
+  turnId?: string;
   /** 本回合实际挂上的图片数；响应未带该字段时为 null（而不是伪造 0）。 */
   attachedImages: number | null;
   /** 后端逐条图片说明（拒绝原因 / 预处理说明），未带该字段时为空数组。 */

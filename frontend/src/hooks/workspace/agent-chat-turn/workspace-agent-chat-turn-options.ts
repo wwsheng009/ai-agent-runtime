@@ -20,4 +20,6 @@ export type WorkspaceAgentChatTurnOptions = {
   trajectoryStorePool?: TrajectoryStorePool;
   userId?: string;
   workspacePath?: string;
+  directoryMissing?: boolean;
+  draftScope?: string;
 };

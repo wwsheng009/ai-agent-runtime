@@ -172,7 +172,7 @@ describe("usePendingInteractions", () => {
   });
 
   it("submits an approval decision with a cancellation signal and settles it", async () => {
-    mockResolveApproval.mockResolvedValue({});
+    mockResolveApproval.mockResolvedValue({ resolved: true, allowed: true, resumed: false });
     const hook = renderHook("session-1");
     act(() => {
       hook.current.applyRuntimeEvent(approvalRequested("session-1"));
@@ -192,6 +192,54 @@ describe("usePendingInteractions", () => {
     expect(hook.current.pending).toBeNull();
   });
 
+  it("keeps an ok-only decision unconfirmed until an event", async () => {
+    mockResolveApproval.mockResolvedValue({ ok: true });
+    const hook = renderHook("session-1");
+    act(() => hook.current.applyRuntimeEvent(approvalRequested("session-1")));
+    await act(async () => {
+      expect(await hook.current.resolveApproval("req-1", true)).toBe(false);
+    });
+    expect(hook.current.pending?.status).toBe("resolving");
+    expect(hook.current.approvalStatus).toBe("checking");
+    await act(async () => {
+      expect(await hook.current.resolveApproval("req-1", true)).toBe(false);
+    });
+    expect(mockResolveApproval).toHaveBeenCalledTimes(1);
+    act(() => hook.current.applyRuntimeEvent(
+      runtimeEvent("approval_resolved", { request_id: "req-1", allow: true }, "session-1")));
+    expect(hook.current.pending).toBeNull();
+    expect(hook.current.approvalStatus).toBeUndefined();
+  });
+
+  it("does not show a late legacy receipt over an already settled approval", async () => {
+    const hook = renderHook("session-1");
+    act(() => hook.current.applyRuntimeEvent(approvalRequested("session-1")));
+    mockResolveApproval.mockImplementationOnce(async () => {
+      hook.current.applyRuntimeEvent(
+        runtimeEvent("approval_resolved", { request_id: "req-1", resolution: "expired" }, "session-1"));
+      return { ok: true };
+    });
+    await act(async () => {
+      await hook.current.resolveApproval("req-1", true);
+    });
+    expect(hook.current.pending).toBeNull();
+    expect(hook.current.approvalStatus).toBeUndefined();
+  });
+
+  it("does not report a terminated run as approved or submit a double click", async () => {
+    mockResolveApproval.mockResolvedValue({ resolved: true, allowed: false, resolution: "run_terminated" });
+    const hook = renderHook("session-1");
+    act(() => hook.current.applyRuntimeEvent(approvalRequested("session-1")));
+    await act(async () => {
+      const first = hook.current.resolveApproval("req-1", true, { rememberScope: "project", feedback: "test" });
+      expect(await hook.current.resolveApproval("req-1", true)).toBe(false);
+      expect(await first).toBe(false);
+    });
+    expect(mockResolveApproval).toHaveBeenCalledTimes(1);
+    expect(mockResolveApproval.mock.calls[0][1]).toMatchObject({ rememberScope: "project", feedback: "test" });
+    expect(hook.current.pending).toBeNull();
+  });
+
   it("keeps the entry actionable with an error when the decision fails", async () => {
     mockResolveApproval.mockRejectedValueOnce(new Error("network down"));
     const hook = renderHook("session-1");
@@ -207,7 +255,7 @@ describe("usePendingInteractions", () => {
     expect(hook.current.pending?.error).toBe("network down");
 
     // 失败后可重试：回填终态后不再呈现。
-    mockResolveApproval.mockResolvedValueOnce({});
+    mockResolveApproval.mockResolvedValueOnce({ resolved: true, allowed: false });
     await act(async () => {
       expect(await hook.current.resolveApproval("req-1", false)).toBe(true);
     });
@@ -251,7 +299,7 @@ describe("usePendingInteractions", () => {
   });
 
   it("routes a background session decision to the entry's own session", async () => {
-    mockResolveApproval.mockResolvedValue({});
+    mockResolveApproval.mockResolvedValue({ resolved: true, allowed: true });
     mockAnswerQuestion.mockResolvedValue({});
     const hook = renderHook("session-1");
     act(() => {

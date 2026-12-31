@@ -11,12 +11,14 @@ import {
   TrashIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useEffect, useState, type JSX } from "react";
+import { useState, type JSX } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useDialogLifecycle } from "@/components/ui/use-dialog-lifecycle";
+import { useDialogFocus } from "@/hooks/workspace/use-dialog-focus";
 
 import { type RuntimeWorkspaceDirectory } from "@/lib/runtime-api";
 
@@ -103,6 +105,7 @@ export function WorkspaceDirectoryManageDialog({
   onRequestRemove,
 }: WorkspaceDirectoryManageDialogProps): JSX.Element | null {
   const { t } = useTranslation("workspace");
+  const { t: tCommon } = useTranslation("common");
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [registeringPath, setRegisteringPath] = useState<string | null>(null);
@@ -113,27 +116,8 @@ export function WorkspaceDirectoryManageDialog({
   /** 注册失败就地提示：弹层会遮住侧栏错误条，所以这里自己显示一条。 */
   const [registerError, setRegisterError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open || typeof document === "undefined") {
-      return;
-    }
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose, open]);
+  useDialogLifecycle(open, onClose);
+  const panelRef = useDialogFocus(open);
 
   if (!open || typeof document === "undefined") {
     return null;
@@ -222,20 +206,27 @@ export function WorkspaceDirectoryManageDialog({
       className="fixed inset-0 z-[120] flex items-center justify-center bg-dialog-backdrop px-3 py-4 backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
+          event.preventDefault();
           onClose();
         }
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={t("sidebar.directories.manageTitle")}
-        className="w-full max-w-md overflow-hidden rounded-panel border border-border [background:var(--dialog-bg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)]"
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-panel border border-border [background:var(--dialog-bg)] shadow-[0_12px_36px_rgba(0,0,0,0.22)]"
       >
         <div className="px-4 py-4">
-          <h2 className="text-lg font-semibold tracking-[-0.03em] text-foreground">
-            {t("sidebar.directories.manageTitle")}
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold tracking-[-0.03em] text-foreground">
+              {t("sidebar.directories.manageTitle")}
+            </h2>
+            <Button data-dialog-close size="sm" variant="ghost" onClick={onClose}>
+              {tCommon("actions.close")}
+            </Button>
+          </div>
 
           {directories.length === 0 && unregisteredDirectories.length === 0 ? (
             <p

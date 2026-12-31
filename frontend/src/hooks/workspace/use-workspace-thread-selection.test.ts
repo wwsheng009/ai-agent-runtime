@@ -65,9 +65,9 @@ describe("workspace thread selection helpers", () => {
       resolveSelectedThread([first, second], { routeThreadId: NEW_THREAD_ID })?.id,
     ).toBe(NEW_THREAD_ID);
     expect(
-      resolveSelectedThread([first, second], { routeThreadId: "missing" })?.id,
-    ).toBe("thread-1");
-    expect(resolveSelectedThread([], { routeThreadId: "thread-2" })).toBeUndefined();
+        resolveSelectedThread([first, second], { routeThreadId: "missing" })?.id,
+      ).toBe(NEW_THREAD_ID);
+      expect(resolveSelectedThread([], { routeThreadId: "thread-2" })?.id).toBe(NEW_THREAD_ID);
   });
 
   it("builds canonical workspace paths for chat threads and restored sessions", () => {

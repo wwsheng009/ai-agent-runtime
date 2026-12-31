@@ -1,6 +1,6 @@
 // P0-2：workspace-page.tsx 机械拆分「回合 / 交互 / 轨迹 / live」区块——仅搬迁不改逻辑。
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { usePendingInteractions } from "@/hooks/workspace/use-pending-interactions";
 import { useRuntimePlanMode } from "@/hooks/workspace/use-runtime-plan-mode";
@@ -81,10 +81,13 @@ export function useWorkspacePageTurn() {
     setSelectedModel,
     setSelectedProvider,
     stopResponding,
+    stops, notice, recovery, stopPending,
     clearStreamStall,
     imageSubmitFeedback,
     submitPrompt,
   } = useWorkspaceAgentChatTurn({
+    directoryMissing: selectedThread?.id === NEW_THREAD_ID &&
+      !!session.selectedWorkspaceDirectoryId && !selectedWorkspaceDirectory,
     onSessionTouched: handleRefreshRuntimeSessions,
     pendingPermissionMode,
     pendingPermissionModeConfirm,
@@ -96,6 +99,7 @@ export function useWorkspacePageTurn() {
     trajectoryStore,
     trajectoryStorePool,
     userId: selectedRuntimeSessionUserId || runtimeClient.userId,
+    draftScope: JSON.stringify([selectedRuntimeSessionUserId || runtimeClient.userId, runtimeClient.workspacePath]),
     workspacePath,
   });
 
@@ -166,12 +170,16 @@ export function useWorkspacePageTurn() {
     activeTurn: sessionActiveTurn,
     parkedTurn: sessionParkedTurn,
     refresh: refreshSessionRuntimeState,
-  } = useSessionRuntimeState(selectedThread?.sessionId);
+  } = useSessionRuntimeState(selectedThread?.sessionId, imageSubmitFeedback.pendingCommand);
+  const pendingImage = imageSubmitFeedback.pendingCommand;
+  const showPendingImage = pendingImage && sessionActiveTurn &&
+    sessionActiveTurn.sessionId === pendingImage.sessionId &&
+    sessionActiveTurn.turnId === (pendingImage.turnId ?? pendingImage.localId);
   // P1-7：审批 / 提问 / 计划评审统一生命周期（事件流归约 → 决定投递 → 结果回填）。
   const {
     answerQuestion: answerPendingQuestion,
     applyRuntimeEvent: applyPendingInteractionEvent,
-    converge: convergePendingInteractions,
+    approvalStatus, clearApprovalStatus,
     pending: pendingInteraction,
     resolveApproval: resolvePendingApproval,
   } = usePendingInteractions({
@@ -189,10 +197,11 @@ export function useWorkspacePageTurn() {
         handleRefreshRuntimeSessions();
         return;
       }
+      stops.observe(event);
       applyPendingInteractionEvent(event);
       ingestJobOutputEvent(event);
     },
-    [applyPendingInteractionEvent, handleRefreshRuntimeSessions],
+    [applyPendingInteractionEvent, handleRefreshRuntimeSessions, stops],
   );
   // 尾部优先回放：先回放「最近一页」事件，再放行实时流建连。顺序很重要——
   // 若先建连（after=0），后端会把整份事件日志按 SSE dump 重放一遍，窗口化
@@ -229,6 +238,7 @@ export function useWorkspacePageTurn() {
     retryConnection,
     stopResumedTurn,
   } = useWorkspaceLive({
+    stopTurn: stopResponding,
     deltaCoordinator: runtimeDeltaCoordinator,
     localResponding: isResponding,
     localTurnId: activeTurnId,
@@ -257,10 +267,18 @@ export function useWorkspacePageTurn() {
     selectedThread,
     setThreads,
   });
-  // P1-7 + ESC 阶段 A：停止 = 收敛未决交互 +（刷新后）服务端 interrupt；Esc 与按钮等价。
+  useEffect(() => stops.onObservation(({ sessionId, turnId }, result) => {
+    if (result === "cancelled") {
+      applyPendingInteractionEvent({ session_id: sessionId, type: "session_interrupted",
+        payload: { turn_id: turnId, final: true }, timestamp: new Date().toISOString() });
+    }
+    if (sessionId !== selectedThread?.sessionId) return;
+    if (result !== "refresh") refreshSessionRuntimeState();
+    if (!currentSessionResponding && !isResponding) void recoverSessionHistory();
+  }), [stops, applyPendingInteractionEvent, selectedThread?.sessionId, refreshSessionRuntimeState,
+    recoverSessionHistory, currentSessionResponding, isResponding]);
   const handleStopResponding = useStopResponding({
     activeTurnId,
-    convergePendingInteractions,
     currentSessionResponding,
     stopResponding,
     stopResumedTurn,
@@ -268,11 +286,13 @@ export function useWorkspacePageTurn() {
 
   return {
     ...session,
+    stopResponding,
+    turnFeedback: { stops, notice, recovery, approvalStatus, clearApprovalStatus },
     activeSessionKeys,
     composerAttachments,
     clearStreamStall,
     connectionStatus,
-    currentSessionResponding,
+    currentSessionResponding: currentSessionResponding || stopPending,
     draft,
     earlierLoader,
     handleArchiveRuntimeSession,
@@ -285,7 +305,8 @@ export function useWorkspacePageTurn() {
     handleRestoreRuntimeSession,
     handleRuntimeEvent,
     handleStopResponding,
-    imageSubmitFeedback,
+    imageSubmitFeedback: imageSubmitFeedback.notice?.messageKey === "composer.attachments.busyPending" &&
+        !showPendingImage ? { ...imageSubmitFeedback, notice: null } : imageSubmitFeedback,
     isResponding,
     modelOptions,
     onPlanNotesChange,

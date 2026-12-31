@@ -29,6 +29,8 @@ export type ResolveApprovalOptions = {
   rememberScope?: SessionApprovalRememberScope;
   feedback?: string;
 };
+export type ResolveApproval = (requestId: string, allow: boolean, options?: ResolveApprovalOptions) => void;
+type ApprovalStatus = "notApplied" | "approved" | "waitingResume" | "denied" | "checking";
 
 type UsePendingInteractionsOptions = {
   /** 当前会话：事件归约全局累积，呈现按会话过滤（切换会话不误杀旧会话条目）。 */
@@ -71,6 +73,11 @@ export function usePendingInteractions({
     emptyPendingInteractionState,
   );
   const controllersRef = useRef<Record<string, AbortController>>({});
+  const [receipt, setReceipt] = useState<{
+    sessionId: string;
+    requestId: string;
+    status: ApprovalStatus;
+  }>();
 
   const applyRuntimeEvent = useCallback((event: SessionRuntimeEvent) => {
     setState((current) => applyPendingInteractionEvent(current, event));
@@ -132,35 +139,52 @@ export function usePendingInteractions({
       allow: boolean,
       options?: ResolveApprovalOptions,
     ): Promise<boolean> => {
-      const targetSessionId = resolveEntrySessionId(requestId);
-      if (!targetSessionId || !requestId) {
+      const entry = findPendingInteraction(stateRef.current, requestId);
+      const targetSessionId = entry?.sessionId ?? sessionId;
+      if (!targetSessionId || !requestId || controllersRef.current[requestId] ||
+          (entry && (entry.kind !== "approval" || entry.status !== "pending"))) {
         return false;
       }
       const controller = new AbortController();
       controllersRef.current[requestId] = controller;
       setState((current) => markPendingInteractionResolving(current, requestId));
       try {
-        await resolveSessionToolApproval(
+        const result = await resolveSessionToolApproval(
           targetSessionId,
           {
             requestId,
             allow,
             // 未提供选项时请求体保持逐字节等价（既有契约与测试依赖）。
-            ...(options?.rememberScope
+            ...(allow && options?.rememberScope && options.rememberScope !== "once"
               ? { rememberScope: options.rememberScope }
               : {}),
             ...(options?.feedback?.trim() ? { feedback: options.feedback } : {}),
           },
           { signal: controller.signal },
         );
-        // 乐观收敛；随后到达的 `approval_resolved` 事件按 id 幂等覆盖。
+        if (controller.signal.aborted) return false;
+        const resolution = typeof result.resolution === "string" ? result.resolution : "";
+        if (result.resolved !== true || typeof result.allowed !== "boolean" ||
+            (result.request_id && result.request_id !== requestId) ||
+            (result.session_id && result.session_id !== targetSessionId)) {
+          // Legacy ok-only replies require an approval_resolved event.
+          setReceipt({ sessionId: targetSessionId, requestId, status: result.resolved === false ? "notApplied" : "checking" });
+          if (result.resolved === false) {
+            setState((current) => failPendingInteractionResolve(current, requestId, ""));
+          }
+          return false;
+        }
+        const applied = !["run_terminated", "run_terminal_no_resume", "expired"].includes(resolution)
+          && result.allowed === allow;
+        setReceipt({ sessionId: targetSessionId, requestId, status: !applied ? "notApplied"
+          : !result.allowed ? "denied" : result.resumed ? "approved" : "waitingResume" });
         setState((current) =>
           settlePendingInteraction(current, requestId, {
-            status: "resolved",
-            resolution: allow ? "allow" : "deny",
+            status: applied ? "resolved" : "cancelled",
+            resolution: resolution || (result.allowed ? "allow" : "deny"),
           }),
         );
-        return true;
+        return applied;
       } catch (error) {
         if (controller.signal.aborted) {
           return false;
@@ -177,7 +201,7 @@ export function usePendingInteractions({
         delete controllersRef.current[requestId];
       }
     },
-    [getErrorMessage, resolveEntrySessionId],
+    [getErrorMessage, sessionId],
   );
 
   const answerQuestion = useCallback(
@@ -235,7 +259,12 @@ export function usePendingInteractions({
     [planReview, sessionId, state],
   );
 
+  // An event can settle the decision before or after a legacy ok-only reply.
+  const showReceipt = receipt && receipt.sessionId === sessionId &&
+    (receipt.status !== "checking" || findPendingInteraction(state, receipt.requestId)?.status === "resolving");
   return {
+    approvalStatus: showReceipt ? receipt.status : undefined,
+    clearApprovalStatus: () => setReceipt(undefined),
     answerQuestion,
     applyRuntimeEvent,
     converge,

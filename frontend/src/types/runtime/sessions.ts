@@ -21,6 +21,9 @@ export type RuntimeSessionRecord = {
 };
 
 export type RuntimeCreateSessionRequest = {
+  provider?: string;
+  model?: string;
+  reasoning_effort?: string;
   title?: string;
   user_id?: string;
   /** Bind the new session to a registered workspace directory path. */
@@ -31,6 +34,7 @@ export type RuntimeCreateSessionRequest = {
 
 export type RuntimeCreateSessionResponse = {
   session: RuntimeSessionRecord;
+  route_initialized?: boolean;
 };
 
 /**

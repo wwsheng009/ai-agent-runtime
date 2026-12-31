@@ -63,6 +63,7 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
   const [reloadToken, setReloadToken] = useState(0);
 
   const directoriesRef = useRef<RuntimeWorkspaceDirectory[]>([]);
+  const activeRead = useRef<AbortController | null>(null);
   const refreshingRef = useRef(false);
   const retryAttemptRef = useRef(0);
   const retryTimeoutRef = useRef<number | null>(null);
@@ -77,12 +78,16 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
   }
 
   function scheduleReloadToken() {
+    // Invalidate the pre-mutation snapshot before React runs the next effect.
+    activeRead.current?.abort();
     setRefreshing(true);
     setReloadToken((current) => current + 1);
   }
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    activeRead.current = controller;
+    const { signal } = controller;
 
     void (async () => {
       if (!refreshingRef.current) {
@@ -90,8 +95,8 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
       }
 
       try {
-        const response = await listWorkspaceDirectories();
-        if (cancelled) {
+        const response = await listWorkspaceDirectories(signal);
+        if (signal.aborted) {
           return;
         }
         setDirectories(normalizeDirectories(response.directories));
@@ -99,7 +104,7 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
         retryAttemptRef.current = 0;
         clearPendingRetry();
       } catch (loadError) {
-        if (cancelled) {
+        if (signal.aborted) {
           return;
         }
         setError(
@@ -115,7 +120,8 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
           scheduleReloadToken();
         }, delay);
       } finally {
-        if (!cancelled) {
+        if (!signal.aborted) {
+          activeRead.current = null;
           setLoading(false);
           setRefreshing(false);
           refreshingRef.current = false;
@@ -124,7 +130,7 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
       clearPendingRetry();
     };
   }, [reloadToken]);
@@ -138,6 +144,9 @@ export function useRuntimeWorkspaceDirectories(): UseRuntimeWorkspaceDirectories
       name: name?.trim() || undefined,
     });
     scheduleReloadToken();
+    // The server validated the path. Make it selectable while the list reloads;
+    // the next snapshot still decides whether it exists.
+    setDirectories((current) => normalizeDirectories([response.directory, ...current]));
     return response.directory;
   }
 

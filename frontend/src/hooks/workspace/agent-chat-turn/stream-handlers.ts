@@ -27,6 +27,7 @@ import {
   type FrameScheduler,
 } from "./stream-handlers-helpers";
 import type { ChatTurnRuntimeState } from "./turn-state";
+import { isUserCancellation } from "../stop-responding";
 
 function appendErrorAction(
   payload: Record<string, unknown>,
@@ -45,6 +46,8 @@ function appendErrorAction(
 }
 
 export type AgentChatStreamHandlersDeps = {
+  onIdentity?: (sessionId: string, serverTurnId: string) => void;
+  onTerminal?: (cancelled: boolean) => void;
   assistantMessageId: string;
   attachTurnArtifact: (artifact: Artifact) => void;
   controller: AbortController;
@@ -98,6 +101,7 @@ export function createAgentChatStreamHandlers(
 
   return {
     ...createAgentChatContentStreamHandlers({
+      onIdentity: deps.onIdentity,
       assistantMessageId,
       deltaCoordinator,
       frameScheduler,
@@ -240,8 +244,10 @@ export function createAgentChatStreamHandlers(
       );
     },
     onDone: (payload: AgentChatStreamDonePayload) => {
+      if (turnState.receivedErrorEvent || turnState.turnFinalized) return;
       pushTrajectory("done", payload);
       turnState.receivedRuntimeActivity = true;
+      deps.onTerminal?.(false);
       finalizeTurn(payload);
     },
     onErrorEvent: (payload: Record<string, unknown>) => {
@@ -255,6 +261,14 @@ export function createAgentChatStreamHandlers(
       }
       pushTrajectory("error", payload);
       turnState.receivedErrorEvent = true;
+      const serverTurn = turnState.serverTurnId || turnId;
+      if (isUserCancellation(payload, serverTurn) &&
+          (!payload.session_id || payload.session_id === turnState.currentSessionId)) {
+        deps.onTerminal?.(true);
+        finalizeTurn({}, { stopped: true });
+        return;
+      }
+      if (payload.turn_id === serverTurn) deps.onTerminal?.(false);
       const message = appendErrorAction(
         payload,
         typeof payload.message === "string" && payload.message.trim()

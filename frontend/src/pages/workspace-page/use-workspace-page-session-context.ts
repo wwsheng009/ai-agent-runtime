@@ -61,7 +61,7 @@ export function useWorkspacePageSessionContext() {
     refreshing: workspaceDirectoriesRefreshing,
     error: workspaceDirectoriesError,
     refresh: refreshWorkspaceDirectories,
-    addDirectory: addWorkspaceDirectory,
+    addDirectory,
     renameDirectory: renameWorkspaceDirectory,
     removeDirectory: removeWorkspaceDirectory,
   } = useRuntimeWorkspaceDirectories();
@@ -79,22 +79,21 @@ export function useWorkspacePageSessionContext() {
   } = useWorkspaceThreadSelection({
     initialThreads: [],
     runtimeSessions,
+    runtimeSessionsLoading,
   });
   const [selectedWorkspaceDirectoryId, setSelectedWorkspaceDirectoryId] =
     useState<string | null>(null);
   const selectedWorkspaceDirectory = useMemo(
     () =>
       workspaceDirectories.find(
-        (directory) => directory.id === selectedWorkspaceDirectoryId,
+        (directory) => directory.id === selectedWorkspaceDirectoryId && directory.exists !== false,
       ) ?? null,
     [selectedWorkspaceDirectoryId, workspaceDirectories],
   );
-  if (
-    selectedWorkspaceDirectoryId &&
-    (selectedThread?.id !== NEW_THREAD_ID ||
-      (!workspaceDirectoriesLoading && !selectedWorkspaceDirectory))
-  ) {
-    setSelectedWorkspaceDirectoryId(null);
+  async function addWorkspaceDirectory(path: string, name?: string) {
+    const directory = await addDirectory(path, name);
+    if (selectedThread?.id === NEW_THREAD_ID) setSelectedWorkspaceDirectoryId(directory.id);
+    return directory;
   }
   const handleSelectWorkspaceDirectory = useCallback(
     (directoryId: string | null) => {

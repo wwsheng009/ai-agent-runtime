@@ -99,7 +99,7 @@ export type UseComposerCommandSurfaceOptions = {
   /** 切换当前会话 profile；缺省时 `/profile` 如实报不可用（不注册执行分支）。 */
   onProfileSwitch?: (profileRef: string) => Promise<SessionProfileSwitchReport>;
   /** 应用模型；与 composer 常驻座位同一处理器。 */
-  onModelChange: (modelId: string) => void;
+  onModelChange: (modelId: string, provider?: string) => void;
   /** 回填 composer 草稿；`/skill` 点选候选与弹窗选择共用（只回填不执行）。 */
   onDraftChange: (value: string) => void;
   /** 会话重命名处理器（与侧栏同一实现）；缺省时 `/rename` 如实报不可用。 */
@@ -168,10 +168,15 @@ export function useComposerCommandSurface({
   const modelSelection = useMemo<ComposerModelSelectionBridge>(
     () => ({
       modelIds: composerModelIds(runtimeModels),
-      applyModel: onModelChange,
+      applyModel: (modelId) => {
+        const matches = modelGroups.filter((group) => group.models.includes(modelId));
+        if (matches.length !== 1) return false;
+        onModelChange(modelId, matches[0].provider);
+        return true;
+      },
       openDialog: openModelDialog,
     }),
-    [onModelChange, openModelDialog, runtimeModels],
+    [modelGroups, onModelChange, openModelDialog, runtimeModels],
   );
   const profileSelection = useMemo<ComposerProfileSelectionBridge | undefined>(() => {
     if (!onProfileSwitch) {

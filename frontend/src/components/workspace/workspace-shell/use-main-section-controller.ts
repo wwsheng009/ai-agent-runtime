@@ -22,6 +22,7 @@ import { useSessionAgents } from "@/hooks/use-session-agents";
 import { useParkedTurnView } from "@/hooks/workspace/use-parked-turns";
 import { imageSubmitNoticeBanner } from "@/hooks/workspace/agent-chat-turn/image-prompt-turn";
 import { useComposerTeamDirectory } from "@/hooks/workspace/composer/use-composer-team-directory";
+import type { ComposerWorkspaceSelection } from "@/lib/composer-menu";
 
 import { type WorkspaceMainSectionProps } from "./main-section-props";
 import type { RuntimeAvailableTeam } from "@/types/runtime";
@@ -122,10 +123,10 @@ export function useWorkspaceMainSectionController(
     runtimeSkills,
     runtimeSkillsError,
   );
-  const workspaceSelection = isNewThread
+  const workspaceSelection: ComposerWorkspaceSelection | undefined = isNewThread
     ? {
         label: t("composer.menu.workspace"),
-        options: workspaceDirectories.map((directory) => ({
+        options: workspaceDirectories.filter((directory) => directory.exists !== false).map((directory) => ({
           id: directory.id,
           label: directory.name?.trim() || directory.path,
           path: directory.path,

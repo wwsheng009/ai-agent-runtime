@@ -154,6 +154,7 @@ export function useComposerMenuKeyboard({
           // 命令行绝不静默降级：无候选时 Enter 阻塞提交并提示，而不是当普通消息发送。
           if (trigger?.kind === "slash") {
             event.preventDefault();
+            close();
             setNotice(
               query.length === 0
                 ? { kind: "incomplete-command" }

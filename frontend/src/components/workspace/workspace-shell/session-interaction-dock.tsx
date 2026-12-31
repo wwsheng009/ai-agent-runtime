@@ -21,7 +21,7 @@ type SessionInteractionDockProps = {
   onAnswerQuestion?: (questionId: string, answer: string) => void;
   onPlanDecision?: (decision: Exclude<RuntimeSessionPlanModeExitDecision, "">) => void;
   onPlanNotesChange?: (value: string) => void;
-  onResolveApproval?: (requestId: string, allow: boolean) => void;
+  onResolveApproval?: import("@/hooks/workspace/use-pending-interactions").ResolveApproval;
   /** §6.8 托管挂起：挂起快照 + 任务投影（见 SessionModeBanner 的落点说明）。 */
   parkedTurn?: ParkedTurnView | null;
   plan: RuntimeSessionPlanMode | null;
@@ -70,7 +70,7 @@ export function SessionInteractionDock({
           onAnswerQuestion={(questionId, answer) => onAnswerQuestion?.(questionId, answer)}
           onPlanDecision={onPlanDecision}
           onPlanNotesChange={onPlanNotesChange}
-          onResolveApproval={(requestId, allow) => onResolveApproval?.(requestId, allow)}
+          onResolveApproval={onResolveApproval ?? (() => {})}
           planActionPending={planActionPending}
           planNotesDraft={planNotesDraft}
         />

@@ -77,7 +77,7 @@ export function ComposerAttachmentRail({
                 className="shrink-0 text-muted-foreground"
               />
             )}
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1" role="status" aria-atomic="true">
               <span className="block truncate app-text-10 text-foreground">
                 {item.name}
               </span>

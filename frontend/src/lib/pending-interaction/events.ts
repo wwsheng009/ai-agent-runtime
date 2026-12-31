@@ -215,6 +215,7 @@ export function convergePendingInteractions(
   state: PendingInteractionState,
   options: {
     sessionId?: string;
+    turnId?: string;
     reason: PendingInteractionConvergeReason;
   },
 ): PendingInteractionState {
@@ -227,6 +228,7 @@ export function convergePendingInteractions(
       if (sessionId && item.sessionId && item.sessionId !== sessionId) {
         return item;
       }
+      if (options.turnId && item.turnId && options.turnId !== item.turnId) return item;
       return {
         ...item,
         status:
@@ -321,8 +323,10 @@ export function applyPendingInteractionEvent(
   const type = normalizePendingInteractionEventType(event.type);
   const convergeReason = SESSION_CONVERGE_TYPES[type];
   if (convergeReason) {
+    if (type === "session_interrupted" && event.payload?.final === false) return state;
     return convergePendingInteractions(state, {
       sessionId: event.session_id ?? undefined,
+      turnId: readString(event.payload, "turn_id", "turnId"),
       reason: convergeReason,
     });
   }

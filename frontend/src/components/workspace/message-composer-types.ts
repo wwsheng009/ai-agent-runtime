@@ -35,6 +35,7 @@ export type MessageComposerProps = {
   isNewThread?: boolean;
   isResponding: boolean;
   modelOptions: string[];
+  modelSources?: Record<string, string>;
   onModelChange: (value: string) => void;
   /**
    * P0：`@` 菜单可见状态回调（宿主用 query 拉取工作区文件候选；菜单关闭时不得触发请求）。

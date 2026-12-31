@@ -52,15 +52,10 @@ vi.mock("@/lib/runtime-api", async (importOriginal) => {
   };
 });
 
-vi.mock("@/api/runtime/session-turn-control", () => ({
-  requestSessionTurnInterrupt: vi.fn().mockResolvedValue(null),
-}));
-
-import { requestSessionTurnInterrupt } from "@/api/runtime/session-turn-control";
 import { streamSessionRuntime } from "@/lib/runtime-api";
 
 const mockStream = vi.mocked(streamSessionRuntime);
-const mockInterrupt = vi.mocked(requestSessionTurnInterrupt);
+const mockInterrupt = vi.fn();
 
 type StreamHandlers = Parameters<typeof streamSessionRuntime>[1];
 
@@ -200,6 +195,7 @@ function Harness({
 
   // 与 workspace-page 完全同源：live 通道（续传身份 + 流建连）只有一个入口。
   const live = useWorkspaceLive({
+    stopTurn: mockInterrupt,
     deltaCoordinator,
     localResponding,
     localTurnId,
@@ -475,7 +471,7 @@ describe("刷新后续传（runtime/stream 增量接续到被认领的消息）"
     expect(claimed.counters.blockedDeltas).toBe(2);
   });
 
-  it("刷新后停止：投递 interrupt（带续传回合身份）并主动刷新一次快照", async () => {
+  it("刷新后停止：将续传回合身份交给统一控制器，由控制器负责补查", async () => {
     const refresh = vi.fn();
     const { apiRef } = renderHarness(activeTurn(), {
       onRefreshRuntimeState: refresh,
@@ -487,8 +483,7 @@ describe("刷新后续传（runtime/stream 增量接续到被认领的消息）"
 
     // 回合身份必须带上：后端据此校验，迟到的 stop 不得误伤新回合（409 turn_mismatch）。
     expect(mockInterrupt).toHaveBeenCalledWith("session-1", "turn-9");
-    // 刷新一次快照让 active_turn 收敛，不必等续传心跳（5s）按钮才变回发送态。
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("没有续传回合时停止是空操作（本地回合停止路径不重复投递）", async () => {

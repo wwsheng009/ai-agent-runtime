@@ -196,7 +196,8 @@ export function WorkspaceSidebarDirectorySectionMenu({
               type="button"
               data-testid="sidebar-directories-manage-entry"
               onClick={() => {
-                close(false);
+                // 菜单项会卸载，让管理弹窗记住仍然可用的段头入口。
+                close(true);
                 onManageDirectories();
               }}
               className={cn(

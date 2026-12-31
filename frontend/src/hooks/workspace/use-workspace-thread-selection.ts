@@ -28,6 +28,7 @@ import { normalizeSessionId } from "@/lib/session-id";
 type WorkspaceThreadSelectionOptions = {
   initialThreads: Thread[];
   runtimeSessions: RuntimeSessionRecord[];
+  runtimeSessionsLoading?: boolean;
 };
 
 type ArtifactSelection = {
@@ -160,7 +161,7 @@ export function resolveSelectedThread(
     // before the requested session has a chance to load.
     return createPendingSessionThread(normalizedRouteSessionId);
   }
-  return threads[0];
+  return normalizedRouteThreadId ? createDraftThread() : threads[0];
 }
 
 export function buildWorkspaceThreadPath(thread: Thread | undefined) {
@@ -209,6 +210,7 @@ export function resolveArtifactSelection(
 export function useWorkspaceThreadSelection({
   initialThreads,
   runtimeSessions,
+  runtimeSessionsLoading,
 }: WorkspaceThreadSelectionOptions) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -232,8 +234,13 @@ export function useWorkspaceThreadSelection({
     [runtimeSessions, threadState],
   );
   const selectedThread = useMemo(
-    () => resolveSelectedThread(threads, { routeSessionId, routeThreadId }),
-    [routeSessionId, routeThreadId, threads],
+    () => {
+      const selected = resolveSelectedThread(threads, { routeSessionId, routeThreadId });
+      if (runtimeSessionsLoading && routeThreadId && routeThreadId !== NEW_THREAD_ID &&
+          selected?.id === NEW_THREAD_ID) return undefined;
+      return selected;
+    },
+    [routeSessionId, routeThreadId, threads, runtimeSessionsLoading],
   );
   // 深链接的历史和运行时事件可能先于会话目录返回。此时选中的是临时线程，
   // 还不在 threads 中，写入时也要让 updater 找得到它。新建草稿没有 sessionId。
@@ -293,9 +300,13 @@ export function useWorkspaceThreadSelection({
 
     const canonicalPath = buildWorkspaceThreadPath(selectedThread);
     if (location.pathname !== canonicalPath) {
-      navigate(canonicalPath, { replace: true });
+      navigate(canonicalPath, {
+        replace: true,
+        state: selectedThread.id === NEW_THREAD_ID && routeThreadId
+          ? { missingLocalThread: routeThreadId } : null,
+      });
     }
-  }, [location.pathname, navigate, selectedThread]);
+  }, [location.pathname, navigate, routeThreadId, selectedThread]);
 
   function handleSelectThread(threadId: string) {
     if (threadId === NEW_THREAD_ID) {

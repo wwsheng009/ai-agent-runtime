@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 // S5：带图发送接线（submit_prompt.images）的状态机与回执单测。
-// 覆盖：成功（清空草稿轨 + image_notes 回执）/ 会话忙 202（回滚乐观消息，附件保留）/
+// 覆盖：成功（清空草稿轨 + image_notes 回执）/ 202（等待运行时回合收尾）/
 // 无会话（不发送并给出可见原因）/ 失败（回执带后端原因，不伪装成功）。
 
 import { act, useEffect } from "react";
@@ -147,6 +147,7 @@ describe("useComposerImageSubmit", () => {
     await flush();
 
     expect(submitMock).toHaveBeenCalledWith("s-1", "look", {
+      turnId: "turn-1",
       images: ["/srv/uploads/shot.png"],
       signal: expect.any(AbortSignal),
     });
@@ -181,44 +182,42 @@ describe("useComposerImageSubmit", () => {
     await flush();
 
     expect(submitMock).toHaveBeenCalledWith("s-1", "review the screenshot", {
+      turnId: "turn-1",
       images: ["/srv/uploads/shot.png"],
       teamRef,
       signal: expect.any(AbortSignal),
     });
   });
 
-  it("rolls back the optimistic messages and keeps attachments when the session is busy", async () => {
+  it("keeps the pending turn for runtime events without resending or rolling it back", async () => {
     submitMock.mockResolvedValue({
       pending: true,
+      turnId: "actual-turn",
       attachedImages: null,
       imageNotes: [],
       result: null,
     });
-    const submit = renderSubmit();
+    const onSessionTouched = vi.fn();
+    const submit = renderSubmit({ onSessionTouched });
 
     act(() => {
       submit.start("look", ["/srv/uploads/shot.png"]);
     });
     await flush();
 
-    // 回滚 = 把乐观的用户消息与助手占位从线程里删掉。
-    const lastUpdate = updates.at(-1);
-    expect(lastUpdate).toBeTypeOf("function");
-    const rolled = lastUpdate?.([
-      {
-        ...createThread(),
-        messages: [
-          { id: "user-1", role: "user", author: "You", label: "draft", segments: [] },
-          { id: "assistant-1", role: "assistant", author: "a", label: "streaming", segments: [] },
-          { id: "keep", role: "assistant", author: "a", label: "done", segments: [] },
-        ],
-      },
-    ] as never) as Array<{ messages: Array<{ id: string }> }>;
-    expect(rolled[0].messages.map((message) => message.id)).toEqual(["keep"]);
-
-    expect(clearAttachments).not.toHaveBeenCalled();
+    expect(submitMock).toHaveBeenCalledTimes(1);
+    const pending = updates.reduce<Array<ReturnType<typeof createThread>>>(
+      (threads, update) => update(threads) as typeof threads, [],
+    );
+    expect(pending[0].messages.slice(-2).map((message) => message.id)).toEqual(["user-1", "assistant-1"]);
+    expect(pending[0].messages.at(-1)).toMatchObject({ runtimeTurnId: "actual-turn", streaming: true });
+    expect(controller?.pendingCommand).toEqual({
+      sessionId: "s-1", localId: "turn-1", turnId: "actual-turn",
+    });
+    expect(onSessionTouched).toHaveBeenCalledTimes(1);
+    expect(clearAttachments).toHaveBeenCalledTimes(1);
     expect(controller?.notice).toEqual({
-      tone: "error",
+      tone: "success",
       messageKey: "composer.attachments.busyPending",
     });
   });

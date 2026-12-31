@@ -201,7 +201,6 @@ export function useDirectoryRegistry({
   }
 
   function handleRequestRemoveDirectory(directory: RuntimeWorkspaceDirectory) {
-    setDirectoryManageOpen(false);
     setDirectoryDeleteTarget({
       id: directory.id,
       label: directory.name?.trim() || directory.path,

@@ -52,6 +52,7 @@ export type ComposerAttachmentsController = {
   addFiles: (files: FileList | readonly File[]) => void;
   removeAttachment: (id: string) => void;
   clearAttachments: () => void;
+  bindSubmission?: (sessionId: string, paths: readonly string[]) => () => void;
   /** 失败重试（保留本地预览与条目身份，重新走一次上传）。 */
   retryAttachment: (id: string) => void;
   acknowledgeRejections: () => void;
@@ -474,6 +475,29 @@ export function useComposerAttachments({
     addFiles,
     removeAttachment,
     clearAttachments,
+    bindSubmission(sessionId, paths) {
+      // Capture IDs from the submitting render, not from a later draft.
+      const ids = new Set(attachments.filter((item) => item.remotePath && paths.includes(item.remotePath))
+        .map((item) => item.id));
+      if (sessionId !== storageKey) {
+        const all = byThreadRef.current;
+        const source = all[storageKey] ?? [];
+        commit({
+          ...all,
+          [storageKey]: source.filter((item) => !ids.has(item.id)),
+          [sessionId]: [...(all[sessionId] ?? []), ...source.filter((item) => ids.has(item.id))],
+        });
+      }
+      return () => {
+        const all = byThreadRef.current;
+        const remaining = (all[sessionId] ?? []).filter((item) => {
+          if (!ids.has(item.id)) return true;
+          if (item.previewUrl) objectUrlApi.revoke(item.previewUrl);
+          return false;
+        });
+        commit({ ...all, [sessionId]: remaining });
+      };
+    },
     retryAttachment,
     acknowledgeRejections,
   };

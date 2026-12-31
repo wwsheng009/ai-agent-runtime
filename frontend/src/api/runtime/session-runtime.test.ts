@@ -13,6 +13,7 @@ const SNAPSHOT = {
     session_id: "sess-1",
     status: "waiting_approval",
     current_turn_id: "turn-3",
+    finalized_turn_id: "turn-2",
     current_checkpoint_id: "ckpt-1",
     pending_approval: {
       id: "approval-42",
@@ -38,6 +39,7 @@ describe("normalizeSessionRuntimeState", () => {
       sessionId: "sess-1",
       status: "waiting_approval",
       currentTurnId: "turn-3",
+      finalizedTurnId: "turn-2",
       currentCheckpointId: "ckpt-1",
       pendingApproval: {
         id: "approval-42",
@@ -57,6 +59,7 @@ describe("normalizeSessionRuntimeState", () => {
     const state = normalizeSessionRuntimeState({
       sessionId: "sess-2",
       status: "idle",
+      finalizedTurnId: "previous",
       pendingApproval: { requestId: "approval-7", toolName: "apply_patch" },
       pendingQuestion: { question_id: "" },
       activeJobIds: ["job-9", "", 7],
@@ -65,6 +68,7 @@ describe("normalizeSessionRuntimeState", () => {
     expect(state).toMatchObject({
       sessionId: "sess-2",
       status: "idle",
+      finalizedTurnId: "previous",
       pendingApproval: {
         id: "approval-7",
         toolName: "apply_patch",

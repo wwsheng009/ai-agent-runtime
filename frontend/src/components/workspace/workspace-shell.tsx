@@ -166,8 +166,20 @@ export function WorkspaceShell({
   const settingsEntry = useContext(SettingsRouteContext);
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>("chat");
   // P0-2：右栏宽度状态源（模式 + 视口重算 + 提交持久化）；宽度算术只在 lib/layout/rail-width.ts。
-  const [railSurface, setRailSurface] =
-    useState<WorkspacePanelSurfaceId | null>(null);
+  // 折叠和切换会话都会卸载面板；只记住用户的选择，不把加载时的自动页签固定下来。
+  const railScope = JSON.stringify([
+    selectedRuntimeSessionUserId || runtimeClient.userId,
+    runtimeClient.workspacePath,
+    selectedThread.sessionId?.trim() || selectedThread.id,
+    isNewThread ? selectedWorkspaceDirectory?.path : undefined,
+  ]);
+  const [railChoices, setRailChoices] = useState(() => new Map<string, WorkspacePanelSurfaceId>());
+  const railSurface = railChoices.get(railScope) ?? null;
+  const setRailSurface = useCallback((surface: WorkspacePanelSurfaceId) => {
+    setRailChoices((previous) => previous.get(railScope) === surface
+      ? previous
+      : new Map(previous).set(railScope, surface));
+  }, [railScope, setRailChoices]);
   const railWidth = useRightRailWidth({
     surface: railSurface,
     viewportWidth: shellViewportWidth,
@@ -422,6 +434,7 @@ export function WorkspaceShell({
           workspaceDirectoriesLoading={workspaceDirectoriesLoading}
           selectedWorkspaceDirectoryId={selectedWorkspaceDirectoryId ?? null}
           onSelectWorkspaceDirectory={onSelectWorkspaceDirectory}
+          onAddWorkspaceDirectory={onAddWorkspaceDirectory}
           rightRailOpen={rightRailOpen}
           sessionRefreshing={sessionRefreshing}
           setMobileSidebarOpen={setMobileSidebarOpen}
@@ -435,6 +448,7 @@ export function WorkspaceShell({
           viewMode={viewMode}
         />
         <WorkspaceRightRailSection
+          activeSurface={railSurface}
           handleOpenArtifact={handleOpenArtifact}
           isResponding={isResponding}
           onActiveSurfaceChange={setRailSurface}

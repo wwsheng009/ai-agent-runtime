@@ -6,12 +6,16 @@ import type {
   RuntimeWorkspaceDirectoriesResponse,
 } from "@/types/runtime";
 
-import { buildRuntimeUrl, fetchRuntimeJson } from "./shared";
+import { buildRuntimeUrl, fetchRuntimeJson, RUNTIME_FETCH_TIMEOUT_MS } from "./shared";
 
-export async function listWorkspaceDirectories(): Promise<RuntimeWorkspaceDirectoriesResponse> {
+export async function listWorkspaceDirectories(
+  signal?: AbortSignal,
+): Promise<RuntimeWorkspaceDirectoriesResponse> {
   return fetchRuntimeJson<RuntimeWorkspaceDirectoriesResponse>(
     buildRuntimeUrl("/api/runtime/workspace-directories"),
     {
+      // An owned request bypasses shared GETs; retain the normal runtime deadline.
+      signal: signal && AbortSignal.any([signal, AbortSignal.timeout(RUNTIME_FETCH_TIMEOUT_MS)]),
       headers: {
         Accept: "application/json",
       },

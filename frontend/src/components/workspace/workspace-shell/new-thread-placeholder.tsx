@@ -5,6 +5,7 @@
 // t 由宿主注入（与 view-tab-bar / right-rail-section 同一约定），不在这里新建 i18n 订阅。
 
 import { type TFunction } from "i18next";
+import { useState } from "react";
 import { ArrowUpRightIcon, BotIcon, type LucideIcon } from "lucide-react";
 
 export type NewThreadSuggestion = {
@@ -16,19 +17,27 @@ export type NewThreadSuggestion = {
 };
 
 export type NewThreadPlaceholderProps = {
+  draft?: string;
   onDraftChange: (value: string) => void;
   suggestions: readonly NewThreadSuggestion[];
   t: TFunction<"workspace">;
 };
 
 export function NewThreadPlaceholder({
+  draft = "",
   onDraftChange,
   suggestions,
   t,
 }: NewThreadPlaceholderProps) {
+  const [undo, setUndo] = useState<{ before: string; after: string }>();
+  if (undo && draft !== undo.after) setUndo(undefined);
+  function change(text: string) {
+    onDraftChange(text);
+    document.querySelector<HTMLTextAreaElement>("textarea.app-chat-input")?.focus({ preventScroll: true });
+  }
   return (
-    <div className="mx-auto flex w-full max-w-[var(--app-chat-content-width-composer)] flex-1 flex-col justify-center pb-4">
-      <div className="text-center">
+    <div className="mx-auto my-auto flex w-full max-w-[var(--app-chat-content-width-composer)] shrink-0 flex-col pb-4">
+      <div className="text-center [@media(max-height:650px)]:hidden">
         <div className="mx-auto grid size-11 place-items-center rounded-panel border border-accent-primary-border bg-accent-primary-soft text-accent-primary shadow-[0_8px_24px_var(--accent-primary-shadow)]">
           <BotIcon aria-hidden="true" size={20} />
         </div>
@@ -44,7 +53,11 @@ export function NewThreadPlaceholder({
             <button
               key={suggestion.key}
               type="button"
-              onClick={() => onDraftChange(suggestion.prompt)}
+              onClick={() => {
+                const after = draft ? `${draft}\n${suggestion.prompt}` : suggestion.prompt;
+                setUndo({ before: draft, after });
+                change(after);
+              }}
               className="group flex min-h-[5.5rem] items-start gap-3 rounded-panel border border-border bg-surface-softer px-3 py-3 text-left transition hover:border-border-strong hover:bg-surface-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3.5"
             >
               <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-field border border-border bg-surface-solid text-accent-secondary">
@@ -67,6 +80,10 @@ export function NewThreadPlaceholder({
           );
         })}
       </div>
+      {undo && <button type="button" className="mt-2 self-end text-sm underline"
+        onClick={() => { setUndo(undefined); change(undo.before); }}>
+        {t("panels.messages.control.undo")}
+      </button>}
     </div>
   );
 }

@@ -13,7 +13,7 @@ import { type WorkspaceMainSectionProps } from "./main-section-props";
 
 type WorkspaceMainSectionCommandDialogsProps = {
   commandSurface: ComposerCommandSurface;
-  onModelChange: (value: string) => void;
+  onModelChange: WorkspaceMainSectionProps["onModelChange"];
   profileCatalog: RuntimeProfileCatalogState;
   runtimeModelsError: string | null;
   runtimeModelsLoading: boolean;
@@ -43,8 +43,8 @@ export function WorkspaceMainSectionCommandDialogs({
         groups={commandSurface.modelGroups}
         loading={runtimeModelsLoading}
         onClose={commandSurface.closeModelDialog}
-        onSelect={(model) => {
-          onModelChange(model);
+        onSelect={(model, provider) => {
+          onModelChange(model, provider);
           commandSurface.closeModelDialog();
         }}
         open={commandSurface.modelDialogOpen}

@@ -145,7 +145,7 @@ export type WorkspaceShellProps = {
   /** 对话面「加载更早」入口（会话历史尾部优先分页；可选：无分页元数据时不传）。 */
   earlierLoader?: import("@/lib/thread-state/history-paging").HistoryEarlierLoader;
   onDraftChange: (value: string) => void;
-  onModelChange: (value: string) => void;
+  onModelChange: (value: string, provider?: string) => void;
   onProviderChange: (value: string) => void;
   onReasoningEffortChange: (value: string) => void;
   onSelectArtifact: (artifactId: string) => void;
@@ -165,7 +165,7 @@ export type WorkspaceShellProps = {
   /** §4.6 常驻模式标识：页面既有的 `/plan` 快照（与右侧「计划」面板同源）。 */
   plan?: RuntimeSessionPlanMode | null;
   planStatusLabel?: string;
-  onResolvePendingApproval?: (requestId: string, allow: boolean) => void;
+  onResolvePendingApproval?: import("@/hooks/workspace/use-pending-interactions").ResolveApproval;
   onAnswerPendingQuestion?: (questionId: string, answer: string) => void;
   /** P1-7：计划评审与既有 artifact 面板决策入口共用同一状态（notes / 提交中）。 */
   planActionPending?: boolean;

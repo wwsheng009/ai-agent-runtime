@@ -1,4 +1,4 @@
-import { startTransition, useEffect } from "react";
+import { startTransition, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAppSettings } from "@/core/settings";
@@ -14,26 +14,19 @@ import { useComposerAttachments } from "@/hooks/workspace/composer/use-composer-
 import { useComposerDraft } from "@/hooks/workspace/composer/use-composer-draft";
 import { useComposerImageSubmit } from "@/hooks/workspace/composer/use-composer-image-submit";
 import { createAgentChatStreamHandlers } from "@/hooks/workspace/agent-chat-turn/stream-handlers";
-import { createStreamingFrameScheduler, STRUCTURAL_COMMIT_INTERVAL_MS } from "@/hooks/workspace/agent-chat-turn/streaming-frame";
+import { createTurnFrameScheduler } from "@/hooks/workspace/agent-chat-turn/streaming-frame";
 import { createStreamingWriters } from "@/hooks/workspace/agent-chat-turn/streaming-writers";
-import {
-  bindSessionTurn,
-} from "@/hooks/workspace/agent-chat-turn/session-turn-registry";
+import { bindSessionTurn } from "@/hooks/workspace/agent-chat-turn/session-turn-registry";
 import { prepareAgentChatTurn, type AgentChatSubmitOptions } from "@/hooks/workspace/agent-chat-turn/turn-bootstrap";
 import { createTurnThreadBindings } from "@/hooks/workspace/agent-chat-turn/turn-bindings";
 import { useSessionTurnView } from "@/hooks/workspace/agent-chat-turn/use-session-turn-view";
 import { useChatTurnReasoningEffort } from "@/hooks/workspace/agent-chat-turn/use-reasoning-effort";
-import {
-  useRuntimeModelCatalog,
-} from "@/hooks/workspace/use-runtime-model-catalog";
-import {
-  useRuntimeSkillCatalog,
-} from "@/hooks/workspace/use-runtime-skill-catalog";
-import {
-  useOwnedTrajectoryStore,
-} from "@/hooks/workspace/use-trajectory-store-pool";
+import { useRuntimeModelCatalog } from "@/hooks/workspace/use-runtime-model-catalog";
+import { useRuntimeSkillCatalog } from "@/hooks/workspace/use-runtime-skill-catalog";
+import { useOwnedTrajectoryStore } from "@/hooks/workspace/use-trajectory-store-pool";
 import type { WorkspaceAgentChatTurnOptions } from "@/hooks/workspace/agent-chat-turn/workspace-agent-chat-turn-options";
-import { stopRespondingTurn } from "@/hooks/workspace/stop-responding";
+import { createTurnStops, stopWorkspaceTurn } from "./stop-responding";
+import { rejection, useSubmissions } from "./composer/submissions";
 import { NEW_THREAD_ID } from "@/hooks/workspace/use-workspace-thread-selection";
 import {
   streamAgentChat,
@@ -42,7 +35,6 @@ import {
 import { isSseIdleTimeoutError } from "@/api/runtime/sse";
 import { getSessionLeaseConflictTitle } from "@/api/runtime/shared";
 import { normalizeSessionId } from "@/lib/session-id";
-import { hasVisibleText } from "@/lib/chat-view/visible-text";
 import {
   createStreamingAssistantMessage,
   getErrorMessage,
@@ -67,15 +59,23 @@ export function useWorkspaceAgentChatTurn({
   trajectoryStorePool,
   userId,
   workspacePath,
+  draftScope = userId ?? "",
+  directoryMissing = false,
 }: WorkspaceAgentChatTurnOptions) {
   const { settings } = useAppSettings();
   const navigate = useNavigate();
   // P1-4：草稿按会话持久化（sessionId 优先、线程 id 兜底），提交/清空即删除条目。
-  const { draft, setDraft, threadKey } = useComposerDraft({
+  const composer = useComposerDraft({
     thread: selectedThread,
   });
+  const { threadKey } = composer;
+  const [stops] = useState(createTurnStops);
+  const notices = useSyncExternalStore(stops.subscribe, stops.getSnapshot);
   // P1-4 子片 2：附件草稿轨与草稿同口径（sessionId 优先、线程 id 兜底）。
   const composerAttachments = useComposerAttachments({ threadKey });
+  const { draft, setDraft, recovery, store } = useSubmissions(
+    draftScope, composer, composerAttachments.attachments.length,
+  );
   // Batch 1（去单例）：回合状态按会话分键，页面只消费「选中会话」的那份视图。
   const {
     activeSessionKeys,
@@ -87,6 +87,9 @@ export function useWorkspaceAgentChatTurn({
     streamStalled,
     turnRegistry,
   } = useSessionTurnView(selectedThread);
+  const notice = notices.find((item) => item.sessionId === threadKey ||
+    (!!activeTurnId && item.localId === activeTurnId));
+  const stopPending = !!notice && !notice.idle && notice.status !== "changed";
   const trajectoryStore = useOwnedTrajectoryStore(providedTrajectoryStore);
   const {
     modelOptions,
@@ -125,13 +128,21 @@ export function useWorkspaceAgentChatTurn({
     return () => {
       // 卸载中止所有在途会话请求（单会话时与旧实现等价）。
       turnRegistry.abortAll();
+      stops.reset();
     };
-  }, [turnRegistry]);
+  }, [turnRegistry, stops]);
 
   // S5：带图发送（submit_prompt.images）。回执与在途闸门都由该 hook 持有：
   // 回合脚手架仍走同一份 prepareAgentChatTurn，保证身份 / 轨迹 / 停止语义一致。
   const imageSubmit = useComposerImageSubmit({
+    stops,
     clearAttachments: composerAttachments.clearAttachments,
+    bindSubmission: composerAttachments.bindSubmission,
+    onCreated: (id) => {
+      composer.migrate(NEW_THREAD_ID, id);
+      navigate(`/workspace/sessions/${encodeURIComponent(id)}`);
+    },
+    store, draft,
     deltaCoordinator,
     onSessionTouched,
     prepareTurn: (prompt, thread, teamRef) =>
@@ -166,15 +177,17 @@ export function useWorkspaceAgentChatTurn({
    */
   function submitPrompt(options?: AgentChatSubmitOptions): boolean {
     const prompt = (options?.prompt ?? draft).trim();
-    if (!prompt || !selectedThread) {
+    if (!prompt || !selectedThread || directoryMissing) {
       return false;
     }
     // 提交闸门按会话（Batch 1 G1）：同会话单飞（服务端 ErrSessionBusy 的镜像），
     // 跨会话并行——A 在跑不再阻塞 B 的提交。
-    if (turnRegistry.isBusy(selectedTurnKey)) {
+    if (!threadKey || store.busy(threadKey) || stopPending || turnRegistry.isBusy(selectedTurnKey)) {
       return false;
     }
+    if (recovery?.blockedReason) return false;
     const images = normalizeRuntimePromptImages(options?.images);
+    if (recovery?.hadImages && !images.length) return false;
     if (images.length > 0) {
       return imageSubmit.start(prompt, images, options?.teamRef);
     }
@@ -236,45 +249,7 @@ export function useWorkspaceAgentChatTurn({
       turnTrajectoryStore,
     });
 
-    // 结构快照节流（见 streaming-frame.ts / lib/live-stream-text.ts）：正文与推理
-    // 增量走 live 通道（stream-handlers 里按到达顺序 append），thread store 只按
-    // STRUCTURAL_COMMIT_INTERVAL_MS 写一次完整副本。每次写 store 都会让整棵工作区树
-    // （topbar / 侧栏 / composer / 消息列）重渲染一次，因此这里的频率就是流式期的
-    // 页面级提交频率。
-    let lastStructuralCommitAt = 0;
-    // 结构快照里是否已经存在「可挂 live 文本/推理的行节点」。live 通道只能渲染到已
-    // 存在的 segment 行上（渲染层对空文本段不产出行），所以首块必须先落一次 store。
-    let storeHasTextRow = false;
-    let storeHasReasoningRow = false;
-
-    const renderStreamingMessage = (options?: { force?: boolean }) => {
-      const nowMs =
-        typeof performance !== "undefined" ? performance.now() : Date.now();
-      const liveHasText = hasVisibleText(turnState.streamedText);
-      const liveHasReasoning = hasVisibleText(turnState.reasoningText);
-      const missingRow =
-        (liveHasText && !storeHasTextRow) ||
-        (liveHasReasoning && !storeHasReasoningRow);
-
-      if (
-        !options?.force &&
-        !missingRow &&
-        nowMs - lastStructuralCommitAt < STRUCTURAL_COMMIT_INTERVAL_MS
-      ) {
-        return;
-      }
-
-      lastStructuralCommitAt = nowMs;
-      storeHasTextRow = storeHasTextRow || liveHasText;
-      storeHasReasoningRow = storeHasReasoningRow || liveHasReasoning;
-      setStreamingMessage(
-        turnState.currentSource,
-        turnState.currentKind === "agent" ? "Runtime agent" : "Runtime stream",
-        turnState.streamedText,
-      );
-    };
-
-    const frameScheduler = createStreamingFrameScheduler(renderStreamingMessage);
+    const frameScheduler = createTurnFrameScheduler(turnState, setStreamingMessage);
 
     const notifyFailure = (message: string) => {
       maybeShowDesktopNotification(
@@ -318,7 +293,8 @@ export function useWorkspaceAgentChatTurn({
       updateCurrentThread,
     });
 
-    setDraft("");
+    store.start(turnId, threadKey, threadId, draft);
+    composer.setDraft("");
     // 新 turn 开始：轨迹快照 reset（同步于首个 SSE 事件之前，避免
     // 导航渲染迟到的 effect reset 打断流事件收集造成 seq gap）。
     turnTrajectoryStore.reset();
@@ -384,6 +360,18 @@ export function useWorkspaceAgentChatTurn({
             },
             signal: controller.signal,
             ...createAgentChatStreamHandlers({
+              onIdentity(sessionId, serverId) {
+                if (!sessionIdBeforeTurn) {
+                  composer.migrate(threadId, sessionId);
+                  turnRegistry.resolveThreadKey(threadId, sessionId);
+                  store.update(turnId, { origin: sessionId });
+                }
+                stops.bind(turnId, sessionId, serverId);
+              },
+              onTerminal(cancelled) {
+                store.update(turnId);
+                stops.finish(turnState.currentSessionId, turnState.serverTurnId || turnId, cancelled);
+              },
               assistantMessageId,
               attachTurnArtifact,
               controller,
@@ -404,9 +392,29 @@ export function useWorkspaceAgentChatTurn({
           },
         );
         if (!turnState.turnFinalized && !turnState.receivedErrorEvent) {
-          finalizeTurn();
+          if (turnState.finalResult) {
+            finalizeTurn();
+            store.update(turnId);
+            stops.finish(turnState.currentSessionId, turnState.serverTurnId || turnId);
+          } else {
+            applyChatStreamStall({ notifyFailure, updateCurrentThread, updateStreamingError });
+          }
         }
       } catch (error) {
+        const rejected = !turnState.receivedStreamBytes && rejection(error);
+        if (rejected) {
+          store.update(turnId, { state: rejected });
+          composer.migrate(threadId, threadKey);
+          setThreads((threads) => threads.flatMap((t) => {
+            if (t.id !== threadId) return [t];
+            if (!sessionIdBeforeTurn) return [];
+            return [{ ...t, messages: t.messages.filter((m) =>
+              m.id !== userMessage.id && m.id !== assistantMessageId),
+              artifacts: t.artifacts.filter((a) => a.id !== requestArtifact.id) }];
+          }));
+          stops.finish(sessionIdBeforeTurn, turnId);
+          return;
+        }
         if (turnState.connectTimedOut) {
           // 连接超时错误已在超时回调中写入线程状态（transport/lastError 及
           // 消息段错误提示），此处直接返回，避免 finalizeTurn 清空 lastError。
@@ -419,7 +427,6 @@ export function useWorkspaceAgentChatTurn({
           return;
         }
         if (controller.signal.aborted) {
-          finalizeTurn({}, { stopped: true });
           return;
         }
         if (
@@ -443,6 +450,12 @@ export function useWorkspaceAgentChatTurn({
         }));
         notifyFailure(message);
       } finally {
+        stops.releaseLocal(turnId);
+        if (store.snapshot().items.some((item) => item.id === turnId && item.state === "sending")) {
+          const executed = turnState.streamedText || turnState.reasoningText || turnState.finalResult;
+          store.update(turnId, executed ? undefined : { state: "unknown" });
+          onSessionTouched?.();
+        }
         connectTimeout.clear();
         frameScheduler.cancel();
         frameScheduler.detachVisibilityListener();
@@ -465,11 +478,12 @@ export function useWorkspaceAgentChatTurn({
     return true;
   }
 
-  function stopResponding() {
-    stopRespondingTurn(turnRegistry, selectedTurnKey);
+  function stopResponding(key = selectedTurnKey, remoteId?: string) {
+    stopWorkspaceTurn(stops, turnRegistry, key, remoteId);
   }
 
   return {
+    stops, notice, recovery, stopPending,
     activeSessionKeys,
     composerAttachments,
     draft,

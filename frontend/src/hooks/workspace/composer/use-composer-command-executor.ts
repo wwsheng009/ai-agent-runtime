@@ -71,8 +71,8 @@ export type ComposerSkillTurnRunner = (
 export type ComposerModelSelectionBridge = {
   /** 目录内真实存在的模型 id；空数组 = 目录未就绪（不按「不存在」处理）。 */
   modelIds: readonly string[];
-  /** 应用模型；与 composer 常驻座位同一处理器（单一事实源，不另建选择通道）。 */
-  applyModel: (modelId: string) => void;
+  /** 同名模型无法唯一确定供应商时返回 false，由用户在分组弹窗中选择。 */
+  applyModel: (modelId: string) => boolean | void;
   /** 打开 `/model` 弹窗（无参数提交时使用）。 */
   openDialog: () => void;
 };
@@ -282,7 +282,10 @@ export function useComposerCommandExecutor({
         });
         return;
       }
-      modelSelection.applyModel(modelId);
+      if (modelSelection.applyModel(modelId) === false) {
+        modelSelection.openDialog();
+        return;
+      }
       setNotice({
         tone: "success",
         messageKey: "composer.builtin.model.applied",

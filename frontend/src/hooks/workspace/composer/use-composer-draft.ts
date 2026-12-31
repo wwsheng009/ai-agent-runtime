@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useReducer } from "react";
 
 import {
   readComposerDraft,
@@ -14,6 +14,7 @@ export type UseComposerDraftOptions = {
   thread: ComposerDraftThreadSource | undefined;
   /** 测试注入；缺省用 `window.localStorage`（不可用时退化为内存态）。 */
   storage?: ComposerDraftStorage | null;
+  scope?: string;
 };
 
 export type ComposerDraftController = {
@@ -21,6 +22,8 @@ export type ComposerDraftController = {
   setDraft: (value: string) => void;
   /** 当前草稿归属的会话键；无键（临时线程）时为 null。 */
   threadKey: string | null;
+  revision: (key: string) => number;
+  migrate: (from: string, to: string) => void;
 };
 
 /**
@@ -34,6 +37,7 @@ export type ComposerDraftController = {
 export function useComposerDraft({
   thread,
   storage,
+  scope = "",
 }: UseComposerDraftOptions): ComposerDraftController {
   const threadKey = resolveComposerDraftThreadKey(thread);
 
@@ -44,29 +48,35 @@ export function useComposerDraft({
     [storage],
   );
 
-  const [state, setState] = useState<{
-    threadKey: string | null;
-    draft: string;
-  }>(() => ({
-    threadKey,
-    draft: readComposerDraft(resolvedStorage, threadKey),
-  }));
+  const [, refresh] = useReducer((n) => n + 1, 0);
+  const drafts = useMemo(() => {
+    const memory = new Map<string | null, string>();
+    const revisions = new Map<string | null, number>();
+    const scoped = (key: string | null) => key && scope ? `${scope}:${key}` : key;
+    const read = (key: string | null) =>
+      memory.get(key) ?? readComposerDraft(resolvedStorage, scoped(key));
+    const revision = (key: string | null) => revisions.get(key) ?? 0;
+    function write(key: string | null, value: string) {
+      writeComposerDraft(resolvedStorage, scoped(key), value);
+      memory.set(key, value);
+      revisions.set(key, revision(key) + 1);
+      refresh();
+    }
+    function migrate(from: string, to: string) {
+      if (!from || !to || from === to || !read(from) || read(to)) return;
+      write(to, read(from));
+      write(from, "");
+    }
+    return { read, write, revision, migrate };
+  }, [resolvedStorage, scope]);
 
   // setDraft 跟随当次渲染的会话键：调用点都在事件处理器/提交路径上，
   // 渲染即重建闭包，切会话后不会写回旧键。
   const setDraft = useCallback(
-    (value: string) => {
-      writeComposerDraft(resolvedStorage, threadKey, value);
-      setState({ threadKey, draft: value });
-    },
-    [resolvedStorage, threadKey],
+    (value: string) => drafts.write(threadKey, value),
+    [drafts, threadKey],
   );
 
-  // 键变化时派生目标会话的草稿；键相同则用组件内状态（避免每次渲染重读存储）。
-  const draft =
-    state.threadKey === threadKey
-      ? state.draft
-      : readComposerDraft(resolvedStorage, threadKey);
-
-  return { draft, setDraft, threadKey };
+  return { draft: drafts.read(threadKey), setDraft, threadKey,
+    revision: drafts.revision, migrate: drafts.migrate };
 }
