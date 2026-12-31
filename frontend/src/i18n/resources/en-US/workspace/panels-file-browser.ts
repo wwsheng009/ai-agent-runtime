@@ -41,6 +41,7 @@ export const enWorkspacePanelsFileBrowser = {
     gitBadge: "Git repository",
     gitRoot: "Git root: {{path}}",
     probeError: "Repository probe failed: {{reason}}",
+    nonGit: "This folder is not a Git repository. You can still browse its files.",
     degraded: "File service unavailable (HTTP {{status}}): degraded to the current session workspace only.",
     degradedOther: "Could not read the file browser scopes ({{reason}}): degraded to the current session workspace only.",
     degradedNoRoot: "File service unavailable and this session has no workspace directory, so no file request was sent.",

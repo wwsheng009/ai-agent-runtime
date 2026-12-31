@@ -81,7 +81,7 @@ export function FileBrowserSurface({ sessionId, workspacePath }: FileBrowserSurf
   const fallbackRoot = useMemo(() => buildFallbackRoot(sessionId, workspacePath), [sessionId, workspacePath]);
   const scope = activeScope || fallbackRoot.scope;
   /** 文件管理器页签（根页签常驻 + 文件页签）：状态与开/关/切换语义都在 hook 内。 */
-  const { activeFile, activeId, browserActive, closeTab, openFile, selectTab, tabItems } =
+  const { activeFile, activeId, browserActive, closeTab, openFile, selectTab, surfaceRef, tabItems } =
     useFileManagerTabs(scope);
   /**
    * roots 状态是**派生值**：结果只对本次 `sessionId + fallbackRoot.scope` 生效，key 不匹配即「加载中」，
@@ -364,6 +364,7 @@ export function FileBrowserSurface({ sessionId, workspacePath }: FileBrowserSurf
     <div
       className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden"
       data-testid="file-browser-surface"
+      ref={surfaceRef}
     >
 
       <WorkspaceTabStrip
@@ -376,9 +377,9 @@ export function FileBrowserSurface({ sessionId, workspacePath }: FileBrowserSurf
         testIdBase="file-manager-tab"
       />
 
-      {browserActive ? (
+      {/* 保留树/搜索结果的滚动容器和虚拟窗口；预览期间整块隐藏，不参与布局和焦点。 */}
       <FileDropTarget
-        className="min-h-0 flex-1"
+        className={browserActive ? "min-h-0 flex-1" : "hidden"}
         hint={t("panels.fileBrowser.drop.hint", {
           dir: currentDir ? `${activeRootName}/${currentDir}` : activeRootName,
         })}
@@ -507,7 +508,7 @@ export function FileBrowserSurface({ sessionId, workspacePath }: FileBrowserSurf
         ) : null}
       </div>
       </FileDropTarget>
-      ) : activeFile ? (
+      {activeFile ? (
         <FileTabPane
           className="min-h-0 flex-1"
           onDownload={handleDownload}

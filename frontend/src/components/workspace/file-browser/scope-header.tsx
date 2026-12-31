@@ -305,7 +305,9 @@ export function ScopeHeader(props: ScopeHeaderProps) {
       ) : null}
       {activeRoot?.probeError ? (
         <p className="app-text-11 text-muted-foreground">
-          {t("panels.fileBrowser.scope.probeError", { reason: activeRoot.probeError })}
+          {/not a git repository|not a git repo\b/i.test(activeRoot.probeError)
+            ? t("panels.fileBrowser.scope.nonGit")
+            : t("panels.fileBrowser.scope.probeError", { reason: activeRoot.probeError })}
         </p>
       ) : null}
       {degraded && hasFallback ? (

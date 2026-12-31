@@ -45,6 +45,7 @@ export const zhWorkspacePanelsFileBrowser = {
     gitBadge: "Git 仓库",
     gitRoot: "Git 根目录：{{path}}",
     probeError: "仓库探测失败：{{reason}}",
+    nonGit: "此目录不是 Git 仓库，仍可浏览文件。",
     degraded: "文件服务不可用（HTTP {{status}}）：已降级为「只用当前会话工作目录」。",
     degradedOther: "无法读取文件浏览作用域（{{reason}}）：已降级为「只用当前会话工作目录」。",
     degradedNoRoot: "文件服务不可用，且当前会话没有工作目录，因此未发起任何文件请求。",

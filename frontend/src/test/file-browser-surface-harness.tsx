@@ -257,7 +257,8 @@ export function filePaneShowsPath(path: string): boolean {
   return pane !== null && (pane.textContent ?? "").includes(path);
 }
 
-/** 目录树是否在场（根页签激活时为 true；文件页签接管正文时为 false）。 */
+/** 预览保留目录树节点；jsdom 不加载 Tailwind，需检查祖先的隐藏标记。 */
 export function browserTreeVisible(): boolean {
-  return document.body.querySelector('[role="tree"]') !== null;
+  const tree = document.body.querySelector('[role="tree"]');
+  return tree !== null && !tree.closest("[hidden], .hidden");
 }

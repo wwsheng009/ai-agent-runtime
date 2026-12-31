@@ -95,7 +95,10 @@ export function FileTreeList(props: FileTreeListProps) {
     if (!node || typeof ResizeObserver === "undefined") {
       return;
     }
-    const observer = new ResizeObserver(() => setViewportHeight(node.clientHeight || 320));
+    const observer = new ResizeObserver(() => {
+      // 切到文件预览时容器隐藏，保留最后一次可见的窗口高度。
+      if (node.clientHeight > 0) setViewportHeight(node.clientHeight);
+    });
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
@@ -211,7 +214,10 @@ export function FileTreeList(props: FileTreeListProps) {
                 onLoadMore={onLoadMore}
                 onReload={onReload}
                 onRowContextMenu={onRowContextMenu}
-                onSelectEntry={handleRowSelect}
+                onSelectEntry={(entry, mode) => {
+                  setActiveIndex(virtual.start + offset);
+                  handleRowSelect(entry, mode);
+                }}
                 onToggleDir={onToggleDir}
                 selectedPath={selectedPath}
               />

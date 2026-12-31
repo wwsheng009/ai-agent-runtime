@@ -92,10 +92,10 @@ describe("FileBrowserSurface 作用域与降级", () => {
     expect(fetchFsListingMock).toHaveBeenCalled();
     const scopes = fetchFsListingMock.mock.calls.map((call) => (call[0] as { scope: string }).scope);
     expect(scopes.every((scope) => scope === "session:s1")).toBe(true);
-    // 作用域下拉与排序下拉共存在头部：排序下拉有固定 id，取另一个。
-    const scopeSelect = [...document.body.querySelectorAll("select")].find((select) => select.id !== "file-browser-sort");
-    const optionValues = [...(scopeSelect?.querySelectorAll("option") ?? [])].map((option) => option.getAttribute("value"));
-    expect(optionValues).toEqual(["session:s1"]);
+    act(() => { document.querySelector<HTMLButtonElement>("#file-browser-scope")?.click(); });
+    const options = document.querySelectorAll('[role="listbox"] [role="option"]');
+    expect(options).toHaveLength(1);
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
   });
 
   it("非降级判据的失败不冒充 503：如实给出原因", async () => {
@@ -478,13 +478,10 @@ describe("FileBrowserSurface P1-9：停顿后全库搜索、结果视图与降�
     await advanceDebounce();
     expect(resultsVisible()).toBe(true);
 
-    const scopeSelect = document.body.querySelector<HTMLSelectElement>("#file-browser-scope");
-    expect(scopeSelect).not.toBeNull();
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-    act(() => {
-      setter?.call(scopeSelect, "workspace:w1");
-      scopeSelect?.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    act(() => { document.querySelector<HTMLButtonElement>("#file-browser-scope")?.click(); });
+    const other = document.querySelector<HTMLElement>('[role="option"][title="other"]');
+    expect(other).not.toBeNull();
+    act(() => { other?.click(); });
     await settle();
 
     expect(filterInput().value).toBe("");

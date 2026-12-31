@@ -2,7 +2,7 @@
 //
 // 与 `file-manager-tabs.ts` 的分工：那里是纯函数状态机（无 React 依赖，可单测）；
 // 这里只做 state / useCallback / useMemo / i18n 文案，供「文件浏览器面」消费。
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { WorkspaceTabStripItem } from "@/components/ui/tab-strip";
@@ -26,6 +26,27 @@ export function useFileManagerTabs(scope: string) {
   const { t } = useTranslation("workspace");
   /** 页签状态：根页签常驻 + 已打开文件页签；开/关/切换语义见 `file-manager-tabs.ts`。 */
   const [managerTabs, setManagerTabs] = useState<FileManagerTabsState>(emptyFileManagerTabs);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const previous = useRef(managerTabs);
+
+  // 只在页签交互后移动焦点，首次挂载和异步加载不能从聊天输入框抢焦点。
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = managerTabs;
+    const surface = surfaceRef.current;
+    if (!surface || before === managerTabs) return;
+
+    const closedActive = before.tabs.length > managerTabs.tabs.length && before.activeId !== managerTabs.activeId;
+    if (closedActive && isBrowserActive(managerTabs)) {
+      // 关闭最后一个预览，回到真实的来源列表，避免 focus 改变虚拟滚动窗口。
+      const list = surface.querySelector<HTMLElement>('[role="tree"], [role="listbox"]');
+      if (list) {
+        list.focus({ preventScroll: true });
+        return;
+      }
+    }
+    surface.querySelector<HTMLElement>('[role="tablist"] [role="tab"][aria-selected="true"]')?.focus();
+  }, [managerTabs]);
 
   /**
    * 打开（或聚焦）一个文件页签：同一 scope+path 只保留一个，重复点击 = 激活已有页签。
@@ -77,6 +98,7 @@ export function useFileManagerTabs(scope: string) {
     closeTab,
     openFile,
     selectTab,
+    surfaceRef,
     tabItems,
   };
 }
