@@ -19,7 +19,7 @@ async function gotoSession(page: Page) {
   await page.goto(`/workspace/sessions/${SESSION_ID}`);
   await expect(page.locator(".app-chat-input")).toBeVisible({ timeout: 30_000 });
   await expect(
-    page.getByRole("button", { name: "Background jobs", exact: true }),
+    page.getByRole("button", { name: "1 background job(s) running", exact: true }),
   ).toBeVisible({ timeout: 15_000 });
 }
 
@@ -93,7 +93,8 @@ test("展开输出按 offset 读取，取消 live 任务后转为已结束", asy
   ]);
 
   await gotoSession(page);
-  await page.getByRole("button", { name: "Background jobs", exact: true }).click();
+  await page.getByTestId("topbar-more-trigger").click();
+  await page.getByRole("menuitem", { name: /^Background jobs/ }).click();
 
   const panel = page.getByTestId("jobs-panel");
   await expect(panel).toContainText("Live (1)");

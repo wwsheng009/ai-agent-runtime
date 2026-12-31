@@ -17,6 +17,13 @@ async function sendPrompt(page: Page, text: string) {
   await composer(page).press("Control+Enter");
 }
 
+async function releaseChatStep(page: Page) {
+  // The live region can render before the mock arms the next gate (409).
+  await expect.poll(async () =>
+    (await page.request.post("/api/_test/release-chat-step")).status(),
+  ).toBe(200);
+}
+
 async function waitForPromptVisible(page: Page) {
   await expect(composer(page)).toBeVisible({ timeout: 30_000 });
 }
@@ -94,8 +101,7 @@ test.beforeEach(async ({ page }) => {
 test("G1: reasoning renders live before the answer chunk, then completes", async ({
   page,
 }) => {
-  // 关键字 "hold" 选中间隔放大的推理脚本：展开断言必须落在 done 之前的流式窗口内
-  // （done 之后本回合过程行随历史刷新收敛，推理行不再驻留页面）。
+  // 读完推理再放行答案；done 后历史刷新会卸载本回合的过程行。
   await sendPrompt(page, "capital of france (reasoning hold)");
 
   // reasoning row appears while the answer is still pending
@@ -123,6 +129,8 @@ test("G1: reasoning renders live before the answer chunk, then completes", async
   await expect(reasoningPanel).toContainText("Writing the final answer now");
 
   // answer chunk lands afterwards
+  await expect(page.getByText("The capital of France is Paris.")).not.toBeVisible();
+  await releaseChatStep(page);
   await expect(page.getByText("The capital of France is Paris.")).toBeVisible({
     timeout: 15_000,
   });
@@ -179,6 +187,29 @@ test("G2: tool card walks Started -> Running -> Finished；折叠态单行，展
   const usage = tail.locator('[data-chat-turn-stats="true"]');
   await expect(usage).toBeVisible();
   await expect(usage).toContainText("1,801");
+});
+
+test("工具前的进度说明不接收工具后的流式正文，首段、续写和完成均保持顺序", async ({ page }) => {
+  await sendPrompt(page, "interleaved answer");
+  const reply = page.getByRole("log").locator("[data-message-id]").last();
+  const steps = reply.locator('[data-chat-flow-kind="assistant-step"], [data-chat-flow-kind="tool-call"]');
+  await expect(steps).toHaveText(["Checking"]);
+  await releaseChatStep(page);
+  await expect(steps).toHaveText(["Checking the records.", /web_search/]);
+
+  for (const answer of ["Found Paris", "Found Paris in France."]) {
+    await releaseChatStep(page);
+    await expect(reply).toContainText(answer);
+    // 不等待下一次结构刷新纠正错位：文字一出现就核对所在行。
+    expect(await steps.allTextContents()).toEqual([
+      "Checking the records.", expect.stringContaining("web_search"), answer,
+    ]);
+  }
+
+  await releaseChatStep(page);
+  await expect(page.locator("[data-stream-phase]")).toHaveCount(0);
+  await expect(reply.locator('[data-chat-flow-kind="turn-process"], [data-chat-flow-kind="assistant-step"]'))
+    .toHaveText([/./, "Found Paris in France."]);
 });
 
 test("G5: list auto-follows the stream, pauses while scrolled up, resumes at bottom", async ({
@@ -309,7 +340,9 @@ test("P1-3c: bottom ownership holds while a tool card streams in", async ({ page
 });
 
 test("G6: phase strip reflects the stream lifecycle", async ({ page }) => {
-  await sendPrompt(page, "capital of france (phase strip hold)");
+  // As in G1, keep the server from completing while we read the live region.
+  await sendPrompt(page, "capital of france (reasoning hold)");
+  await expect(page.locator('[data-chat-row="reasoning"]').first()).toBeVisible();
 
   // an explicit phase label appears while the turn is active
   const strip = page.locator("[data-stream-phase]");
@@ -320,14 +353,14 @@ test("G6: phase strip reflects the stream lifecycle", async ({ page }) => {
     /Waiting for first output|Streaming output|Calling tools|Finalizing turn|Connecting to runtime/,
   );
 
-  // the strip disappears once the turn completes
+  await releaseChatStep(page);
   await expect(page.getByText("The capital of France is Paris.")).toBeVisible({
     timeout: 15_000,
   });
   await expect(strip).toHaveCount(0);
 });
 
-test("G8a: server-side interruption surfaces a stopped marker", async ({ page }) => {
+test("G8a: a server error is not a user cancellation", async ({ page }) => {
   await sendPrompt(page, "trigger the error case");
 
   // partial text arrives before the interruption
@@ -339,28 +372,19 @@ test("G8a: server-side interruption surfaces a stopped marker", async ({ page })
   await expect(page.getByText("stream interrupted by test")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(page.getByText("Stopped", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Stopped", { exact: true })).toHaveCount(0);
 });
 
-test("G8b: the Stop shortcut aborts a live stream and cancels the server turn", async ({ page }) => {
+test("G8b: the Stop shortcut waits for the server cancellation frame", async ({ page }) => {
   // 建议 3（后端 cancel 契约）：停止不只要 abort 本地 SSE —— resume_on_disconnect
   // 之后服务端回合仍在跑，必须把 interrupt 命令投到 /runtime/commands 且带上
-  // 正在跑的那个回合身份。mock server 未实现该端点，这里拦截并记录请求体。
+  // 正在跑的那个回合身份。mock 返回匹配回执，然后通过 SSE 确认终态。
   const commandBodies: Array<Record<string, unknown>> = [];
   await page.route(
     /\/api\/runtime\/sessions\/[^/]+\/runtime\/commands$/,
     async (route) => {
       commandBodies.push(JSON.parse(route.request().postData() ?? "{}"));
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          ok: true,
-          cancelled: true,
-          reason: "cancelled",
-          channel: "active_turn",
-        }),
-      });
+      await route.continue();
     },
   );
 
@@ -377,7 +401,7 @@ test("G8b: the Stop shortcut aborts a live stream and cancels the server turn", 
   await expect(page.getByText("Stopped", { exact: true }).first()).toBeVisible();
 
   // 服务端一侧真的收到了中断，而不是只停了本地渲染
-  await expect.poll(() => commandBodies.length).toBeGreaterThan(0);
+  expect(commandBodies).toHaveLength(1);
   expect(commandBodies[0]?.type).toBe("interrupt");
   expect(String(commandBodies[0]?.turn_id ?? "")).not.toBe("");
 });

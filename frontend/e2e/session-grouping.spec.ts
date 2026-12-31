@@ -19,7 +19,7 @@ import { resetMockState, seedLanguage, seedSession } from "./support";
 // 用既有 helper `seedLanguage` 显式覆盖系统语言（见 e2e/support.ts 的说明）。
 //
 // Host 侧状态由本文件的 page.route stub 提供（installHostStub 有逐条说明）：
-// e2e mock 既没有 /api/runtime/workspace-directories 端点，也不做 PATCH body 的
+// e2e mock 只提供空目录列表，也不做 PATCH body 的
 // context 合并；因此「注册目录」与「写回后的会话快照」在这里被显式建模成 Host 状态。
 // 断言仍只读用户可见行为（分组归属、就地提示）与真实请求体，不 mock 前端模块。
 
@@ -242,12 +242,14 @@ function rowInGroup(page: Page, key: string, sessionId: string): Locator {
     .locator("xpath=..");
 }
 
-/** 目录组默认折叠：组内看不到会话行时点一次组头展开。 */
+/** 目录可能先于会话加载。等组内有会话再检查展开态，避免误收起已恢复的组。 */
 async function expandGroup(page: Page, key: string): Promise<void> {
-  const rows = groupContainer(page, key).locator('[draggable="true"]');
-  if ((await rows.count()) === 0) {
-    await groupHeader(page, key).click();
+  const header = groupHeader(page, key);
+  await expect(header).toHaveAccessibleName(/ [1-9]\d*$/);
+  if ((await header.getAttribute("aria-expanded")) === "false") {
+    await header.click();
   }
+  const rows = groupContainer(page, key).locator('[draggable="true"]');
   await expect(rows.first()).toBeVisible();
 }
 

@@ -147,6 +147,25 @@ test.beforeEach(async ({ page }) => {
   await seedSession(page.request, { id: SESSION_ID, title: "e2e files" });
 });
 
+test("U14: the manual tab survives closing the rail and is scoped to its session", async ({ page }) => {
+  await seedSession(page.request, { id: "e2e-other-rail", title: "Other rail" });
+  await openSession(page);
+  await openRightRail(page);
+  await expect(filesTab(page)).toHaveAttribute("aria-selected", "true");
+  await gitTab(page).click();
+  await expect(gitTab(page)).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("topbar-toggle-right-rail").click();
+  await expect(gitTab(page)).toHaveCount(0);
+  await openRightRail(page);
+  await expect(gitTab(page)).toHaveAttribute("aria-selected", "true", { timeout: 4000 });
+  await page.getByRole("button", { name: /^Other rail/ }).click();
+  await expect(page).toHaveURL(/\/e2e-other-rail$/);
+  await expect(filesTab(page)).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: /^e2e files/ }).click();
+  await expect(page).toHaveURL(new RegExp(`/${SESSION_ID}$`));
+  await expect(gitTab(page)).toHaveAttribute("aria-selected", "true");
+});
+
 test("文件浏览器：目录树可滚动、文本可预览、mtime 不是 1970-01-21", async ({ page }) => {
   await openSession(page);
   await openRightRail(page);

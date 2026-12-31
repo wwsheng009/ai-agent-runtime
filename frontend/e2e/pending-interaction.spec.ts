@@ -9,7 +9,7 @@ import { resetMockState, seedRuntimeEvents, seedSession } from "./support";
 // - `/runtime/stream` 由 route 拦截，脚本事件按 seq 递增投递；用例向数组 push
 //   即等价于「后端随后产出该事件」，由前端长轮询循环自然取走；
 // - `/runtime/commands` 由 route 拦截并记录请求体：验证决定投递契约，以及
-//   「提交成功即乐观收敛（不等待 approval_resolved）」的呈现语义。
+//   只有明确的审批回执才能代替 approval_resolved 事件。
 
 const SESSION_ID = "e2e-session-1";
 
@@ -69,7 +69,9 @@ async function recordRuntimeCommands(
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: "{}",
+        json: commands.at(-1)?.type === "approve_tool"
+          ? { resolved: true, allowed: false, resolution: "deny", resumed: true }
+          : {},
       });
     },
   );
@@ -99,6 +101,7 @@ test("P1-7a：审批卡进入统一呈现位，deny 投递 approve_tool 后卡�
       tool_name: "shell",
       reason: "run rm -rf build",
       risk_level: "high",
+      remember_pattern: "shell:build",
     },
   });
 
@@ -106,9 +109,11 @@ test("P1-7a：审批卡进入统一呈现位，deny 投递 approve_tool 后卡�
   await expect(bar).toBeVisible({ timeout: 15_000 });
   await expect(bar).toHaveAttribute("data-kind", "approval");
   await expect(bar).toHaveAttribute("data-status", "pending");
-  await expect(bar.getByText("shell")).toBeVisible();
+  await expect(bar.getByText("shell", { exact: true })).toBeVisible();
   await expect(bar.getByText("run rm -rf build")).toBeVisible();
 
+  await bar.getByRole("checkbox").check();
+  await bar.getByRole("textbox").fill("Keep build artifacts");
   await bar.getByRole("button", { name: "Deny" }).click();
 
   await expect.poll(() => commands.length).toBe(1);
@@ -116,10 +121,97 @@ test("P1-7a：审批卡进入统一呈现位，deny 投递 approve_tool 后卡�
     type: "approve_tool",
     request_id: "req-e2e-p1-7",
     allow: false,
+    feedback: "Keep build artifacts",
   });
-  // 乐观收敛：提交成功即离开呈现位（approval_resolved 事件缺失也不悬挂）。
+  expect(commands[0]).not.toHaveProperty("remember_scope");
   await expect(bar).toHaveCount(0);
 });
+
+test.describe("zh-CN", () => {
+  test.use({ locale: "zh-CN", viewport: { width: 390, height: 480 }, hasTouch: true });
+  test("短屏审批可触达，拒绝后播报结果且不记忆授权", async ({ page }) => {
+    await seedSession(page.request);
+    const events: ScriptedEvent[] = [];
+    const commands: Array<Record<string, unknown>> = [];
+    await installScriptedRuntimeStream(page, events);
+    await recordRuntimeCommands(page, commands);
+    await page.goto(`/workspace/chats/${SESSION_ID}`);
+    await expect(composer(page)).toBeVisible();
+    events.push({ type: "approval_requested", payload: {
+      request_id: "short-screen", tool_name: "write", remember_pattern: "path:docs/a.md",
+    } });
+    const bar = pendingBar(page);
+    const deny = bar.getByRole("button", { name: "拒绝", exact: true });
+    await expect(bar.getByRole("button", { name: "批准", exact: true })).toBeInViewport();
+    await expect(deny).toBeInViewport();
+    await expect(composer(page)).toBeInViewport();
+    await deny.tap();
+    const notice = page.getByRole("status").filter({ hasText: "已拒绝。" });
+    await expect(notice).toBeVisible();
+    await notice.getByRole("button", { name: "关闭提示" }).tap();
+    await expect(notice).toHaveCount(0);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({ type: "approve_tool", request_id: "short-screen", allow: false });
+    expect(commands[0]).not.toHaveProperty("remember_scope");
+  });
+});
+
+for (const scope of ["once", "session", "project"] as const) {
+  test(`U03: main approval preserves ${scope} scope and waits for confirmation`, async ({ page }) => {
+    await seedSession(page.request);
+    const events: ScriptedEvent[] = [];
+    await installScriptedRuntimeStream(page, events);
+    const commands: unknown[] = [];
+    const requestId = `req-${scope}`;
+    await page.route(`**/api/runtime/sessions/${SESSION_ID}/runtime/commands*`, (route) => {
+      commands.push(route.request().postDataJSON());
+      if (scope === "project" && commands.length === 1) {
+        return route.fulfill({ status: 503, json: { error: "temporarily unavailable" } });
+      }
+      return route.fulfill({ json: scope === "once" ? { ok: true } : {
+        session_id: SESSION_ID, request_id: requestId, resolved: true,
+        allowed: true, resolution: "allow", resumed: false,
+      } });
+    });
+    await page.goto(`/workspace/chats/${SESSION_ID}`);
+    await expect(composer(page)).toBeVisible();
+    events.push({ type: "approval_requested", payload: {
+      request_id: requestId, tool_name: "write", remember_pattern: "path:docs/a.md",
+    } });
+    const bar = pendingBar(page);
+    const note = bar.getByRole("textbox");
+    const picker = bar.getByRole("button", { name: "Remember scope" });
+    const approve = bar.getByRole("button", { name: "Approve", exact: true });
+    if (scope !== "once") await bar.getByRole("checkbox").check();
+    if (scope === "project") {
+      await picker.click();
+      await page.getByRole("option", { name: /This project/ }).click();
+    }
+    await note.fill("  Documentation only  ");
+    await approve.click();
+    if (scope === "project") {
+      await expect(bar.getByRole("alert")).toBeVisible();
+      await expect(picker).toContainText("This project");
+      await expect(note).toHaveValue("  Documentation only  ");
+      await approve.click();
+    }
+    if (scope === "once") {
+      const waiting = page.getByText("Decision sent. Waiting for confirmation.");
+      await expect(waiting).toBeVisible();
+      await expect(approve).toBeDisabled();
+      events.push({ type: "approval_resolved", payload: { request_id: requestId, allow: true } });
+      await expect(waiting).toHaveCount(0);
+    } else {
+      await expect(page.getByText("Approved. Waiting for the task to resume.")).toBeVisible();
+    }
+    await expect(bar).toHaveCount(0);
+    const expected = {
+      type: "approve_tool", request_id: requestId, allow: true, feedback: "Documentation only",
+      ...(scope === "once" ? {} : { remember_scope: scope }),
+    };
+    expect(commands).toEqual(scope === "project" ? [expected, expected] : [expected]);
+  });
+}
 
 test("P1-7b：提问卡在同一呈现位收集回答并投递 answer_question", async ({
   page,

@@ -17,7 +17,7 @@ async function gotoWorkspace(page: Page) {
 }
 
 async function openSearchDialog(page: Page) {
-  await page.getByTestId("session-search-trigger").click();
+  await page.getByRole("button", { name: "Search across all 3 sessions" }).click();
   await expect(page.getByTestId("session-search-dialog")).toBeVisible({
     timeout: 15_000,
   });
@@ -87,7 +87,8 @@ test("标签按 AND + 状态过滤由服务端执行，结果与计数一致", a
   );
 
   // 叠加状态过滤：只剩 active 的 support 会话。
-  await page.getByLabel("State").selectOption("active");
+  await page.getByRole("button", { name: "State", exact: true }).click();
+  await page.getByRole("option", { name: "Active", exact: true }).click();
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Billing escalation");
@@ -99,7 +100,8 @@ test("按用户过滤后选择结果行会切换到该会话", async ({ page }) 
   await openSearchDialog(page);
 
   // 用户清单来自 GET /api/runtime/sessions/users（mock 由 seed 的会话派生）。
-  await page.getByLabel("User").selectOption("bob");
+  await page.getByRole("button", { name: "User", exact: true }).click();
+  await page.getByRole("option", { name: "bob", exact: true }).click();
   await page.getByRole("button", { name: "Search", exact: true }).click();
 
   const rows = page.getByTestId("session-search-row");

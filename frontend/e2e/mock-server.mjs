@@ -593,27 +593,24 @@ const mermaidScript = [
   },
 ];
 
-// G1 用：批次 B2 后推理展开区是 Markdown 面板，回合 done 会随历史刷新卸载该行，
-// 因此把推理块间隔放大，保证「展开 → 读到全文」的断言落在稳定的流式窗口内。
-const reasoningHoldScript = [
-  { event: "meta", payload: META },
-  {
-    event: "reasoning",
-    payload: makeChunk(0, "Checking whether the user request needs a tool", "reasoning"),
-  },
-  {
-    event: "reasoning",
-    delay: 900,
-    payload: makeChunk(1, "No tool needed, drafting the answer", "reasoning"),
-  },
-  {
-    event: "reasoning",
-    delay: 900,
-    payload: makeChunk(2, "Writing the final answer now", "reasoning"),
-  },
-  { event: "chunk", delay: 900, payload: makeChunk(3, "The capital of France is Paris.") },
-  { event: "done", delay: 150, payload: DONE },
-];
+// 等浏览器检查完当前行再发下一帧，避免和固定延迟或 done 后的历史同步竞速。
+let releaseChatStep;
+const reasoningHoldScript = reasoningScript.map(step =>
+  step.event === "chunk" ? { ...step, delay: 0, hold: true } : step,
+);
+
+function waitForChatStep(res) {
+  return new Promise(resolve => {
+    const finish = (send) => {
+      res.off("close", abort);
+      releaseChatStep = undefined;
+      resolve(send);
+    };
+    const abort = () => finish(false);
+    res.once("close", abort);
+    releaseChatStep = finish;
+  });
+}
 
 function collectStrings(value, out) {
   if (typeof value === "string") {
@@ -629,6 +626,22 @@ function pickScript(rawBody) {
   const strings = [];
   collectStrings(rawBody, strings);
   const haystack = strings.join("\n").toLowerCase();
+
+  if (haystack.includes("interleaved answer")) {
+    return {
+      name: "interleaved-answer",
+      script: [
+        { event: "meta", payload: META },
+        { event: "chunk", payload: makeChunk(0, "Checking") },
+        // 说明的末帧与工具连发，覆盖正文还没有提交到 thread 的情况。
+        { event: "chunk", payload: makeChunk(1, " the records."), hold: true },
+        { ...toolScript.find(step => step.event === "tool_end"), delay: 0 },
+        { event: "chunk", payload: makeChunk(3, "Found Paris"), hold: true },
+        { event: "chunk", payload: makeChunk(4, " in France."), hold: true },
+        { event: "done", payload: { ...DONE, content: "Found Paris in France." }, hold: true },
+      ],
+    };
+  }
 
   if (haystack.includes("live prefix")) {
     return {
@@ -665,7 +678,7 @@ function pickScript(rawBody) {
   if (haystack.includes("scroll")) return { name: "scroll", script: scrollScript };
   if (haystack.includes("error")) return { name: "error", script: errorScript };
   if (haystack.includes("interrupt")) return { name: "interrupt", script: null };
-  if (haystack.includes("hold")) return { name: "reasoning-hold", script: reasoningHoldScript };
+  if (haystack.includes("reasoning hold")) return { name: "reasoning-hold", script: reasoningHoldScript };
   return { name: "reasoning", script: reasoningScript };
 }
 
@@ -685,6 +698,10 @@ async function runChatScript(req, res, script, onAbort, sessionId) {
     // consumed (Node autoDestroy); it does NOT mean the client disconnected.
     // Only bail out when the response side is actually gone.
     if (res.destroyed || req.socket?.destroyed || res.writableEnded) return;
+    if (step.hold && !(await waitForChatStep(res))) {
+      res.end();
+      return;
+    }
     // 与真实后端 Phase 0 契约一致：每帧携带 EventStore 持久化 seq
     // （事件先落存储再写帧；存储不可用时降级为连接内计数）。
     const seq = recordChatSseEvent(sessionId, step.event, step.payload) ?? 0;
@@ -703,7 +720,8 @@ async function runChatScript(req, res, script, onAbort, sessionId) {
   res.end();
 }
 
-async function runInterruptScript(req, res, sessionId) {
+const cancelledTurns = new Set();
+async function runInterruptScript(req, res, sessionId, turnId) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
@@ -715,11 +733,18 @@ async function runInterruptScript(req, res, sessionId) {
     process.stdout.write("[mock] interrupt script: client aborted stream\n");
   });
 
-  const metaSeq = recordChatSseEvent(sessionId, "meta", META) ?? 1;
-  res.write(sseEvent("meta", { ...META, _event: { sequence: metaSeq } }));
+  const meta = { ...META, session_id: sessionId, turn_id: turnId };
+  const metaSeq = recordChatSseEvent(sessionId, "meta", meta) ?? 1;
+  res.write(sseEvent("meta", { ...meta, _event: { sequence: metaSeq } }));
   for (let i = 0; i < 100; i += 1) {
     await sleep(90);
     if (res.destroyed || req.socket?.destroyed || res.writableEnded) return;
+    if (cancelledTurns.delete(turnId)) {
+      const error = { ...meta, status: "cancelled", cancel_source: "user_interrupt", error: "cancelled" };
+      recordChatSseEvent(sessionId, "error", error);
+      res.end(sseEvent("error", error));
+      return;
+    }
     const chunkSeq = recordChatSseEvent(sessionId, "chunk", makeChunk(i, `Interruptible chunk ${i + 1}. `)) ?? i + 2;
     res.write(
       sseEvent("chunk", {
@@ -728,7 +753,11 @@ async function runInterruptScript(req, res, sessionId) {
       }),
     );
   }
-  res.end();
+  const content = Array.from({ length: 100 }, (_, i) => `Interruptible chunk ${i + 1}.`).join(" ");
+  const done = { ...DONE, session_id: sessionId, turn_id: turnId, content };
+  recordChatSseEvent(sessionId, "done", done);
+  ensureMockSession(sessionId).history.push({ role: "assistant", content });
+  res.end(sseEvent("done", done));
 }
 
 // burst：1200 条 observation 事件（每条一个独立 structured Item）+ 少量工具调用，
@@ -1021,8 +1050,11 @@ function writeJson(res, status, body) {
   res.end(payload);
 }
 
+// Profile and session command routers inspect the same request stream.
+const parsedBodies = new WeakMap();
 function readBody(req) {
-  return new Promise((resolve) => {
+  if (parsedBodies.has(req)) return parsedBodies.get(req);
+  const body = new Promise((resolve) => {
     let raw = "";
     req.on("data", (chunk) => {
       raw += chunk;
@@ -1035,6 +1067,8 @@ function readBody(req) {
       }
     });
   });
+  parsedBodies.set(req, body);
+  return body;
 }
 
 /** 原样读取请求体（multipart 不能被 JSON 解析）。 */
@@ -1128,11 +1162,20 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (path === "/api/_test/release-chat-step" && req.method === "POST") {
+    const pending = Boolean(releaseChatStep);
+    releaseChatStep?.(true);
+    writeJson(res, pending ? 200 : 409, { ok: pending });
+    return;
+  }
+
   // 测试隔离：POST /api/_test/reset
   // mock server 由 playwright webServer 跨整个 run 共享（workers=1），会话历史、
   // 事件存储与故障开关都会残留到后续 spec。每个用例开始前显式清空，避免
   // e2e-session-1 的历史逐轮累积（例如工作区时间线出现多份同一条回答）。
   if (path === "/api/_test/reset" && req.method === "POST") {
+    releaseChatStep?.(false);
+    cancelledTurns.clear();
     mockSessions.clear();
     chatSseEventsBySession.clear();
     brokenEventsSessions.clear();
@@ -1313,7 +1356,7 @@ async function handleRequest(req, res) {
     }
     process.stdout.write(`[mock] chat POST path=${path} script=${selected.name}\n`);
     if (selected.name === "interrupt") {
-      await runInterruptScript(req, res, sessionId);
+      await runInterruptScript(req, res, sessionId, body.turn_id);
       return;
     }
     await runChatScript(req, res, selected.script, () => {}, sessionId);
@@ -1476,6 +1519,11 @@ async function handleRequest(req, res) {
     /^\/api\/runtime\/sessions\/([^/]+)\/runtime\/commands$/.exec(path);
   if (runtimeCommandsMatch && req.method === "POST") {
     const body = await readBody(req);
+    if (body?.type === "interrupt" && body.turn_id) {
+      cancelledTurns.add(body.turn_id);
+      writeJson(res, 200, { ok: true, cancelled: true, reason: "cancelled", channel: "active_turn", turn_id: body.turn_id });
+      return;
+    }
     if (body?.type === "submit_prompt" || body?.type === "submit") {
       const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       if (!prompt) {
@@ -1502,8 +1550,16 @@ async function handleRequest(req, res) {
         writeJson(res, 400, { error: `images rejected: ${notes.join("; ")}` });
         return;
       }
+      // The workspace reconciles a completed command with /history immediately.
+      // Publish only accepted turns, before acknowledging completion.
+      const session = ensureMockSession(decodeURIComponent(runtimeCommandsMatch[1]));
+      const output = `mock answer for: ${prompt}`;
+      session.history.push(
+        { role: "user", content: prompt },
+        { role: "assistant", content: output },
+      );
       writeJson(res, 200, {
-        result: { output: `mock answer for: ${prompt}` },
+        result: { output },
         ...(allowed.length > 0 ? { attached_images: allowed.length } : {}),
         ...(notes.length > 0 ? { image_notes: notes } : {}),
       });
@@ -1987,10 +2043,13 @@ async function handleRequest(req, res) {
         ? body.session_id
         : typeof body?.id === "string" && body.id
           ? body.id
-          : typeof body?.title === "string" && body.title
+          : body?.workspace_path || body?.directory_id || (typeof body?.title === "string" && body.title)
             ? `e2e-fork-${++mockCreatedSessionSeq}`
             : "e2e-session-1";
     const session = ensureMockSession(requestedId);
+    if (session && body?.workspace_path) {
+      session.metadata = { ...session.metadata, context: { ...session.metadata?.context, workspace_path: body.workspace_path } };
+    }
     if (session && typeof body?.title === "string" && body.title) {
       session.title = body.title;
     }
@@ -2024,6 +2083,7 @@ async function handleRequest(req, res) {
         ...session,
         updated_at: now,
       },
+      route_initialized: true,
       session_id: requestedId,
       id: requestedId,
     });

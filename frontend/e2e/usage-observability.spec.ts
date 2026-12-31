@@ -658,8 +658,16 @@ for (const locale of ["zh-CN", "en-US"]) {
       await expect(page.getByRole("tabpanel")).toHaveCount(1);
       await expect(page.getByRole("tabpanel")).toHaveAttribute("id", `usage-view-${view}-panel`);
       await expect(filters).toBeVisible();
-      await expect(filters.getByRole("textbox", { name: /^(Search|搜索)$/ })).toHaveValue("sample");
+      const search = filters.getByRole("textbox", { name: /^(Search|搜索)$/ });
+      if (["overview", "requests", "models", "sessions"].includes(view)) {
+        await expect(search).toHaveValue("sample");
+      } else {
+        // 独立数据源只复用管理员凭据，不展示对它无效的分析筛选项。
+        await expect(search).toHaveCount(0);
+        await expect(filters.getByLabel("Admin token", { exact: true })).toBeVisible();
+      }
       const query = new URL(page.url()).searchParams;
+      expect(query.get("q")).toBe("sample");
       expect(query.get("provider")).toBe("openai");
       expect(query.get("from")).toBe("2026-09-01");
       expect(query.get("offset")).toBe("50");
@@ -668,6 +676,7 @@ for (const locale of ["zh-CN", "en-US"]) {
     await expect(page.getByRole("tabpanel")).toContainText(/snapshot is unavailable|暂时无法读取工件流快照/);
 
     await page.locator("#usage-view-models-tab").click();
+    await expect(filters.getByRole("textbox", { name: /^(Search|搜索)$/ })).toHaveValue("sample");
     await filters.getByRole("button", { name: /Reset filters|重置筛选/ }).click();
     await expect(page).toHaveURL(/\/usage\?view=models$/);
     await expect(filters.getByRole("textbox", { name: /^(Search|搜索)$/ })).toHaveValue("");

@@ -10,7 +10,7 @@ import { resetMockState, seedSession } from "./support";
 //   该路径，轨迹恢复必然失败。
 // - 实时通道：`GET /runtime/stream?after=…&live=1&poll_ms=…` 并行建连且 200。
 // - 后端连接失败（mock 故障开关让 events 端点 500）时页面给出**正文可见**降级提示：
-//   顶栏副标题「会话 xxx 需要恢复关注」+ composer 状态条「运行时错误」
+//   连接状态「连接中断」与重试按钮 + composer 状态条「运行时错误」
 //   （`composer.transport.error`）。注意「运行时降级」是 `topbar.threadTransport.error`
 //   的文案，现只出现在顶栏 tooltip 与会话详情面板，不在正文——正文断言勿再引用它。
 //   归属实测（本用例内断言固化）：events 端点 500 期间实时通道 `/runtime/stream`
@@ -97,10 +97,10 @@ test("thread 链接：首屏事件窗口读走 /runtime/events 且 200，无旧�
     )
     .toBe(200);
 
-  // 连接链路正常时不允许出现降级提示（顶栏副标题 + composer 状态条两处断言）。
+  // 连接链路正常时不允许出现降级提示。
   await expect(
-    page.getByText(/需要恢复关注|needs restore attention/i),
-  ).not.toBeVisible();
+    page.getByRole("status").filter({ hasText: /连接中断|Disconnected/i }),
+  ).toHaveCount(0);
   await expect(page.getByText(/运行时错误|runtime error/i)).not.toBeVisible();
 });
 
@@ -158,10 +158,9 @@ test("后端连接失败（events 500）时页面显示可见错误提示", asyn
   // 重启页面：事件端点 500 → thread 必须降级为**正文可见**的错误状态，不再静默。
   await page.reload();
   await waitForPromptVisible(page);
-  // 顶栏副标题（正文，非 tooltip）：「会话 xxx 需要恢复关注」。
-  await expect(
-    page.getByText(/需要恢复关注|needs restore attention/i).first(),
-  ).toBeVisible({ timeout: 20_000 });
+  const offline = page.getByRole("status").filter({ hasText: /连接中断|Disconnected/i }).first();
+  await expect(offline).toBeVisible({ timeout: 20_000 });
+  await expect(offline.getByRole("button", { name: /重试|Retry/ })).toBeEnabled();
   // composer 状态条同步降级：`composer.transport.error`（zh「运行时错误」）。
   await expect(
     page.getByText(/运行时错误|runtime error/i).first(),

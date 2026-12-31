@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
 import { resetMockState, seedRuntimeModels } from "./support";
@@ -155,6 +155,93 @@ test("P2-7: /model opens the runtime catalog dialog and applies the picked model
   // 收尾：把 mock 目录复位，避免注入的目录泄漏给后续不 seed 的 spec
   //（页面内已取到的目录不再刷新，不影响本用例的断言）。
   await resetMockState(page.request);
+});
+
+async function expectPanelInView(panel: Locator) {
+  await expect(panel).toBeVisible();
+  // fixed 浮层即使越界也不一定产生页面滚动条。直接量四边余量。
+  await expect.poll(() => panel.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return Math.min(rect.left, innerWidth - rect.right, rect.top, innerHeight - rect.bottom);
+  })).toBeGreaterThanOrEqual(7);
+}
+
+test("narrow composer: model list, back and close stay in view with a long model name", async ({ page }) => {
+  const model = "long-model-name-for-a-narrow-workspace-0123456789";
+  await seedRuntimeModels(page.request, {
+    providers: [{ name: "alpha", models: [model, "other"] }],
+    default_provider: "alpha",
+    default_model: model,
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.reload();
+  const trigger = page.locator("[data-composer-model-panel-trigger]");
+  await expect(trigger).toHaveAccessibleName(new RegExp(model));
+  await composer(page).fill("Keep my draft");
+  await trigger.click();
+  const panel = page.locator("[data-composer-model-panel]");
+  await expectPanelInView(panel);
+  const modelRow = panel.locator('[data-composer-model-panel-row="model"]');
+  await modelRow.click();
+  await expect(panel.locator('[data-composer-model-panel-filter="model"]')).toBeFocused();
+  await expectPanelInView(panel);
+  await page.setViewportSize({ width: 375, height: 667 });
+  await expectPanelInView(panel);
+  await panel.locator("[data-composer-model-panel-back]").click();
+  await expect(panel).toHaveAttribute("data-composer-model-panel-level", "root");
+  await expect(modelRow).toBeFocused();
+  await expectPanelInView(panel);
+  await panel.locator("[data-composer-model-panel-close]").click();
+  await expect(panel).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(composer(page)).toHaveValue("Keep my draft");
+  await resetMockState(page.request);
+});
+
+test("narrow composer: context panel fits on the left and returns focus on close", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const trigger = page.getByTestId("composer-context-usage-trigger");
+  await trigger.click();
+  const panel = page.getByTestId("composer-context-usage-panel");
+  await expectPanelInView(panel);
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(panel).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  // 面板会覆盖输入框，空会话列表也没有搜索框。点右栏文件搜索，焦点应留在这里。
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const search = page.getByRole("complementary", { name: "Files" }).getByRole("searchbox");
+  await expect(search).toBeVisible();
+  await trigger.click();
+  await expectPanelInView(panel);
+  await search.click();
+  await expect(panel).toBeHidden();
+  await expect(search).toBeFocused();
+});
+
+test("/model disambiguates shared names and submits the chosen provider", async ({ page }) => {
+  await seedRuntimeModels(page.request, {
+    providers: [
+      { name: "alpha", models: ["initial", "shared"] },
+      { name: "beta", models: ["shared"] },
+    ],
+    default_provider: "alpha",
+    default_model: "initial",
+  });
+  await page.reload();
+  await expect(page.getByRole("button", { name: /Model & reasoning:.*initial/ })).toBeVisible();
+  await composer(page).fill("/model shared");
+  await composer(page).press("Control+Enter");
+  const dialog = page.locator("[data-composer-model-dialog]");
+  await expect(dialog.locator("[data-composer-model-option-current]")).toHaveAttribute(
+    "data-composer-model-option", "initial",
+  );
+  await dialog.locator('[data-composer-model-provider="beta"] [data-composer-model-option="shared"]').click();
+  await expect(dialog).toBeHidden();
+  await composer(page).fill("capital of france");
+  const posted = page.waitForRequest("**/api/agent/chat");
+  await composer(page).press("Control+Enter");
+  expect((await posted).postDataJSON()).toMatchObject({ model: "shared", provider: "beta" });
 });
 
 test("P2-7: /model candidate surface searches locally and keeps no-match apart from an empty catalog", async ({

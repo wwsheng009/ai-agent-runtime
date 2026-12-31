@@ -33,6 +33,7 @@ async function sendPrompt(page: Page, text: string) {
 
 /** 工具行内文件链接（本用例里是 read_file 的唯一路径入口）。 */
 async function clickFileLink(page: Page, expectedPath: string = READ_FILE_PATH) {
+  await page.getByRole("button", { name: /Expand process details/ }).click();
   const link = page.locator('[data-tool-row-file-link="true"]');
   await expect(link).toBeVisible({ timeout: 30_000 });
   await expect(link).toContainText(expectedPath);
@@ -123,7 +124,7 @@ test("空文件与二进制：只呈现真实状态，不渲染文本", async ({
   await seedRuntimeFiles(page.request, [
     { path: READ_FILE_PATH, dataBase64: Buffer.from([0x41, 0x00, 0x42]).toString("base64") },
   ]);
-  await page.reload();
+  await page.goto("/workspace/chats/new");
   await expect(composer(page)).toBeVisible({ timeout: 30_000 });
 
   await sendPrompt(page, READ_FILE_PROMPT);

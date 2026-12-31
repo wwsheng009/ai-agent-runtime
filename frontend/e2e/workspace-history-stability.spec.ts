@@ -90,7 +90,7 @@ test("history opens the selected evidence after switching sessions", async ({ pa
       await page.getByRole("button", { name: /proof-two/ }).click();
     }
     await expect(log).toContainText(`Results for ${id}`);
-    await log.getByRole("button", { name: /2 related evidence items hidden/ }).click();
+    await log.getByRole("button", { name: /Related evidence.*Evidence: 2 · collapsed/ }).click();
     await log.getByRole("button", { name: /details\.json/ }).click();
     await expect(dialog).toContainText(`verified-${id}`);
     await page.keyboard.press("Escape");

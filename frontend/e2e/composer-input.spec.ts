@@ -15,7 +15,7 @@ import { resetMockState, seedSession } from "./support";
 //   与密度设置漂移，不做魔法数字。
 //
 // e2e 默认 locale 为 en-US（见 support.ts），故提交按钮的 aria-label 为
-// "Start new thread"。
+// "Start conversation"。
 
 const composer = (page: Page) => page.locator(".app-chat-input");
 
@@ -115,6 +115,12 @@ test("P1-4b: the composer caps at 14 lines and scrolls inside", async ({
   expect(longMetrics.scrollHeight).toBeGreaterThan(
     longMetrics.clientHeight + 40,
   );
+
+  // scrollHeight cannot be smaller than the current box until it is remeasured.
+  await composer(page).fill("single line");
+  const restored = await readComposerMetrics(page);
+  expect(restored.clientHeight).toBe(shortMetrics.clientHeight);
+  expect(restored.overflowY).toBe("hidden");
 });
 
 test("P1-4c: the composer refocuses on load, session switch and submit", async ({
@@ -131,17 +137,24 @@ test("P1-4c: the composer refocuses on load, session switch and submit", async (
   });
   await expect(composer(page)).not.toBeFocused();
 
-  await page.locator('button[aria-label="Start new thread"]').click();
+  await page.locator('button[aria-label="Start conversation"]').click();
 
   await expect(composer(page)).toBeFocused();
   await expect(composer(page)).toHaveValue("");
 });
 
-test("P1-4d/S5: picked attachments upload on add and block submit until settled", async ({
-  page,
-}) => {
+for (const locale of ["en-US", "zh-CN"]) {
+  test.describe(locale, () => {
+    test.use({ locale });
+    test("P1-4d/S5: picked attachments upload on add and block submit until settled", async ({ page }) => {
+      await checkRejectedAttachment(page, locale === "zh-CN");
+    });
+  });
+}
+
+async function checkRejectedAttachment(page: Page, zh: boolean) {
   await composer(page).fill("ship the attachment");
-  const submit = page.locator('button[aria-label="Start new thread"]');
+  const submit = page.getByRole("button", { name: zh ? "开始对话" : "Start conversation" });
 
   await page.locator("input[data-composer-file-input]").setInputFiles({
     name: "notes.txt",
@@ -155,18 +168,23 @@ test("P1-4d/S5: picked attachments upload on add and block submit until settled"
     page.locator('[data-composer-attachment][data-attachment-status="error"]'),
   ).toHaveCount(1);
   await expect(page.locator("[data-composer-attachments-blocked]")).toContainText(
-    "can't send yet",
+    zh ? "暂不能发送" : "can't send yet",
   );
   await expect(submit).toBeDisabled();
+  await expect(submit).toHaveAccessibleDescription(zh ? /重试或移除/ : /retry or remove/);
+  const rail = page.locator("[data-composer-attachment-rail]");
+  await expect(rail.getByRole("status")).toContainText(zh ? "上传失败" : "upload failed");
+  await expect(rail.getByRole("button", { name: zh ? "重试 notes.txt" : "retry notes.txt" })).toBeVisible();
 
   // Ctrl/Cmd+Enter 也不能绕过闸门：附件不会被静默丢弃。
   await composer(page).press("Control+Enter");
   await expect(composer(page)).toHaveValue("ship the attachment");
 
-  await page.locator("[data-composer-attachment-remove]").click();
+  await rail.getByRole("button", { name: zh ? "移除 notes.txt" : "remove notes.txt" }).click();
   await expect(page.locator("[data-composer-attachment-rail]")).toHaveCount(0);
   await expect(submit).toBeEnabled();
-});
+  await expect(submit).not.toHaveAttribute("aria-describedby");
+}
 
 test("P1-4e: pasting a file attaches it to the draft rail", async ({ page }) => {
   await page.evaluate(() => {
@@ -255,14 +273,18 @@ test("P1-4h: the trigger menu owns the keyboard and slash lines never fall back 
 }) => {
   const trigger = page.locator("button[data-composer-menu-trigger]");
   const menu = page.locator("[data-composer-menu]");
-  const submit = page.locator('button[aria-label="Start new thread"]');
+  const submit = page.locator('button[aria-label="Start conversation"]');
 
   // `+` 与 `/`、`@` 同源：按钮打开同一份菜单，textarea 暴露 combobox 语义。
   await trigger.click();
   await expect(menu).toBeVisible();
   await expect(composer(page)).toHaveAttribute("aria-expanded", "true");
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const actions = page.locator('[data-composer-menu-launcher="actions"]');
+  await actions.click();
   await expect(page.locator("[data-composer-attach]")).toHaveCount(1);
+  await composer(page).press("Escape");
+  await expect(actions).toBeVisible();
 
   // Esc 关闭菜单并把键盘所有权还给输入框（原生焦点遍历不被劫持）。
   await composer(page).press("Escape");
@@ -271,7 +293,11 @@ test("P1-4h: the trigger menu owns the keyboard and slash lines never fall back 
   await expect(composer(page)).toBeFocused();
 
   // 行首 `/` 进入命令行：状态行显式提示，当前草稿不会作为普通消息发送。
-  await composer(page).fill("/nope");
+  let chatPosts = 0;
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().endsWith("/api/agent/chat")) chatPosts++;
+  });
+  await composer(page).pressSequentially("/nope");
   await expect(composer(page)).toHaveAttribute("data-composer-command-line", "true");
   await expect(page.locator("span[data-composer-command-line]")).toBeVisible();
 
@@ -283,12 +309,16 @@ test("P1-4h: the trigger menu owns the keyboard and slash lines never fall back 
   // Ctrl/Cmd+Enter 同样不能绕开：命令行只有「被宿主执行」一种出口。
   await composer(page).press("Control+Enter");
   await expect(composer(page)).toHaveValue("/nope");
+  await expect(page.locator("[data-composer-menu-scrim]")).toHaveCount(0);
 
   // 提示可关闭，草稿保留，用户可继续编辑或清空。
   await page.locator("[data-composer-command-notice-dismiss]").click();
   await expect(page.locator("[data-composer-command-notice]")).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
+  await expect(composer(page)).toHaveValue("/nope");
 
   await composer(page).fill("plain prompt");
   await expect(composer(page)).not.toHaveAttribute("data-composer-command-line", "true");
   await expect(submit).toBeEnabled();
+  expect(chatPosts).toBe(0);
 });

@@ -74,6 +74,7 @@ test("B4/B5: 历史工具回执渲染为具体工具行（文件 / 命令）并�
   await page.reload();
   await waitForPromptVisible(page);
 
+  await page.getByRole("button", { name: /2 tool calls Expand process details/ }).click();
   const rows = toolRows(page);
   await expect(rows).toHaveCount(2, { timeout: 20_000 });
 
@@ -171,6 +172,7 @@ test("apply_patch 历史回执：展开是行级 diff 浏览器，不再直出�
   await page.reload();
   await waitForPromptVisible(page);
 
+  await page.getByRole("button", { name: /Expand process details/ }).click();
   const row = toolRows(page).first();
   await expect(toolRows(page)).toHaveCount(1);
   await expect(row).toContainText("apply_patch");
@@ -221,6 +223,7 @@ test("ls 历史回执：折叠行显示目录且不挂文件链接，展开输�
   await page.reload();
   await waitForPromptVisible(page);
 
+  await page.getByRole("button", { name: /Expand process details/ }).click();
   const row = toolRows(page).first();
   await expect(toolRows(page)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-tool-row-kind", "list");

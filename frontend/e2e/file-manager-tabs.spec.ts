@@ -98,6 +98,27 @@ test.beforeEach(async ({ page }) => {
   await seedSession(page.request, { id: SESSION_ID, title: "e2e file manager tabs" });
 });
 
+test("关闭文件预览后保留原滚动位置、选中行和列表焦点", async ({ page }) => {
+  await openFilesSurface(page);
+  const viewport = tree(page);
+  await expect(viewport.getByRole("treeitem").first()).toBeVisible();
+  const before = await viewport.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
+  });
+  expect(before).toBeGreaterThan(0);
+  await clickTreeRow(page, "notes.txt");
+  await expect(page.getByTestId("text-viewer")).toContainText(PREVIEW_MARKER);
+  await tabCloseButton(page, "notes.txt").click();
+  await expect(viewport).toBeVisible();
+  await expect(viewport).toHaveJSProperty("scrollTop", before);
+  const selected = viewport.getByRole("treeitem", { selected: true });
+  await expect(selected).toContainText("notes.txt");
+  await expect(selected).toBeInViewport();
+  await expect(viewport).toBeFocused();
+  await expect(viewport).toHaveAttribute("aria-activedescendant", (await selected.getAttribute("id"))!);
+});
+
 test("多页签文件管理器：打开 / 去重 / 切回根页签 / 关闭按邻近回落", async ({ page }) => {
   await openFilesSurface(page);
 
@@ -117,7 +138,8 @@ test("多页签文件管理器：打开 / 去重 / 切回根页签 / 关闭按�
   await expect(viewer).toBeVisible({ timeout: 15_000 });
   await expect(viewer).toContainText(PREVIEW_MARKER);
   // 切到文件页签后树视图让位（同一时刻只有一个页签正文）。
-  await expect(tree(page)).toHaveCount(0);
+  await expect(tree(page)).toBeHidden();
+  await expect(notesTab).toBeFocused();
 
   // 切回根页签：树恢复、文件页签正文让位。
   await browserTab(page).click();
@@ -132,6 +154,8 @@ test("多页签文件管理器：打开 / 去重 / 切回根页签 / 关闭按�
 
   // 再开第二个文件 → 3 个页签。
   await browserTab(page).click();
+  await tree(page).evaluate((node) => { node.scrollTop = 0; });
+  await expect(tree(page).getByText("entry-001.txt", { exact: true })).toBeVisible();
   await clickTreeRow(page, "entry-001.txt");
   const secondTab = fileTab(page, "entry-001.txt");
   await expect(secondTab).toHaveAttribute("aria-selected", "true", { timeout: 15_000 });
@@ -142,6 +166,7 @@ test("多页签文件管理器：打开 / 去重 / 切回根页签 / 关闭按�
   await expect(tabStrip(page).getByRole("tab")).toHaveCount(2);
   await expect(secondTab).toHaveCount(0);
   await expect(notesTab).toHaveAttribute("aria-selected", "true");
+  await expect(notesTab).toBeFocused();
   await expect(viewer).toContainText(PREVIEW_MARKER);
 
   // 关闭最后一个文件页签 → 回到根页签，树视图恢复。

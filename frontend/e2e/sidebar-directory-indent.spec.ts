@@ -9,7 +9,7 @@ import { resetMockState, seedSession } from "./support";
 // - 目录组容器 `[data-testid="sidebar-session-group"]` 左缘 == 分区左缘；
 // - 组头按钮 `[data-testid="sidebar-session-group-drop"]` 左缘 == 分区左缘 + 4px
 //   （组头自身内衬 `px-1`，与分区标题行同一口径）——即组头不再是被缩进的子级；
-// - 组内第一层会话行（`role="treeitem"` + `data-depth="0"`）左缘同样 == 分区左缘。
+// - 组内第一层会话行（`role="treeitem"` + `data-depth="0"`）缩进一枚小图标宽度。
 //
 // 被锁死的回归：会话树曾整体包在 `ml-3`（12px）里，目录分组模式再叠加
 // `border-l` + `pl-2`（8px），组头因此离侧栏内容盒左缘 20px。
@@ -85,7 +85,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("目录组头与组内会话行顶到侧栏内容盒左侧，没有嵌套缩进", async ({
+test("目录组头贴齐侧栏，组内会话缩进一枚小图标宽度", async ({
   page,
 }) => {
   await page.goto("/workspace");
@@ -112,14 +112,15 @@ test("目录组头与组内会话行顶到侧栏内容盒左侧，没有嵌套�
     ).toBeLessThanOrEqual(EDGE_TOLERANCE);
   }
 
-  // 组内第一层会话行：与组头同一条左基准线（不继承任何嵌套缩进）。
+  // 组内第一层会话行与小图标使用相同的 0.875rem 刻度。
+  const indent = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.875);
   await ensureGroupExpanded(page, ALPHA_GROUP_KEY);
   const firstRow = groupContainer(page, ALPHA_GROUP_KEY)
     .locator('[role="treeitem"][data-depth="0"]')
     .first();
   const rowLeft = await leftEdge(firstRow);
   expect(
-    Math.abs(rowLeft - sectionLeft),
-    "组内第一层会话行左缘应贴齐分区左缘",
+    Math.abs(rowLeft - sectionLeft - indent),
+    "组内第一层会话行应仅缩进一层",
   ).toBeLessThanOrEqual(EDGE_TOLERANCE);
 });

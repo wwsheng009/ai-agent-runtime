@@ -357,15 +357,8 @@ test.describe("P0-4 三层设计 token：主题 × 强调色 × 字号", () => {
       17 * 0.8666667,
       2,
     );
-    // 既有行为（自初始提交 aa42c0ff 起，非 P0-4 引入）：未分层规则
-    // `button, input, textarea, select { font: inherit }` 优先于 @layer base 内的
-    // .app-chat-input 字号规则，故输入框字号跟随 --app-root-font-size，
-    // 而非 --app-chat-font-size。此处固化现状：级联关系一旦变化即失败。
-    expect(large.computed.chatInputFontSize).not.toBeNull();
-    expect(Number.parseFloat(large.computed.chatInputFontSize!)).toBeCloseTo(
-      18,
-      2,
-    );
+    // 输入框与消息正文共用聊天字号，不能被根字号或表单默认值覆盖。
+    expect(large.computed.chatInputFontSize).toBe(large.fontVars.chat);
 
     await loadWithSettings(page, {
       appearance: {
@@ -388,10 +381,7 @@ test.describe("P0-4 三层设计 token：主题 × 强调色 × 字号", () => {
       15 * 0.8666667,
       2,
     );
-    expect(Number.parseFloat(base.computed.chatInputFontSize!)).toBeCloseTo(
-      16,
-      2,
-    );
+    expect(base.computed.chatInputFontSize).toBe(base.fontVars.chat);
     // 缩放单调性：调大基准字号后角色字号必须变大（防「变量未接线」回归）。
     expect(Number.parseFloat(large.computed.appText13)).toBeGreaterThan(
       Number.parseFloat(base.computed.appText13),

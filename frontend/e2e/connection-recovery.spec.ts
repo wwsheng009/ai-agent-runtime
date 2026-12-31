@@ -64,7 +64,7 @@ test("断网保留部分正文，不误报停止，联网后自动补齐同一�
   expect(turns).toHaveLength(1);
 });
 
-test("服务端中断后，历史里的半截正文不会清除停止标记和告警", async ({ page, request }) => {
+test("服务端错误后合并历史，保留半截正文和告警，不误报用户停止", async ({ page, request }) => {
   const session = await seedSession(request);
   const prompt = "trigger the error case";
   const partial = "The capital of France is";
@@ -90,14 +90,21 @@ test("服务端中断后，历史里的半截正文不会清除停止标记和�
   // 用持久化 id 确认历史已经合并，避免只测到合并前短暂出现的标记。
   const saved = page.getByRole("log").locator('[data-message-id="saved-partial"]');
   await expect(saved).toContainText(partial);
-  await expect(saved.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(saved.getByText("Stopped", { exact: true })).toHaveCount(0);
   await expect(saved.getByText("stream interrupted by test", { exact: true })).toBeVisible();
   await expect(page.getByRole("log").locator("[data-message-id]")).toHaveCount(2);
 });
 
-test("直连 chat 流失败可见断线状态，手动重试不产生重复请求", async ({
-  page,
-}) => {
+for (const locale of ["en-US", "zh-CN"]) {
+  test.describe(locale, () => {
+    test.use({ locale });
+    test("直连 chat 流失败可见断线状态，手动重试不产生重复请求", async ({ page }) => {
+      await checkManualRetry(page, locale === "zh-CN");
+    });
+  });
+}
+
+async function checkManualRetry(page: Page, zh: boolean) {
   await seedSession(page.request);
 
   let chatRequests = 0;
@@ -156,7 +163,9 @@ test("直连 chat 流失败可见断线状态，手动重试不产生重复请�
   const badge = page.locator('[data-connection-status="offline"]').first();
   await expect(badge).toBeVisible({ timeout: 20_000 });
 
-  const retry = badge.locator("button");
+  await expect(badge).toHaveRole("status");
+  await expect(badge).toContainText(zh ? "连接中断" : "Disconnected");
+  const retry = badge.getByRole("button", { name: zh ? "重试" : "Retry" });
   await expect(retry).toBeVisible();
 
   // 后台恢复：重试的历史探活应当成功，降级随之收敛回在线。
@@ -174,9 +183,9 @@ test("直连 chat 流失败可见断线状态，手动重试不产生重复请�
   // 重试同时做一次权威历史探活（GET session history，不重发 chat）：探活成功即
   // 清除降级，顶栏收敛回在线、断线徽标消失——不必等下一条 chat 回合的 meta 事件，
   // 否则空闲会话上点「重试」看不出任何变化（按钮形同失效）。
-  await expect(
-    page.locator('[data-connection-status="online"]').first(),
-  ).toBeVisible({ timeout: 15_000 });
+  const online = page.locator('[data-connection-status="online"]').first();
+  await expect(online).toBeVisible({ timeout: 15_000 });
+  await expect(online).toContainText(zh ? "在线" : "Live");
   await expect(page.locator('[data-connection-status="offline"]')).toHaveCount(0);
   expect(chatRequests).toBe(1);
-});
+}
