@@ -112,10 +112,13 @@ func (c *activeTurnCancel) fire(source string) (bool, string) {
 	source = strings.TrimSpace(source)
 	fired := false
 	c.once.Do(func() {
+		fired = c.cancel(source)
+		if !fired {
+			return
+		}
 		c.mu.Lock()
 		c.source = source
 		c.mu.Unlock()
-		fired = c.cancel(source)
 	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -272,6 +275,9 @@ func (r *activeTurnRegistry) cancel(sessionID, turnID, source string) activeTurn
 	fired, appliedSource := entry.cancel.fire(source)
 	turn.CancelSource = appliedSource
 	if !fired {
+		if appliedSource == "" {
+			return activeTurnCancelResult{Turn: turn, Reason: activeTurnCancelReasonNotCancelable}
+		}
 		return activeTurnCancelResult{Turn: turn, Reason: activeTurnCancelReasonAlreadyCancelled}
 	}
 	return activeTurnCancelResult{Turn: turn, Cancelled: true, Reason: activeTurnCancelReasonCancelled}

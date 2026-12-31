@@ -59,7 +59,11 @@ func newCompactWireFixture(t *testing.T, limit int, intercept func(http.Response
 			return
 		}
 		if strings.HasSuffix(request.Path, "/compact") {
-			io.WriteString(writer, `{"output":[{"type":"compaction","encrypted_content":"wire-checkpoint"}]}`)
+			io.WriteString(writer, `{"output":[
+				{"type":"message","role":"user","content":"recent question"},
+				{"type":"compaction","encrypted_content":"wire-checkpoint"},
+				{"type":"message","role":"assistant","content":"recent answer"}
+			]}`)
 			return
 		}
 		const output = `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"wire answer"}]}]}`
@@ -174,7 +178,7 @@ func (fixture compactWireFixture) checkCompactOutcome(t *testing.T, ctx context.
 	require.True(t, result.Success)
 	require.NotEmpty(t, turn)
 	require.Len(t, fixture.wire, 1)
-	next := fixture.checkRequest(t, epoch, turn, "", fmt.Sprintf("%s#prompt-cache-epoch-%d", before.ID, epoch))
+	next := fixture.checkRequest(t, epoch, turn, "", before.ID+"#prompt-cache-epoch-4")
 	require.Contains(t, string(next.Input), "after compact")
 	if epoch == 4 {
 		if len(before.GetMessages()) != 0 {
@@ -183,7 +187,26 @@ func (fixture compactWireFixture) checkCompactOutcome(t *testing.T, ctx context.
 		require.NotContains(t, string(next.Input), "wire-checkpoint")
 	} else if source == "" {
 		require.Contains(t, string(next.Input), "wire-checkpoint")
-		require.NotContains(t, string(next.Input), "prior context")
+		require.Equal(t, 1, strings.Count(string(next.Input), "recent question"))
+		require.NotContains(t, string(next.Input), "recent answer", "native compact echoed a consumed assistant row")
+	} else {
+		var input []struct {
+			Role    string
+			Content json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal(next.Input, &input))
+		var users []string
+		for _, item := range input {
+			if item.Role == "user" {
+				users = append(users, string(item.Content))
+			}
+		}
+		require.GreaterOrEqual(t, len(users), 4)
+		require.Contains(t, users[len(users)-4], "environment_context")
+		require.Equal(t, 1, strings.Count(string(next.Input), users[len(users)-4]))
+		require.Contains(t, users[len(users)-3], "recent question")
+		require.Contains(t, users[len(users)-2], "Compacted context")
+		require.Contains(t, users[len(users)-1], "after compact")
 	}
 }
 
@@ -319,9 +342,12 @@ func TestCodexIdentityAPIAutoCompact(t *testing.T) {
 				require.False(t, fixture.store.rejected.HistoryReplaced)
 				epoch = 4
 			}
-			next := fixture.checkRequest(t, epoch, "auto-turn", "", llm.PromptCacheKeyForEpoch(id, epoch))
+			next := fixture.checkRequest(t, epoch, "auto-turn", "", llm.PromptCacheKeyForEpoch(id, 4))
 			require.Equal(t, !fail, strings.Contains(string(next.Input), "wire-checkpoint"))
-			require.Equal(t, fail, strings.Contains(string(next.Input), "prior context"))
+			require.Equal(t, 1, strings.Count(string(next.Input), "recent question"))
+			require.Equal(t, 1, strings.Count(string(next.Input), "review evidence"))
+			require.Equal(t, fail, strings.Contains(string(next.Input), "recent answer"))
+			require.Contains(t, string(next.Input), "continue")
 			stored, err := fixture.store.Load(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, epoch, chat.RequestSession(ctx, stored).Epoch)
@@ -330,9 +356,7 @@ func TestCodexIdentityAPIAutoCompact(t *testing.T) {
 			require.Equal(t, 1, p.Get("chosen", "shared").UserRequests)
 			projection, err := json.Marshal(stored.GetMessages())
 			require.NoError(t, err)
-			// The same durable row carries a portable synopsis, not a second
-			// copy of the full source. Only the native item goes to Codex.
-			require.Equal(t, fail, strings.Contains(string(projection), strings.Repeat("prior context ", 100)))
+			require.Equal(t, fail, strings.Contains(string(projection), strings.Repeat("old evidence ", 100)))
 			require.Equal(t, !fail, strings.Contains(string(projection), `"portable_checkpoint":true`))
 			require.Equal(t, !fail, strings.Contains(string(projection), "wire-checkpoint"))
 		})

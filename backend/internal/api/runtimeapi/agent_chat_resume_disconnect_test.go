@@ -212,6 +212,72 @@ func newResumeDisconnectStreamProvider(name string) *resumeDisconnectStreamProvi
 
 func (p *resumeDisconnectStreamProvider) Name() string { return p.name }
 
+type interruptTestProvider struct {
+	*resumeDisconnectStreamProvider
+}
+
+func (p interruptTestProvider) Call(ctx context.Context, _ *llm.LLMRequest) (*llm.LLMResponse, error) {
+	p.signalEntered()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(10 * time.Second):
+		return nil, fmt.Errorf("turn was never cancelled")
+	}
+}
+
+func TestAgentChat_TargetedInterruptEmitsTerminalFrame(t *testing.T) {
+	mcp := &testMCPManager{}
+	h := NewHandler(skill.NewRegistry(mcp), nil, mcp)
+	p := interruptTestProvider{newResumeDisconnectStreamProvider("interrupt-test")}
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: p.Name()})
+	require.NoError(t, rt.RegisterProvider(p.Name(), p))
+	h.SetLLMRuntime(rt)
+	manager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	t.Cleanup(manager.Stop)
+	h.SetSessionManager(manager)
+	t.Cleanup(h.CloseSessionHub)
+	session, err := manager.Create(t.Context(), "stop-user")
+	require.NoError(t, err)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body)))
+		return rec
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- post("/api/agent/chat", `{"messages":[{"role":"user","content":"hi"}],
+			"stream":true,"enable_react":true,"resume_on_disconnect":true,
+			"session_id":"`+session.ID+`","turn_id":"current"}`)
+	}()
+	select {
+	case <-p.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("model not reached")
+	}
+	path := "/api/runtime/sessions/" + session.ID + "/runtime/commands"
+	require.Equal(t, 409, post(path, `{"type":"interrupt","turn_id":"previous"}`).Code)
+	rec := post(path, `{"type":"interrupt","turn_id":"current"}`)
+	require.Equal(t, 200, rec.Code)
+	require.Contains(t, rec.Body.String(), `"reason":"cancelled"`)
+	require.Contains(t, rec.Body.String(), `"turn_id":"current"`)
+	select {
+	case chatRec := <-done:
+		frames := parseSSETestFrames(t, chatRec.Body.String())
+		require.NotEmpty(t, frames)
+		last := frames[len(frames)-1]
+		require.Equal(t, "error", last.event)
+		require.Equal(t, "current", last.data["turn_id"])
+		require.Equal(t, "user_interrupt", last.data["cancel_source"], "%v", last.data)
+		_, running := h.getActiveTurnRegistry().get(session.ID)
+		require.False(t, running)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no terminal frame")
+	}
+}
+
 func (p *resumeDisconnectStreamProvider) Call(ctx context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
 	p.callCalls.Add(1)
 	p.signalEntered()

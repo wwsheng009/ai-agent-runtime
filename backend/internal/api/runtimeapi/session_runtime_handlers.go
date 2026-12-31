@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -1163,12 +1164,19 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 				),
 			)
 		}
-		result, state, err, completed := submitSessionPrompt(actor, submitCtx, prompt, req.RunMeta,
-			chat.SubmitPromptOption{
-				ImagePaths:         images,
-				ImageArtifactDir:   RuntimeUploadRootDir(),
-				TurnSystemMessages: turnSystemMessages,
-			})
+		options := chat.SubmitPromptOption{
+			ImagePaths:         images,
+			ImageArtifactDir:   RuntimeUploadRootDir(),
+			TurnSystemMessages: turnSystemMessages,
+		}
+		// A proposed ID is not a receipt. The actor can select a different ID
+		// (e.g. a previously finalized turn), or still be queued at HTTP 202.
+		var selected atomic.Value
+		if id := strings.TrimSpace(req.TurnID); id != "" && len(images) > 0 {
+			submitCtx = agent.WithTurnID(submitCtx, id)
+			options.TurnIDSelected = func(actual string) { selected.Store(actual) }
+		}
+		result, state, err, completed := submitSessionPrompt(actor, submitCtx, prompt, req.RunMeta, options)
 		if err != nil {
 			if h.writeSessionLeaseConflict(w, err) {
 				return
@@ -1183,21 +1191,17 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 				logger.Warn("schedule: mark occurrences delivered failed", logger.Err(markErr))
 			}
 		}
+		status := http.StatusOK
+		payload := map[string]interface{}{"result": result}
 		if !completed {
-			payload := map[string]interface{}{
-				"ok":      true,
-				"pending": true,
-				"state":   state,
-			}
-			attachRuntimeImageNotes(payload, images, imageNotes)
-			h.writeJSON(w, http.StatusAccepted, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
-			return
+			status = http.StatusAccepted
+			payload = map[string]interface{}{"ok": true, "pending": true, "state": state}
 		}
-		payload := map[string]interface{}{
-			"result": result,
+		if actual, _ := selected.Load().(string); actual != "" {
+			payload["turn_id"] = actual
 		}
 		attachRuntimeImageNotes(payload, images, imageNotes)
-		h.writeJSON(w, http.StatusOK, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
+		h.writeJSON(w, status, h.attachSessionExecutionRoute(r.Context(), sessionID, payload))
 		return
 
 	case "continue", "continue_session":
@@ -1357,7 +1361,7 @@ func (h *Handler) SubmitSessionRuntimeCommand(w http.ResponseWriter, r *http.Req
 		// 这里只做 mode 归一化与结果映射，skipped（result==nil 且无 err）也算成功。
 		mode, ok := compactruntime.ParseCommandMode(req.Mode)
 		if !ok {
-			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode: expected auto, summary, native, deterministic or handoff"))
+			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unsupported compact mode: expected auto, summary, native, deterministic, custom or handoff"))
 			return
 		}
 		result, status, err := actor.Compact(r.Context(), mode)

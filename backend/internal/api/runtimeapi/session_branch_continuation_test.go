@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
@@ -109,7 +110,7 @@ func branchContinuationMessageIndex(messages []runtimetypes.Message, role, conte
 // Observable facts asserted here:
 //  1. after a successful branch the hub holds no actor for the new session and
 //     the hub factory was never invoked for it (no warm-up/registration);
-//  2. the first submit_prompt returns 200 through the lazily built actor;
+//  2. the first submit_prompt completes through the lazily built actor;
 //  3. the first LLM request contains the prefix messages cloned by the branch,
 //     in order, ahead of the new prompt, and excludes the messages after the
 //     anchor;
@@ -208,8 +209,26 @@ func TestBranchSessionContinuationWithoutActorPrewarm(t *testing.T) {
 	promptRequest.Header.Set("Content-Type", "application/json")
 	promptRecorder := httptest.NewRecorder()
 	router.ServeHTTP(promptRecorder, promptRequest)
-	require.Equal(t, http.StatusOK, promptRecorder.Code, "body=%s", promptRecorder.Body.String())
-	require.Contains(t, promptRecorder.Body.String(), "branch-continuation-reply")
+	if promptRecorder.Code == http.StatusAccepted {
+		// A cold start can exceed sessionRuntimeSubmitSyncWaitBudget. Check the
+		// actual reply before inspecting the request; a receipt alone isn't success.
+		var receipt struct {
+			OK      bool `json:"ok"`
+			Pending bool `json:"pending"`
+		}
+		require.NoError(t, json.Unmarshal(promptRecorder.Body.Bytes(), &receipt))
+		require.True(t, receipt.OK && receipt.Pending, "body=%s", promptRecorder.Body.String())
+		require.Eventually(t, func() bool {
+			branch, err := storage.Load(ctx, branchID)
+			if err != nil {
+				return false
+			}
+			return branchContinuationMessageIndex(branch.GetMessages(), "assistant", "branch-continuation-reply") >= 0
+		}, 5*time.Second, 10*time.Millisecond, "first branch prompt did not complete")
+	} else {
+		require.Equal(t, http.StatusOK, promptRecorder.Code, "body=%s", promptRecorder.Body.String())
+		require.Contains(t, promptRecorder.Body.String(), "branch-continuation-reply")
+	}
 
 	// Step 4: the first model request must contain the cloned prefix in order,
 	// ahead of the new prompt, and nothing from after the anchor.

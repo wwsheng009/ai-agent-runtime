@@ -2,6 +2,7 @@ package runtimeapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,28 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 )
+
+func TestAgentChatPreStreamRejections(t *testing.T) {
+	for field, body := range map[string]string{
+		"body":            `{`,
+		"messages":        `{"stream":true,"messages":[]}`,
+		"permission_mode": `{"stream":true,"messages":[{"role":"user","content":"private-input"}],"permission_mode":"bypass_permissions"}`,
+		"team_ref":        `{"stream":true,"messages":[{"role":"user","content":"private-input"}],"team_ref":{"template_id":"private-template","version":1}}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			// An empty Handler has no session store. These errors must precede
+			// session creation as well as the opening SSE comment.
+			(&Handler{}).AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", strings.NewReader(body)))
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+			require.Equal(t, "VALIDATION_FAILED", payload["code"])
+			require.Equal(t, map[string]any{"field": field, "accepted": false}, payload["context"])
+			require.NotContains(t, rec.Body.String(), "private-")
+		})
+	}
+}
 
 // The non-streaming /api/agent/chat path used to skip active-turn registration,
 // so an interrupt had no registry entry to cancel and fell through to the hub,

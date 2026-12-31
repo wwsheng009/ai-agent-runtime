@@ -185,8 +185,6 @@ type Handler struct {
 	searchReindexCooldown time.Duration
 	searchReindexMu       sync.Mutex
 	lastSearchReindexAt   time.Time
-	workspaceScanMu       sync.Mutex
-	workspaceScanCache    map[string]*workspaceScanCacheEntry
 	mutationPolicyMu      sync.RWMutex
 	mutationPolicy        MutationPolicy
 	usagePolicyMu         sync.RWMutex
@@ -2059,26 +2057,29 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 
 	var req agentChatRequest
 
+	// Only failures before opening the stream and resolving the session can
+	// guarantee that this POST never submitted a turn.
+	reject := func(field, message string) {
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, message).
+			WithContext("accepted", false).WithContext("field", field))
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
-			"failed to parse request body"))
+		reject("body", "failed to parse request body")
 		return
 	}
 
 	if len(req.Messages) == 0 {
-		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
-			"messages is required"))
+		reject("messages", "messages is required")
 		return
 	}
 	validatedTeamRef, teamRefErr := h.validateTeamReferenceForAgentChat(r, req.TeamRef)
 	if teamRefErr != nil {
-		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
-			"team_ref must identify a published Team Template in the authenticated workspace"))
+		reject("team_ref", "team_ref must identify a published Team Template in the authenticated workspace")
 		return
 	}
 	initialPermissionMode, initializePermissionMode, permissionModeErr := initialAgentChatPermissionMode(&req)
 	if permissionModeErr != nil {
-		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, permissionModeErr.Error()))
+		reject("permission_mode", permissionModeErr.Error())
 		return
 	}
 	if initializePermissionMode && h.sessionManager == nil {
@@ -2290,14 +2291,29 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 			"at least one user message is required"))
 		return
 	}
-	workspaceCtx, workspaceErr := h.buildWorkspaceContext(workspacePath, lastMessage, selectedConfig)
-	if workspaceErr != nil {
-		h.writeError(w, http.StatusBadRequest, workspaceErr)
-		return
+	// A directory is also the tool cwd and session binding. Validate it even
+	// when source recall is off, without reading any of its contents.
+	if workspacePath != "" {
+		if info, err := os.Stat(workspacePath); err != nil || !info.IsDir() {
+			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
+				fmt.Sprintf("failed to scan workspace path: %s", workspacePath)))
+			return
+		}
+	}
+	// ReAct (direct or durable) owns recall at the context-manager stage.
+	// Only orchestration without that stage needs a precomputed context.
+	var workspaceCtx *workspace.WorkspaceContext
+	if !req.EnableReAct || h.llmRuntime == nil {
+		var workspaceErr error
+		workspaceCtx, workspaceErr = h.buildWorkspaceContext(workspacePath, lastMessage, selectedConfig)
+		if workspaceErr != nil {
+			h.writeError(w, http.StatusBadRequest, workspaceErr)
+			return
+		}
 	}
 	// Persist the workspace directory on the durable session metadata so the
 	// frontend can group sessions by working directory. Only materialized after
-	// the workspace scan succeeded: binding a path that fails validation would
+	// directory validation succeeded: binding a path that fails validation would
 	// strand the session on an invalid directory (every later turn without an
 	// explicit workspace_path would reuse it and fail again). A bound path is
 	// never overwritten — directory binding must not drift with per-turn
@@ -2839,7 +2855,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 				// actor 路径同名的 cancel_source，让 trajectory 与前端能把
 				// 「用户主动停止」与「真错误」分开判定（actor 侧同一字面量见
 				// chat/actor.go 的 sessionRunCancelSource）。
-				if turnInterrupted.Load() {
+				if agentChatErrorStatus(reactErr, turnInterrupted.Load()) == statusClientClosedRequest {
 					errorPayload["cancel_source"] = activeTurnCancelSourceUserInterrupt
 				}
 				cancelSource := ""
@@ -3025,7 +3041,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				if session != nil && orchResult.LLMResponse != nil {
-					if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, chatMessages, directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(resultPayload), turnID); err != nil {
+					if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, userContext.Inject(chatMessages), directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(resultPayload), turnID); err != nil {
 						h.writeAgentChatExecutionError(ctx, w, http.StatusInternalServerError, err, session, requestTraceID)
 						return
 					}
@@ -3379,7 +3395,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		if session != nil && orchResult.LLMResponse != nil {
-			if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, chatMessages, directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(responseResult.(map[string]interface{})), turnID); err != nil {
+			if _, err := h.persistDirectReply(ctx, session, agentProvider, agentModel, userContext.Inject(chatMessages), directPrompt, orchResult.LLMResponse.Content, buildWorkspaceEvidenceMetadata(responseResult.(map[string]interface{})), turnID); err != nil {
 				h.writeAgentChatExecutionError(ctx, w, http.StatusInternalServerError, err, session, requestTraceID)
 				return
 			}
@@ -3421,6 +3437,9 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		Title         string `json:"title,omitempty"`
 		WorkspacePath string `json:"workspace_path,omitempty"` // 目录绑定：直接给路径
 		DirectoryID   string `json:"directory_id,omitempty"`   // 目录绑定：注册表 id（优先于路径）
+		Provider      string `json:"provider,omitempty"`
+		Model         string `json:"model,omitempty"`
+		Effort        string `json:"reasoning_effort,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed,
@@ -3433,6 +3452,26 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	req.UserID = h.resolveServerSessionUserID(req.UserID)
 
+	req.Provider = strings.TrimSpace(req.Provider)
+	req.Model = strings.TrimSpace(req.Model)
+	req.Effort = strings.TrimSpace(req.Effort)
+	if req.Provider != "" {
+		if h.llmRuntime == nil {
+			h.writeError(w, http.StatusServiceUnavailable, errors.New(errors.ErrConfigInvalid, "model runtime unavailable"))
+			return
+		}
+		if _, err := h.llmRuntime.GetProvider(req.Provider); err != nil {
+			h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "unknown provider"))
+			return
+		}
+	}
+	// Validate before inserting: a rejected directory must not leave an empty session.
+	boundPath, boundDirectoryID, bindErr := h.resolveSessionDirectoryBinding(req.WorkspacePath, req.DirectoryID)
+	if bindErr != nil {
+		h.writeWorkspaceDirectoryError(w, bindErr)
+		return
+	}
+
 	// 创建会话同样会写共享的 session_history.sqlite：并发 aicli 进程持锁时，
 	// 必须带截止时间快速失败（503），而不是跑满 10+ 次重试让前端
 	// AbortSignal.timeout 中止 → 显示 "signal timed out"。
@@ -3444,14 +3483,17 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 目录绑定（§4.3.1）：directory_id 优先，否则校验并规范化 workspace_path。
-	// 绑定写入 metadata.context.workspace_path，一经绑定不随单轮请求漂移。
-	boundPath, boundDirectoryID, bindErr := h.resolveSessionDirectoryBinding(req.WorkspacePath, req.DirectoryID)
-	if bindErr != nil {
-		h.writeWorkspaceDirectoryError(w, bindErr)
-		return
-	}
 	needsUpdate := false
+	// Pin the actor's requested route, not the global difficulty routing table.
+	for key, value := range map[string]string{
+		sessionmeta.ProviderName: req.Provider, toolbroker.AgentSessionContextRequestedModel: req.Model,
+		sessionmeta.Model: req.Model, sessionmeta.ReasoningEffort: req.Effort,
+	} {
+		if value != "" {
+			session.SetContext(key, value)
+			needsUpdate = true
+		}
+	}
 	if req.Title != "" {
 		session.UpdateTitle(req.Title)
 		needsUpdate = true
@@ -3477,7 +3519,7 @@ func (h *Handler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	h.pushGatewaySessions()
 
 	h.writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"session": session,
+		"session": session, "route_initialized": req.Provider != "" || req.Model != "" || req.Effort != "",
 	})
 }
 
@@ -4808,6 +4850,8 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	}
 	runtime := compactruntime.New(h.llmRuntime, manager)
 	request := compactruntime.Request{
+		HandoffWrite:          apiAgent.HandoffWrite,
+		SummaryContext:        agent.CompactSummaryContext(ctx, userContext),
 		Session:               chat.RequestSession(ctx, session),
 		SessionID:             session.ID,
 		TaskID:                firstNonEmptyString(taskID, session.ID),
@@ -7506,66 +7550,20 @@ func (h *Handler) buildWorkspaceContext(path, query string, config *runtimecfg.R
 		return nil, nil
 	}
 
-	scan, symbols, references, err := h.scanWorkspaceCached(path, config)
+	mode := runtimehost.ResolveWorkspaceMode(config)
+	if mode == "" || mode == runtimecontext.WorkspaceModeDisabled {
+		return nil, nil
+	}
+	strategy := runtimecontext.ResolveStrategy(config.Context.Profile, runtimecontext.Strategy{WorkspaceMode: mode})
+	if !strategy.ShouldBuildWorkspace(query) {
+		return nil, nil
+	}
+	ctx, err := agent.BuildWorkspaceRecall(path, query, workspaceConfigFromRuntime(config))
 	if err != nil {
 		return nil, errors.New(errors.ErrValidationFailed,
 			fmt.Sprintf("failed to scan workspace path: %s", path))
 	}
-
-	builder := workspace.NewContextBuilderWithIndexes(scan, symbols, references, nil)
-	return builder.Build(query), nil
-}
-
-// workspaceScanCacheTTL 工作区扫描结果的缓存时长。全量扫描大仓库耗时可达数十秒，
-// 每次请求都重扫会让 SSE 首包（meta 事件）迟迟不发，前端表现为一直 "Connecting to runtime…"。
-const workspaceScanCacheTTL = 60 * time.Second
-
-type workspaceScanCacheEntry struct {
-	scan       *workspace.ScanResult
-	symbols    *workspace.SymbolIndex
-	references *workspace.ReferenceGraph
-	at         time.Time
-}
-
-// scanWorkspaceCached 返回 workspace 的扫描结果，带 TTL 缓存：
-// 命中缓存直接返回；未命中时在锁内执行扫描，同一工作区的并发请求会复用同一次扫描结果。
-// 符号索引与引用图随扫描结果一起缓存，避免每次请求重复构建（大仓库可达数秒）。
-func (h *Handler) scanWorkspaceCached(path string, config *runtimecfg.RuntimeConfig) (*workspace.ScanResult, *workspace.SymbolIndex, *workspace.ReferenceGraph, error) {
-	key := path + "|" + workspaceConfigFingerprint(config)
-
-	h.workspaceScanMu.Lock()
-	defer h.workspaceScanMu.Unlock()
-
-	if h.workspaceScanCache == nil {
-		h.workspaceScanCache = make(map[string]*workspaceScanCacheEntry)
-	}
-	if entry := h.workspaceScanCache[key]; entry != nil && time.Since(entry.at) < workspaceScanCacheTTL {
-		return entry.scan, entry.symbols, entry.references, nil
-	}
-
-	scanner := workspace.NewScanner(workspaceConfigFromRuntime(config))
-	scan, err := scanner.Scan(path)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	entry := &workspaceScanCacheEntry{
-		scan:       scan,
-		symbols:    workspace.NewSymbolIndex(scan),
-		references: workspace.NewReferenceGraph(scan),
-		at:         time.Now(),
-	}
-	h.workspaceScanCache[key] = entry
-	return entry.scan, entry.symbols, entry.references, nil
-}
-
-// workspaceConfigFingerprint 将影响扫描结果的配置参数编码进缓存 key，
-// 配置变化（如 include/exclude 调整）时自动失效。
-func workspaceConfigFingerprint(config *runtimecfg.RuntimeConfig) string {
-	cfg := workspaceConfigFromRuntime(config)
-	if cfg == nil {
-		return "default"
-	}
-	return fmt.Sprintf("%d|%d|%d|%v|%v", cfg.MaxFileSize, cfg.MaxChunkSize, cfg.ChunkOverlap, cfg.IncludePatterns, cfg.ExcludePatterns)
+	return ctx, nil
 }
 
 func workspaceConfigFromRuntime(config *runtimecfg.RuntimeConfig) *workspace.WorkspaceConfig {
@@ -9417,6 +9415,22 @@ func runtimeModelsSnapshot(runtime *llm.LLMRuntime) map[string]interface{} {
 			}
 
 			if provider, err := runtime.GetProvider(name); err == nil && provider != nil {
+				if catalog, ok := provider.(interface{ ModelSources() map[string]string }); ok {
+					sources := catalog.ModelSources()
+					if name == defaultProvider && runtime.DefaultModel() != "" {
+						sources[runtime.DefaultModel()] = "configured"
+					}
+					providerPayload["model_sources"] = sources
+					if current, _ := providerPayload["default_model"].(string); sources[current] == "example" {
+						delete(providerPayload, "default_model")
+						for _, candidate := range models {
+							if sources[candidate] == "configured" || sources[candidate] == "mapped" {
+								providerPayload["default_model"] = candidate
+								break
+							}
+						}
+					}
+				}
 				if lister, ok := provider.(interface {
 					ListModelCapabilities() map[string]agentconfig.ModelCapabilitySpec
 				}); ok {
@@ -9661,8 +9675,10 @@ func (h *Handler) streamLLMChat(ctx context.Context, w http.ResponseWriter, sess
 		"session_id": sessionID(session),
 	}
 	identity := chat.RequestSession(ctx, session)
+	identity = llm.HandoffSession(identity, identity.ThreadID, messages)
 	if identity.ThreadID != "" {
-		metadata["prompt_cache_key"] = llm.PromptCacheKeyForEpoch(identity.ThreadID, identity.Epoch)
+		metadata["session_id"] = identity.ThreadID
+		metadata["prompt_cache_key"] = llm.SessionPromptCacheKey(identity, identity.ThreadID)
 	}
 	var activeRoute executionRouteTransparency
 	if len(routeAudit) > 0 {

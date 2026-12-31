@@ -790,7 +790,7 @@ func TestSessionCompactCommandModes(t *testing.T) {
 			router.ServeHTTP(rec, req)
 			if mode == "local" || mode == "remote" {
 				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-				require.Contains(t, rec.Body.String(), "auto, summary, native, deterministic or handoff")
+				require.Contains(t, rec.Body.String(), "auto, summary, native, deterministic, custom or handoff")
 				require.Len(t, provider.requests, before)
 				return
 			}
@@ -930,17 +930,28 @@ func TestAgentChat_SessionHistoryAutoCompactsBeforeLLMFallback(t *testing.T) {
 
 	updated, err := sessionManager.GetSession(context.Background(), session.ID)
 	require.NoError(t, err)
-	require.Len(t, updated.GetMessages(), 5)
-	require.Equal(t, "compaction", updated.GetMessages()[1].Metadata["context_stage"])
-	assert.NotContains(t, updated.GetMessages()[1].Content, "older assistant context older assistant context")
-	require.Contains(t, updated.GetMessages()[2].Content, "recent user context")
-	require.Equal(t, "continue from here", updated.GetMessages()[3].Content)
-	id := types.MessageID(updated.GetMessages()[3])
+	history := updated.GetMessages()
+	require.Len(t, history, 4)
+	require.Equal(t, "compaction", history[1].Metadata["context_stage"])
+	require.Equal(t, "user", history[1].Role)
+	assert.NotContains(t, history[1].Content, "older assistant context older assistant context")
+	require.Equal(t, "continue from here", history[2].Content)
+	id := types.MessageID(history[2])
 	require.NotEmpty(t, id)
 	require.True(t, updated.RequestProgress().Inputs[id])
 	sent := provider.requests[1].Messages
+	var users []string
+	for _, msg := range sent {
+		if msg.Role == "user" {
+			users = append(users, msg.Content)
+		}
+	}
+	require.Len(t, users, 3)
+	require.Contains(t, users[0], "<environment_context>")
+	require.Equal(t, []string{history[1].Content, "continue from here"}, users[1:])
+	require.Equal(t, len(users), updated.RequestProgress().Get("provider-a", "gpt-5").Sent.Users)
 	require.Equal(t, id, types.MessageID(sent[len(sent)-1]))
-	require.Equal(t, "assistant", updated.GetMessages()[4].Role)
+	require.Equal(t, "assistant", history[3].Role)
 	require.Equal(t, 1, updated.RequestProgress().WindowID)
 	require.Equal(t, 1, updated.RequestProgress().Get("provider-a", "gpt-5").UserRequests)
 }
@@ -1400,6 +1411,9 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 		name:    "test-model",
 		content: "react with workspace",
 	}
+	cfg := runtimecfg.DefaultRuntimeConfig()
+	cfg.Workspace.Enabled = true
+	handler.SetRuntimeConfig(cfg, "")
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: "test-model", MaxRetries: 0})
 	require.NoError(t, runtime.RegisterProvider("test-model", provider))
 	handler.SetLLMRuntime(runtime)
@@ -1419,9 +1433,15 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 	request := provider.requests[0]
 	var sawEnvironmentContext bool
 	var shellGuidance string
-	var sawWorkspaceSummary bool
+	var workspaceMessages int
 	var sawRuntimeSummary bool
 	for _, message := range request.Messages {
+		assert.NotContains(t, message.Content, "Workspace context:", "ReAct must not also get a precomputed summary")
+		if strings.Contains(message.Content, "Workspace recall:") {
+			workspaceMessages++
+			assert.Contains(t, message.Content, `query="search docs"`)
+			assert.Contains(t, message.Content, "SearchDocs")
+		}
 		if message.Role == "user" && types.IsRequestScopedContextMessage(message) &&
 			strings.Contains(message.Content, "<environment_context>") &&
 			strings.Contains(message.Content, "<cwd>"+tmpDir+"</cwd>") &&
@@ -1438,11 +1458,6 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 			strings.Contains(message.Content, "Detected user shell:") {
 			shellGuidance = message.Content
 		}
-		if strings.Contains(message.Content, "Workspace context:") &&
-			strings.Contains(message.Content, `query="search docs"`) &&
-			strings.Contains(message.Content, "SearchDocs") {
-			sawWorkspaceSummary = true
-		}
 		if strings.Contains(message.Content, "Runtime context summary:") &&
 			strings.Contains(message.Content, `"workspace_path"`) &&
 			strings.Contains(message.Content, `"permissions":["shell"]`) {
@@ -1454,7 +1469,7 @@ func TestAgentChat_EnableReAct_IncludesWorkspaceContextInModelRequest(t *testing
 	if runtimeexecutor.IsWindows() {
 		assert.Contains(t, strings.ToLower(shellGuidance), "head")
 	}
-	assert.True(t, sawWorkspaceSummary, "expected workspace summary in ReAct request")
+	assert.Equal(t, 1, workspaceMessages, "expected only the lazy ReAct workspace message")
 	assert.True(t, sawRuntimeSummary, "expected runtime context summary in ReAct request")
 }
 
@@ -4502,6 +4517,26 @@ func TestGetRuntimeStatus_RequiresAdmin(t *testing.T) {
 	assert.Contains(t, authorizedRec.Body.String(), `"profile_resource_labels":["memory:memory.json"]`)
 	_, err := os.Stat(runtimeCfg.Catalog.SnapshotPath)
 	require.NoError(t, err)
+}
+
+func TestGetRuntimeModels_DistinguishesExampleAliases(t *testing.T) {
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "local", DefaultModel: "ux-model"})
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Type: "openai", DefaultModel: "ux-model", ModelMappings: map[string]string{"fast": "gpt-4o"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, runtime.RegisterProvider("local", provider))
+	for _, name := range append(provider.SupportedModels(), "ux-model", "fast") {
+		require.NoError(t, runtime.RegisterProviderAlias(name, "local"))
+	}
+	payload := runtimeModelsSnapshot(runtime)["providers"].([]map[string]interface{})[0]
+	require.Equal(t, 8, payload["model_count"])
+	sources := payload["model_sources"].(map[string]string)
+	assert.Equal(t, "configured", sources["ux-model"])
+	assert.Equal(t, "mapped", sources["fast"])
+	assert.Equal(t, "mapped", sources["gpt-4o"])
+	assert.Equal(t, "example", sources["gpt-4"])
+	assert.Equal(t, "local", runtime.ResolveProviderName("gpt-4"))
 }
 
 func TestGetRuntimeModels_ListsProviderAliases(t *testing.T) {

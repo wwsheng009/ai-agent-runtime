@@ -204,8 +204,9 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 						return false
 					}
 					turnInterrupted.Store(true)
-					_ = actor.Interrupt(context.Background())
-					return true
+					// The actor can advance between inspection and delivery.
+					outcome, err := actor.InterruptTurnWithOutcome(context.Background(), selected)
+					return err == nil && outcome.ActiveRunCancelled
 				},
 			)
 			if stream == nil {
@@ -261,8 +262,20 @@ func (h *Handler) runAgentChatViaSessionActor(ctx context.Context, w http.Respon
 	// queued. Finish an in-progress binding or prevent a late one on this writer.
 	binding.Do(func() {})
 	if submitErr != nil {
+		status := agentChatErrorStatus(submitErr, turnInterrupted.Load())
+		// HTTP headers are already committed. Publish a real terminal frame
+		// for both the direct reader and clients replaying this turn.
+		if status == statusClientClosedRequest && emitter != nil {
+			emitter.Emit("error", map[string]interface{}{
+				"turn_id":       run.TurnID,
+				"session_id":    sid,
+				"cancel_source": activeTurnCancelSourceUserInterrupt,
+				"message":       submitErr.Error(),
+			})
+			return
+		}
 		h.writeAgentChatExecutionError(
-			ctx, w, agentChatErrorStatus(submitErr, turnInterrupted.Load()),
+			ctx, w, status,
 			submitErr, run.Session, run.TraceID,
 		)
 		return
