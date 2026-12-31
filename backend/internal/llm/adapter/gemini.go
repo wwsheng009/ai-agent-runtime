@@ -14,6 +14,11 @@ import (
 // GeminiAdapter Gemini 协议适配器
 type GeminiAdapter struct{}
 
+// AppendOnlyMessageKey is an internal projection hint, never a wire field.
+// Status rows must neither extend the preceding user input nor be extended
+// themselves by a later update.
+const AppendOnlyMessageKey = "_append_only_message"
+
 // Name 返回适配器名称
 func (a *GeminiAdapter) Name() string {
 	return "gemini"
@@ -58,6 +63,13 @@ func (a *GeminiAdapter) BuildRequest(config RequestConfig) map[string]interface{
 		role := a.convertRole(normalizedRole)
 
 		content := msg["content"]
+		if msg[AppendOnlyMessageKey] == true {
+			contents = append(contents, map[string]any{
+				"role": role, "parts": []map[string]any{{"text": content}},
+				AppendOnlyMessageKey: true,
+			})
+			continue
+		}
 
 		// 检查是否已经是 Gemini 格式（包含 parts 字段）
 		if parts, hasParts := msg["parts"]; hasParts {
@@ -173,6 +185,12 @@ func mergeGeminiUserTurns(contents []map[string]any) []map[string]any {
 	out := contents[:0]
 	var pending []map[string]any
 	for _, item := range contents {
+		if item[AppendOnlyMessageKey] == true {
+			delete(item, AppendOnlyMessageKey)
+			pending = nil
+			out = append(out, item)
+			continue
+		}
 		parts := geminiUserInputParts(item)
 		if len(parts) > 0 && len(pending) > 0 {
 			pending = append(pending, parts...)

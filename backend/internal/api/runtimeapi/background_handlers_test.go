@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 )
 
@@ -56,6 +58,62 @@ func TestGetBackgroundJobIncludesRestartPolicy(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 	require.Equal(t, job.ID, resp.Job.ID)
 	require.Equal(t, background.RestartPolicyRerun, resp.Job.RestartPolicy)
+}
+
+func TestBackgroundJobInputCloseDrainsThroughEOF(t *testing.T) {
+	command := `while IFS= read -r line; do printf 'echo:%s\n' "$line"; done; echo after-eof; exit 7`
+	switch executor.DefaultUserShell().Type {
+	case executor.ShellTypePowerShell, executor.ShellTypePwsh:
+		command = `while ($null -ne ($line = [Console]::ReadLine())) { Write-Output ("echo:" + $line) }; echo after-eof; exit 7`
+	case executor.ShellTypeCmd:
+		t.Skip("interactive stdin echo is not portable under cmd.exe")
+	}
+	root := t.TempDir()
+	config := runtimecfg.DefaultRuntimeConfig()
+	config.Sessions.Dir = filepath.Join(root, "sessions")
+	config.Background.StorePath = filepath.Join(root, "jobs.sqlite")
+	config.Background.LogDir = filepath.Join(root, "logs")
+	handler := NewHandler(nil, nil, nil)
+	handler.SetRuntimeConfig(config, filepath.Join(root, "runtime.yaml"))
+	t.Cleanup(func() { closeHandlerPersistenceStoresForTest(handler) })
+	manager := handler.getBackgroundManager(config)
+	require.NotNil(t, manager)
+	job, err := manager.OpenTerminal(t.Context(), "rest-close", background.TerminalOpenArgs{Command: command})
+	require.NoError(t, err)
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+	url := "/api/runtime/background/jobs/" + job.ID
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, url+"/input",
+		strings.NewReader(`{"chars":"last\n","close_stdin":true,"yield_time_ms":250}`)))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var input struct {
+		Exchange background.TerminalReadResult `json:"exchange"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &input))
+	got := input.Exchange
+	require.Equal(t, job.ID, got.JobID)
+	require.Equal(t, "echo:last\nafter-eof", strings.TrimSpace(strings.ReplaceAll(got.Output, "\r\n", "\n")))
+	require.Equal(t, "completed", got.Status)
+	require.Equal(t, "exit", got.WaitCondition)
+	require.True(t, got.Exited)
+	require.NotNil(t, got.ExitCode)
+	require.Equal(t, 7, *got.ExitCode)
+	require.EqualValues(t, len(got.Output), got.NextOffset)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/output?offset=%d", url, got.NextOffset), nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var tail struct {
+		Output background.TaskOutputResult `json:"output"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tail))
+	require.Empty(t, tail.Output.Output)
+	require.Equal(t, got.NextOffset, tail.Output.TotalOutputBytes)
+	require.Equal(t, got.ExitCode, tail.Output.ExitCode)
+	// Plain GET does not perform the broker's wait operation.
+	require.NotContains(t, rec.Body.String(), `"wait_condition"`)
+	require.NotContains(t, rec.Body.String(), `"waited_ms"`)
 }
 
 func TestBackgroundJobControlEndpoints(t *testing.T) {

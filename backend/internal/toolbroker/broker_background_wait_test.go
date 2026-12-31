@@ -201,6 +201,8 @@ func TestTaskOutputWaitExitReturnsOnTerminalState(t *testing.T) {
 	result, ok := raw.(TaskOutputResult)
 	require.True(t, ok)
 	assert.Equal(t, "exit", metadata["wait_condition"])
+	assert.Equal(t, "exit", result.WaitCondition)
+	assert.Equal(t, metadata["waited_ms"], result.WaitedMs)
 	assert.True(t, background.IsTerminalStatus(background.JobStatus(result.Status)), "status should be terminal: %s", result.Status)
 }
 
@@ -217,6 +219,8 @@ func TestTaskOutputWaitTimeoutIsContentResult(t *testing.T) {
 	result, ok := raw.(TaskOutputResult)
 	require.True(t, ok)
 	assert.Equal(t, "timeout", metadata["wait_condition"])
+	assert.Equal(t, "timeout", result.WaitCondition)
+	assert.Equal(t, metadata["waited_ms"], result.WaitedMs)
 	assert.False(t, background.IsTerminalStatus(background.JobStatus(result.Status)), "job should still be running: %s", result.Status)
 	assert.GreaterOrEqual(t, metadata["waited_ms"], int64(0))
 

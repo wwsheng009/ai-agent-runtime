@@ -89,4 +89,7 @@ func TestJobOutputReportsEmptyExit(t *testing.T) {
 	if strings.Contains(output, "no output yet") {
 		t.Fatalf("finished empty job still looks running: %s", output)
 	}
+	if strings.Contains(output, `"waited_ms"`) || strings.Contains(output, `"wait_condition"`) {
+		t.Fatalf("remote read without a wait reported wait telemetry: %s", output)
+	}
 }

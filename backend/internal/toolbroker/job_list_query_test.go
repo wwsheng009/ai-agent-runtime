@@ -2,6 +2,7 @@ package toolbroker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -9,7 +10,110 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/output"
 )
+
+func TestJobListModelHandlesRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	b := newBackgroundTestBroker(t)
+	b.SessionContextStore = &depthContextStore{}
+	const marker = "job-discovery-marker"
+	start, meta, err := b.Execute(ctx, "s", ToolJobStart, map[string]any{"command": "echo " + marker})
+	require.NoError(t, err)
+	handle := start.(BackgroundTaskResult).JobID
+	actual := meta["job_id"].(string)
+	require.NotEmpty(t, actual)
+	require.Contains(t, handle, backgroundJobAliasPrefix)
+	require.NotEqual(t, actual, handle)
+	requireFinishedTestJob(t, b, actual)
+
+	stale := &depthContextStore{}
+	require.NoError(t, stale.SaveContextValue(ctx, "s", SessionHandleAliasesContextKey, &handleAliasRegistry{
+		Jobs: handleAliasSet{ActualToAlias: map[string]string{actual: handle}},
+	}))
+	for _, tc := range []struct {
+		label string
+		store SessionContextStore
+		query string
+		want  string
+	}{
+		{"persisted", b.SessionContextStore, marker, handle},
+		{"by_handle", b.SessionContextStore, handle, handle},
+		{"by_internal_id", b.SessionContextStore, actual, handle},
+		{"stale_reverse_mapping", stale, marker, actual},
+		{"empty_registry", &depthContextStore{}, marker, actual},
+		{"no_store", nil, marker, actual},
+	} {
+		resumed := &Broker{Background: b.Background, SessionContextStore: tc.store}
+		for _, name := range []string{ToolJobList, ToolJobSearch} {
+			t.Run(name+"/"+tc.label, func(t *testing.T) {
+				raw, metadata, err := resumed.Execute(ctx, "s", name, map[string]any{"query": tc.query})
+				require.NoError(t, err)
+				env, err := output.NewGateway(nil).Process(ctx, output.RawToolResult{
+					ToolName: name, ToolCallID: "list", Content: raw, Metadata: metadata,
+				})
+				require.NoError(t, err)
+				body := output.RenderToolResultContentForModel(raw, "", env)
+				require.NotContains(t, body, marker)
+				if tc.want == handle {
+					require.NotContains(t, body, actual)
+				}
+				var visible struct {
+					Count int `json:"count"`
+					Jobs  []struct {
+						ID       string `json:"id"`
+						Status   string `json:"status"`
+						ExitCode *int   `json:"exit_code"`
+					} `json:"jobs"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &visible), body)
+				require.Equal(t, 1, visible.Count)
+				require.Len(t, visible.Jobs, 1)
+				row := visible.Jobs[0]
+				require.Equal(t, tc.want, row.ID)
+				require.Equal(t, "completed", row.Status)
+				require.NotNil(t, row.ExitCode)
+				require.Zero(t, *row.ExitCode)
+
+				raw, metadata, err = resumed.Execute(ctx, "s", ToolJobOutput, map[string]any{"job_id": row.ID})
+				require.NoError(t, err)
+				require.Equal(t, actual, metadata["job_id"])
+				require.Equal(t, row.ID, metadata["job_alias"])
+				env, err = output.NewGateway(nil).Process(ctx, output.RawToolResult{
+					ToolName: ToolJobOutput, ToolCallID: "read", Content: raw, Metadata: metadata,
+				})
+				require.NoError(t, err)
+				var page TaskOutputResult
+				require.NoError(t, json.Unmarshal([]byte(output.RenderToolResultContentForModel(raw, "", env)), &page))
+				require.Equal(t, row.ID, page.JobID)
+				require.Contains(t, page.Output, marker)
+				require.EqualValues(t, len(page.Output), page.NextOffset)
+				require.Equal(t, row.ExitCode, page.ExitCode)
+			})
+		}
+	}
+
+	// None of these operations on a finished one-shot job should start a
+	// new process. Their content results must use the same reusable handle.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{ToolJobInput, map[string]any{"job_id": handle}},
+		{ToolJobMonitor, map[string]any{"job_id": handle}},
+		{ToolJobMonitor, map[string]any{"job_id": handle, "cancel": true}},
+		{ToolJobCancel, map[string]any{"job_id": handle}},
+		{ToolJobControl, map[string]any{"job_id": handle, "action": "pause"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			raw, metadata, err := b.Execute(ctx, "s", tc.tool, tc.args)
+			require.NoError(t, err)
+			require.Equal(t, handle, raw.(map[string]any)["job_id"])
+			require.Equal(t, handle, metadata["job_alias"])
+			require.Equal(t, actual, metadata["job_id"])
+		})
+	}
+}
 
 func TestJobListQueryAndSearchCompatibility(t *testing.T) {
 	ctx := context.Background()

@@ -1611,6 +1611,32 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					applyCompletionResultFields(result, completionRequirement, completionSatisfied, completionRecoveryUsed)
 					return result, gateErr
 				}
+				if decision.Finalize && loop.config.PassiveMailbox {
+					body, readErr := decision.RequiredOutputPrompt(loop.mailboxJobView(currentCtx, builder, promptBuilder))
+					if body != "" && (turnGateRecoveryUsed > 0 || !hasRemainingStepBudget(loop.config.MaxSteps, step)) {
+						readErr = stderrors.New("required background job output was not consumed")
+					}
+					if readErr != nil {
+						result.Success = false
+						result.Error = "turn gate blocked finalization: " + readErr.Error()
+						result.Steps = step
+						result.Usage = totalUsage.Clone()
+						return result, stderrors.New(result.Error)
+					}
+					if body != "" {
+						turnGateRecoveryUsed++
+						reminder := newJobInstruction(body)
+						identity.GrantMessage(reminder)
+						builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						builder.Add(*reminder)
+						promptBuilder.Add(*reminder)
+						if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
+							return nil, err
+						}
+						continue
+					}
+				}
 				if !decision.Finalize {
 					if loop.config.PassiveMailbox {
 						result.WaitingForMailbox = true

@@ -12,11 +12,12 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 )
 
 // executeJobList implements job_list: enumerate background jobs filtered by
 // session/status with a bounded page. Results are newest-first by creation.
-func (b *Broker) executeJobList(ctx context.Context, sessionID string, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
+func (b *Broker) executeJobList(ctx context.Context, aliases *handleAliasRegistry, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
 	if b.Background == nil {
 		return nil, nil, fmt.Errorf("background manager is not configured")
 	}
@@ -50,10 +51,11 @@ func (b *Broker) executeJobList(ctx context.Context, sessionID string, args map[
 	}
 	payload := make([]map[string]interface{}, 0, len(jobs))
 	for _, job := range jobs {
-		if query != "" && !strings.Contains(strings.ToLower(job.Command+"\n"+job.ID+"\n"+job.Cwd), query) {
+		displayID := aliases.jobHandle(job.ID)
+		if query != "" && !strings.Contains(strings.ToLower(job.Command+"\n"+job.ID+"\n"+displayID+"\n"+job.Cwd), query) {
 			continue
 		}
-		payload = append(payload, jobSummaryMap(job))
+		payload = append(payload, jobSummaryMap(job, displayID))
 		if len(payload) >= limit {
 			break
 		}
@@ -61,16 +63,16 @@ func (b *Broker) executeJobList(ctx context.Context, sessionID string, args map[
 	return map[string]interface{}{
 		"jobs":  payload,
 		"count": len(payload),
-	}, nil, nil
+	}, map[string]interface{}{toolresult.MetadataModelVisibleBudgetKey: jobOutputBudget}, nil
 }
 
 // Keep the historical search-only contract for pinned calls and narrow profiles.
-func (b *Broker) executeJobSearch(ctx context.Context, sessionID string, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
+func (b *Broker) executeJobSearch(ctx context.Context, aliases *handleAliasRegistry, args map[string]interface{}) (interface{}, map[string]interface{}, error) {
 	query := strings.TrimSpace(brokerTaskStringArg(args, "query"))
 	if query == "" {
 		return nil, nil, fmt.Errorf("query is required")
 	}
-	return b.executeJobList(ctx, sessionID, map[string]interface{}{"query": query, "session_id": args["session_id"]})
+	return b.executeJobList(ctx, aliases, map[string]interface{}{"query": query, "session_id": args["session_id"]})
 }
 
 // jobStatusFilter parses the optional status filter (repeatable enum).
@@ -131,11 +133,11 @@ func jobStatusFilter(args map[string]interface{}) ([]background.JobStatus, error
 	}
 }
 
-// jobSummaryMap projects one job into the model-visible summary shape (the
-// same fields the jobs list HTTP handler exposes, minus output bytes).
-func jobSummaryMap(job background.Job) map[string]interface{} {
+// The full broker summary keeps the search fields for local consumers.
+// Model history receives only bounded discovery fields, not command text.
+func jobSummaryMap(job background.Job, displayID string) map[string]interface{} {
 	summary := map[string]interface{}{
-		"id":         job.ID,
+		"id":         displayID,
 		"status":     string(job.Status),
 		"kind":       job.Kind,
 		"command":    job.Command,

@@ -268,11 +268,14 @@ func TestMailboxPromotedShellWakesWithDurableProgressWithoutTerminal(t *testing.
 	for _, row := range rows {
 		if row.Metadata.GetString("mailbox_seq", "") != "" {
 			require.Equal(t, result.TurnID, types.TurnID(row))
+			require.Equal(t, "developer", row.Role)
+			require.Equal(t, types.InstructionSourceBackgroundJob, types.InstructionSourceOf(row))
 			reminders = append(reminders, row.Content)
 		}
 	}
 	require.Len(t, reminders, 1)
-	require.Contains(t, reminders[0], "task=job_slow kind=progress")
+	require.Contains(t, reminders[0], "job_id=job_slow status=running")
+	require.NotContains(t, reminders[0], "[Child mailbox]")
 	require.Contains(t, reminders[0], "not canceled")
 
 	events, err := states.ListEvents(ctx, actor.id, 0, 64)

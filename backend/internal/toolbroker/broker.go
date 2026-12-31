@@ -1282,14 +1282,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 				}
 				var busyErr *background.InteractiveBusyError
 				if stderrors.As(submitErr, &busyErr) && busyErr != nil {
-					displayJobID := strings.TrimSpace(busyErr.ExistingJobID)
-					if handleAliases != nil && displayJobID != "" {
-						if alias := strings.TrimSpace(handleAliases.Jobs.aliasFor(displayJobID)); alias != "" {
-							displayJobID = alias
-						}
-					}
+					displayJobID := handleAliases.jobHandle(strings.TrimSpace(busyErr.ExistingJobID))
 					busyResult["job_id"] = displayJobID
-					busyResult["occupying_job_id"] = busyErr.ExistingJobID
+					busyResult["occupying_job_id"] = displayJobID
 					busyResult["occupying_command"] = busyErr.ExistingCommand
 					busyResult["next_action"] = fmt.Sprintf(
 						"Cancel the occupying interactive job with job_cancel (job_id=%s), or wait for it to finish, then retry job_start.",
@@ -1325,6 +1320,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"parent_turn_id":       parentTurnID,
 			"parent_episode_id":    parentEpisodeID,
 		}
+		if job.ExitCode != nil {
+			resultMetadata["job_exit_code"] = *job.ExitCode
+		}
 		for _, key := range []string{
 			"timeout_requested_ms", "timeout_effective_ms", "timeout_ms", "timeout_source",
 			"launch_state", "healthcheck_state", "startup_probe", "startup_grace_ms",
@@ -1347,13 +1345,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if jobID == "" {
 			return nil, nil, fmt.Errorf("job_id is required")
 		}
-		resolvedJobID := jobID
-		jobAlias := ""
-		if handleAliases != nil {
-			resolvedJobID, jobAlias, err = handleAliases.Jobs.resolve(jobID, backgroundJobAliasPrefix, "background job")
-			if err != nil {
-				return nil, nil, err
-			}
+		resolvedJobID, displayJobID, err := handleAliases.resolveJob(jobID)
+		if err != nil {
+			return nil, nil, err
 		}
 		offset := int64(0)
 		limit := 0
@@ -1388,13 +1382,6 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 			return nil, nil, err
 		}
-		displayJobID := strings.TrimSpace(output.JobID)
-		if handleAliases != nil {
-			displayJobID = handleAliases.Jobs.aliasFor(output.JobID)
-			if displayJobID == strings.TrimSpace(output.JobID) && jobAlias != "" {
-				displayJobID = jobAlias
-			}
-		}
 		outputMetadata := map[string]interface{}{
 			toolresult.MetadataKey:                   toolresult.KindStructured,
 			"job_id":                                 strings.TrimSpace(output.JobID),
@@ -1402,6 +1389,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			"status":                                 output.Status,
 			toolresult.MetadataModelVisibleBudgetKey: jobOutputBudget,
 			toolresult.MetadataSkipRenderTruncationKey: true,
+		}
+		if output.ExitCode != nil {
+			outputMetadata["job_exit_code"] = *output.ExitCode
 		}
 		if waitMode != "none" {
 			outputMetadata["wait_condition"] = waitCondition
@@ -1437,6 +1427,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		page := TaskOutputResult{
 			JobID: displayJobID, Status: output.Status, Output: output.Output,
+			WaitCondition: waitCondition, WaitedMs: waitedMs,
 			NextOffset: output.NextOffset, ExitCode: output.ExitCode, Message: output.Message,
 			TotalOutputBytes: output.TotalOutputBytes, OutputBaseOffset: output.OutputBaseOffset,
 			ErrorCode: output.ErrorCode, TimeoutRequestedMs: output.TimeoutRequestedMs,
@@ -1477,13 +1468,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if jobID == "" {
 			return nil, nil, fmt.Errorf("job_id is required (task_id/session_id are accepted as aliases)")
 		}
-		resolvedJobID := jobID
-		displayJobID := jobID
-		if handleAliases != nil {
-			resolvedJobID, displayJobID, err = handleAliases.Jobs.resolve(jobID, backgroundJobAliasPrefix, "background job")
-			if err != nil {
-				return nil, nil, err
-			}
+		resolvedJobID, displayJobID, err := handleAliases.resolveJob(jobID)
+		if err != nil {
+			return nil, nil, err
 		}
 		// Read stdin payloads raw: a trailing newline is what submits a line to
 		// an interactive process, so trimming would silently break REPL input.
@@ -1499,7 +1486,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		}
 		closeStdin, _ := args["close_stdin"].(bool)
 
-		exchange, writeErr := b.Background.WriteStdin(ctx, resolvedJobID, input, yieldMs)
+		exchange, writeErr := b.Background.ExchangeStdin(ctx, resolvedJobID, input, yieldMs, closeStdin)
 		if writeErr != nil {
 			if errorCode, nextAction, actionable := classifyWriteStdinError(writeErr); actionable {
 				// Actionable content result: a non-interactive or non-local
@@ -1512,7 +1499,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 					"next_action": nextAction,
 				}, map[string]interface{}{
 					toolresult.MetadataKey: toolresult.KindStructured,
-					"job_id":               strings.TrimSpace(jobID),
+					"job_id":               resolvedJobID,
 					"job_alias":            displayJobID,
 					"ok":                   false,
 					"error_code":           errorCode,
@@ -1520,29 +1507,7 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 			}
 			return nil, nil, writeErr
 		}
-		if closeStdin {
-			_, _ = b.Background.CloseTerminal(ctx, resolvedJobID)
-		}
-		writeMetadata := map[string]interface{}{
-			toolresult.MetadataKey: toolresult.KindStructured,
-			"job_id":               strings.TrimSpace(exchange.JobID),
-			"job_alias":            displayJobID,
-			"status":               exchange.Status,
-			"next_offset":          exchange.NextOffset,
-			"wait_condition":       exchange.WaitCondition,
-			"waited_ms":            exchange.WaitedMs,
-			"exited":               exchange.Exited,
-		}
-		return map[string]interface{}{
-			"job_id":         displayJobID,
-			"status":         exchange.Status,
-			"output":         exchange.Output,
-			"next_offset":    exchange.NextOffset,
-			"wait_condition": exchange.WaitCondition,
-			"waited_ms":      exchange.WaitedMs,
-			"exited":         exchange.Exited,
-			"exit_code":      exchange.ExitCode,
-		}, writeMetadata, nil
+		return jobInputResult(displayJobID, exchange)
 
 	case ToolJobCancel:
 		if b.Background == nil {
@@ -1555,13 +1520,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if jobID == "" {
 			return nil, nil, fmt.Errorf("job_id is required (task_id is accepted as an alias)")
 		}
-		resolvedJobID := jobID
-		displayJobID := jobID
-		if handleAliases != nil {
-			resolvedJobID, displayJobID, err = handleAliases.Jobs.resolve(jobID, backgroundJobAliasPrefix, "background job")
-			if err != nil {
-				return nil, nil, err
-			}
+		resolvedJobID, displayJobID, err := handleAliases.resolveJob(jobID)
+		if err != nil {
+			return nil, nil, err
 		}
 		job, killErr := b.Background.CancelJob(ctx, resolvedJobID)
 		killMetadata := map[string]interface{}{
@@ -1625,13 +1586,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		default:
 			return nil, nil, fmt.Errorf("action must be one of pause, resume, abandon, requeue (got %q)", action)
 		}
-		resolvedJobID := jobID
-		displayJobID := jobID
-		if handleAliases != nil {
-			resolvedJobID, displayJobID, err = handleAliases.Jobs.resolve(jobID, backgroundJobAliasPrefix, "background job")
-			if err != nil {
-				return nil, nil, err
-			}
+		resolvedJobID, displayJobID, err := handleAliases.resolveJob(jobID)
+		if err != nil {
+			return nil, nil, err
 		}
 		var (
 			controlled *background.Job
@@ -1703,13 +1660,9 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		if jobID == "" {
 			return nil, nil, fmt.Errorf("job_id is required (task_id is accepted as an alias)")
 		}
-		resolvedJobID := jobID
-		displayJobID := jobID
-		if handleAliases != nil {
-			resolvedJobID, displayJobID, err = handleAliases.Jobs.resolve(jobID, backgroundJobAliasPrefix, "background job")
-			if err != nil {
-				return nil, nil, err
-			}
+		resolvedJobID, displayJobID, err := handleAliases.resolveJob(jobID)
+		if err != nil {
+			return nil, nil, err
 		}
 		return b.monitorBackgroundTask(ctx, resolvedJobID, displayJobID, args)
 
@@ -2936,10 +2889,10 @@ func (b *Broker) execute(ctx context.Context, sessionID, toolName string, args m
 		return b.executeScheduleTool(ctx, sessionID, toolName, args)
 
 	case ToolJobList:
-		return b.executeJobList(ctx, sessionID, args)
+		return b.executeJobList(ctx, handleAliases, args)
 
 	case ToolJobSearch:
-		return b.executeJobSearch(ctx, sessionID, args)
+		return b.executeJobSearch(ctx, handleAliases, args)
 
 	default:
 		return nil, nil, fmt.Errorf("unknown broker tool: %s", toolName)

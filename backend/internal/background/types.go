@@ -156,12 +156,11 @@ type TaskOutputResult struct {
 	NextAction     string `json:"next_action,omitempty"`
 	// QueuedAt / DeadlineAt expose the queue window for pending jobs
 	// (2026-09-28): a pending job past DeadlineAt becomes terminal "expired".
-	QueuedAt   string `json:"queued_at,omitempty"`
-	DeadlineAt string `json:"deadline_at,omitempty"`
-	// Interactive session fields (2026-10-11): write_stdin exchanges report the
-	// wait condition and the caller's next output offset.
-	Interactive   bool   `json:"interactive,omitempty"`
-	TTY           bool   `json:"tty,omitempty"`
+	QueuedAt    string `json:"queued_at,omitempty"`
+	DeadlineAt  string `json:"deadline_at,omitempty"`
+	Interactive bool   `json:"interactive,omitempty"`
+	TTY         bool   `json:"tty,omitempty"`
+	// A non-blocking read or an already satisfied wait can take zero ms.
 	WaitCondition string `json:"wait_condition,omitempty"`
 	WaitedMs      int64  `json:"waited_ms,omitempty"`
 	// Terminal output drain observability. LateOutputCount is the number of

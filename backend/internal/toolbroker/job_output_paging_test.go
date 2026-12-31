@@ -43,13 +43,27 @@ func TestJobOutputPagesRebuildEscapedLogAfterRendering(t *testing.T) {
 			args["limit"] = 1
 		case 1:
 			args["limit"] = 1 << 30
+			args["wait"] = "exit"
 		}
 		raw, meta, err := broker.Execute(ctx, job.SessionID, ToolJobOutput, args)
 		require.NoError(t, err)
-		body := output.RenderToolResultContentForModel(raw, "", &output.Envelope{ToolName: ToolJobOutput, Metadata: meta})
+		require.Equal(t, exit, meta["job_exit_code"])
+		envelope, err := output.NewGateway(nil).Process(ctx, output.RawToolResult{
+			SessionID: job.SessionID, ToolName: ToolJobOutput, ToolCallID: "read", Content: raw, Metadata: meta,
+		})
+		require.NoError(t, err)
+		body := output.RenderToolResultContentForModel(raw, "", envelope)
 		require.LessOrEqual(t, len(body), jobOutputBudget)
 		var page TaskOutputResult
 		require.NoError(t, json.Unmarshal([]byte(body), &page))
+		require.Contains(t, body, `"waited_ms"`)
+		if i == 1 {
+			require.Equal(t, "exit", page.WaitCondition)
+			require.Equal(t, meta["waited_ms"], page.WaitedMs)
+		} else {
+			require.Equal(t, "immediate", page.WaitCondition)
+			require.Zero(t, page.WaitedMs)
+		}
 		require.NotEmpty(t, page.Output)
 		require.True(t, utf8.ValidString(raw.(TaskOutputResult).Output))
 		if i == 0 {

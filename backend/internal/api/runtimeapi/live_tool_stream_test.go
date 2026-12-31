@@ -23,6 +23,33 @@ func collectLiveToolFrames(t *testing.T, bus *runtimeevents.Bus, sessionID strin
 	return frames, unsubscribe
 }
 
+func TestLiveToolStreamForwardsJobReceipts(t *testing.T) {
+	bus := runtimeevents.NewBusWithRetention(16)
+	frames, unsubscribe := collectLiveToolFrames(t, bus, "session-1", newLiveToolStreamTracker())
+	defer unsubscribe()
+	for _, tc := range []struct {
+		name string
+		meta map[string]any
+	}{
+		{"shell", map[string]any{"job_id": "job_1", "job_status": "running", "promoted": true}},
+		{"job_output", map[string]any{"job_id": "job_1", "job_status": "completed", "job_exit_code": 2}},
+	} {
+		for _, typ := range []string{runtimeEventToolRequested, runtimeEventToolCompleted} {
+			payload := map[string]any{"tool_call_id": "call_" + tc.name, "logical_tool": tc.name, "step": 1}
+			if typ == runtimeEventToolCompleted {
+				for k, v := range tc.meta {
+					payload[k] = v
+				}
+			}
+			bus.Publish(runtimeevents.Event{Type: typ, SessionID: "session-1", ToolName: tc.name, Payload: payload})
+		}
+		require.NotEmpty(t, *frames)
+		end := (*frames)[len(*frames)-1]
+		require.Equal(t, "tool_end", end.event)
+		require.Subset(t, end.payload["metadata"], tc.meta)
+	}
+}
+
 // 修复目标 1：agent loop 的工具生命周期运行事件必须在执行当下就变成 chat SSE 帧，
 // 且行 id 用真实 provider call id（前端工具行据此立即建行）。
 func TestSubscribeLiveToolStreamEmitsFramesWithProviderCallID(t *testing.T) {

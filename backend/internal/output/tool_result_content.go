@@ -186,11 +186,14 @@ func renderToolResultBodyForModel(content interface{}, toolErr string, envelope 
 	if isCollaborationResult(envelope) || isBackgroundTaskResult(envelope) {
 		return renderToolTextForModelHistory(content, toolErr, envelope)
 	}
+	switch strings.ToLower(strings.TrimSpace(envelopeToolName(envelope))) {
+	case "job_list", "job_search":
+		if rows := modelJobList(content, effectiveModelToolTextBudget(envelope.Metadata)); rows != "" {
+			return renderToolTextForModelHistory(rows, toolErr, envelope)
+		}
+	}
 	if modelSummaryPreferred(envelope) {
 		return appendToolArtifactNotice(envelope.Render(), modelArtifactNotice(envelope))
-	}
-	if isTaskOutputToolResult(envelope) {
-		return renderToolTextForModelHistory(content, toolErr, envelope)
 	}
 	if kind := toolResultKindForModel(content, envelope); kind != "" {
 		switch kind {
@@ -428,12 +431,33 @@ func modelSummaryPreferred(envelope *Envelope) bool {
 	return preferred
 }
 
-func isTaskOutputToolResult(envelope *Envelope) bool {
-	if envelope == nil {
-		return false
+// Discovery can span sessions. Keep commands, paths and free-form messages
+// out of model history, but never reduce the job handles to a list of keys.
+func modelJobList(content any, budget int) string {
+	var list struct {
+		Count int `json:"count"`
+		Jobs  []struct {
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			ExitCode  *int   `json:"exit_code,omitempty"`
+			Kind      string `json:"kind,omitempty"`
+			SessionID string `json:"session_id,omitempty"`
+			CreatedAt string `json:"created_at,omitempty"`
+		} `json:"jobs"`
 	}
-	name := strings.ToLower(strings.TrimSpace(envelope.ToolName))
-	return name == "job_output"
+	if err := json.Unmarshal([]byte(stringify(content)), &list); err != nil || list.Jobs == nil {
+		return ""
+	}
+	body, _ := json.Marshal(list)
+	if len(body) > budget {
+		// Prefer all IDs over optional details on a full 200-row page.
+		for i := range list.Jobs {
+			row := &list.Jobs[i]
+			row.Kind, row.SessionID, row.CreatedAt = "", "", ""
+		}
+		body, _ = json.Marshal(list)
+	}
+	return string(body)
 }
 
 // isCollaborationResult reports whether the tool result carries the parent's
@@ -463,7 +487,8 @@ func isBackgroundTaskResult(envelope *Envelope) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(envelope.ToolName)) {
-	case "job_start":
+	case "job_start", "job_output", "job_input":
+		// A summary cannot replace the handle, stdout or exact byte cursor.
 		return true
 	default:
 		return false

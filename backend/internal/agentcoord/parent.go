@@ -177,6 +177,12 @@ func (c *ParentCoordinator) WaitNew(ctx context.Context, parentSessionID string,
 func MailboxReadResult(messages []agentmailbox.Message) WaitResult {
 	result := WaitResult{}
 	for _, msg := range messages {
+		if isJobReport(msg) {
+			msg.Summary = JobView{}.render(msg)
+			msg.DisplayName = ""
+			msg.ResultBody = ""
+			msg.Partial = false
+		}
 		switch msg.Kind {
 		case agentmailbox.KindTerminal:
 			result.Satisfied = true
@@ -250,24 +256,29 @@ func (s ParentSnapshot) RenderPrompt() string {
 }
 
 func (s ParentSnapshot) RenderWindow() (string, int64) {
-	return s.renderWindow(nil)
+	return s.renderWindow(maxParentMailboxPromptBytes)
 }
 
-func (s ParentSnapshot) renderWindow(delivered func(agentmailbox.Message) bool) (string, int64) {
+func (s ParentSnapshot) renderWindow(budget int) (string, int64) {
 	var b strings.Builder
 	var rendered int64
+	inChildren := false
 	if len(s.Unread) > 0 {
 		for _, message := range s.Unread {
-			if b.Len() >= maxParentMailboxPromptBytes {
+			if b.Len() >= budget {
 				b.WriteString("[mailbox prompt truncated; call subagent_wait for the remaining reports]\n")
 				return strings.TrimSpace(b.String()), rendered
 			}
 			rendered = message.Seq
-			if delivered != nil && delivered(message) {
+			if isJobReport(message) {
+				b.WriteString(JobView{}.render(message))
+				b.WriteByte('\n')
+				inChildren = false
 				continue
 			}
-			if b.Len() == 0 {
+			if !inChildren {
 				b.WriteString("[Child mailbox]\n")
+				inChildren = true
 			}
 			b.WriteString("- task=")
 			b.WriteString(strings.TrimSpace(message.TaskID))
@@ -287,18 +298,12 @@ func (s ParentSnapshot) renderWindow(delivered func(agentmailbox.Message) bool) 
 				b.WriteString(" result_ref=")
 				b.WriteString(ref)
 			}
-			body, clipped := mailboxResultPreview(message)
-			if body != "" {
+			if body := truncateMailboxText(message.ResultBody, 2000); body != "" {
 				b.WriteString("\n  result: ")
 				b.WriteString(body)
 			}
-			if message.Partial || clipped {
+			if message.Partial {
 				b.WriteString(" partial=true")
-				if message.ResultRef == "background_job:"+message.TaskID {
-					b.WriteString(" (page with job_output job_id=")
-					b.WriteString(message.TaskID)
-					b.WriteString(" offset=0; follow next_offset)")
-				}
 			}
 			if message.ErrorClass != "" {
 				b.WriteString(" error_class=")
@@ -356,37 +361,22 @@ func (c *ParentCoordinator) UnreadPrompt(ctx context.Context, sessionID string) 
 // by subagent_wait is not injected a second time before its deferred ack is
 // committed.
 func (c *ParentCoordinator) UnreadPromptAfter(ctx context.Context, sessionID string, afterSeq int64) (string, int64, error) {
-	return c.UnreadPromptForDelivery(ctx, sessionID, afterSeq, nil)
-}
-
-func (c *ParentCoordinator) UnreadPromptForDelivery(ctx context.Context, sessionID string, afterSeq int64, delivered func(agentmailbox.Message) bool) (string, int64, error) {
-	if c == nil || c.Mailbox == nil {
-		return "", 0, ErrMailboxNotConfigured
-	}
-	if afterSeq < 0 {
-		return "", 0, fmt.Errorf("agentcoord: unread cursor must be non-negative")
-	}
-	messages, err := c.Mailbox.ReadAfter(ctx, sessionID, agentmailbox.ConsumerParent, afterSeq, agentmailbox.DefaultReadLimit)
+	messages, err := c.unreadAfter(ctx, sessionID, afterSeq)
 	if err != nil {
 		return "", 0, err
 	}
-	text, seq := (ParentSnapshot{Unread: messages}).renderWindow(delivered)
+	text, seq := (ParentSnapshot{Unread: messages}).RenderWindow()
 	return text, seq, nil
 }
 
-func mailboxResultPreview(message agentmailbox.Message) (string, bool) {
-	const limit = 2000
-	if message.ResultRef != "background_job:"+message.TaskID {
-		return truncateMailboxText(message.ResultBody, limit), false
+func (c *ParentCoordinator) unreadAfter(ctx context.Context, sessionID string, afterSeq int64) ([]agentmailbox.Message, error) {
+	if c == nil || c.Mailbox == nil {
+		return nil, ErrMailboxNotConfigured
 	}
-	// Keep the terminal verdict even when the durable tail itself exceeds
-	// the prompt window. A shorter preview doesn't mutate the stored report.
-	text := strings.Join(strings.Fields(message.ResultBody), " ")
-	runes := []rune(text)
-	if len(runes) > limit {
-		return "…" + string(runes[len(runes)-limit+1:]), true
+	if afterSeq < 0 {
+		return nil, fmt.Errorf("agentcoord: unread cursor must be non-negative")
 	}
-	return text, false
+	return c.Mailbox.ReadAfter(ctx, sessionID, agentmailbox.ConsumerParent, afterSeq, agentmailbox.DefaultReadLimit)
 }
 
 func truncateMailboxText(value string, limit int) string {

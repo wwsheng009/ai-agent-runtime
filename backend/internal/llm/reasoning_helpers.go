@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -536,6 +537,12 @@ func projectRuntimeMessage(msg types.Message, protocol, providerHint, modelHint,
 	}
 	toolCalls := EncodeRuntimeToolCalls(msg.ToolCalls)
 	role := instructionLayerWireRole(msg, protocol)
+	standalone := types.InstructionSourceOf(msg) == types.InstructionSourceBackgroundJob ||
+		metadata.GetBool(types.MetaMailboxAppendOnly, false)
+	if role == "user" && standalone &&
+		(strings.EqualFold(protocol, "anthropic") || strings.EqualFold(protocol, "gemini")) {
+		return map[string]any{"role": role, "content": msg.Content, adapter.AppendOnlyMessageKey: true}
+	}
 	return buildProtocolMessageMap(role, msg.Content, msg.ContentParts, toolCalls, msg.ToolCallID, reasoning, protocol, providerHint, modelHint, replayScope, metadata)
 }
 
@@ -559,6 +566,11 @@ func instructionLayerWireRole(msg types.Message, protocol string) string {
 	case "codex":
 		return "developer"
 	default:
+		// Some OpenAI-compatible gateways hoist every system message into
+		// the prefix. A runtime status is data, not a new system policy.
+		if types.InstructionSourceOf(msg) == types.InstructionSourceBackgroundJob {
+			return "user"
+		}
 		return "system"
 	}
 }
@@ -880,19 +892,20 @@ func lastAnthropicDialogueMessageIndex(messages []map[string]interface{}) int {
 	return -1
 }
 
-// enforceAnthropicMessageAlternation merges consecutive same-role messages
-// so that the Anthropic API receives strictly alternating user/assistant turns.
+// Merge ordinary consecutive messages but keep runtime updates on their own
+// boundary. Folding into an already-sent tool_result changes the cache prefix.
 func enforceAnthropicMessageAlternation(messages []map[string]interface{}) []map[string]interface{} {
-	if len(messages) <= 1 {
-		return messages
-	}
-
 	result := make([]map[string]interface{}, 0, len(messages))
+	previousStandalone := false
 	for _, msg := range messages {
 		role, _ := msg["role"].(string)
 		role = strings.ToLower(strings.TrimSpace(role))
-
-		if len(result) > 0 {
+		standalone := msg[adapter.AppendOnlyMessageKey] == true
+		if standalone {
+			// The user map was cloned in sanitizeAnthropicProtocolMessages.
+			delete(msg, adapter.AppendOnlyMessageKey)
+		}
+		if len(result) > 0 && !standalone && !previousStandalone {
 			last := result[len(result)-1]
 			lastRole, _ := last["role"].(string)
 			lastRole = strings.ToLower(strings.TrimSpace(lastRole))
@@ -904,6 +917,7 @@ func enforceAnthropicMessageAlternation(messages []map[string]interface{}) []map
 			}
 		}
 		result = append(result, msg)
+		previousStandalone = standalone
 	}
 	return result
 }

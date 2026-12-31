@@ -537,6 +537,12 @@ func (m *Manager) waitInteractive(ctx context.Context, managed *managedJob, sess
 // output produced since the previous exchange. The returned NextOffset is the
 // single authoritative cursor the caller passes to task_output next.
 func (m *Manager) WriteStdin(ctx context.Context, jobID, input string, yieldMs int) (*TerminalReadResult, error) {
+	return m.ExchangeStdin(ctx, jobID, input, yieldMs, false)
+}
+
+// ExchangeStdin owns both the write and optional EOF. Closing after a normal
+// exchange would return the pre-EOF snapshot and miss the final output.
+func (m *Manager) ExchangeStdin(ctx context.Context, jobID, input string, yieldMs int, closeStdin bool) (*TerminalReadResult, error) {
 	if m == nil {
 		return nil, fmt.Errorf("background manager is nil")
 	}
@@ -577,31 +583,38 @@ func (m *Manager) WriteStdin(ctx context.Context, jobID, input string, yieldMs i
 	}
 
 	started := time.Now()
+	if closeStdin {
+		// CloseTerminal waits for the process and output writers before
+		// releasing the handle. Keep sess to drain the same byte stream.
+		if _, err := m.CloseTerminal(ctx, jobID); err != nil {
+			return nil, err
+		}
+	}
 	waitMs := clampTerminalYield(yieldMs, input == "")
 	deadline := started.Add(time.Duration(waitMs) * time.Millisecond)
 	finish := func(out string, offset, next int64, condition string) *TerminalReadResult {
+		sess.setOffset(next)
 		result := sess.result(out, offset, next, condition, time.Since(started))
 		m.attachTerminalMetrics(result, sess)
 		return result
 	}
 	for {
 		cur := sess.currentOffset()
+		// Observe exit before reading: a terminal receipt must include all
+		// bytes written before the exit was published.
+		exited := sess.hasExited()
 		out, next := sess.job.output.Read(cur, 0)
+		if exited && (closeStdin || out == "") {
+			return finish(out, cur, next, "exit"), nil
+		}
 		if out != "" {
-			sess.setOffset(next)
 			return finish(out, cur, next, "output"), nil
 		}
-		if sess.hasExited() {
-			sess.setOffset(next)
-			return finish("", cur, next, "exit"), nil
-		}
-		if time.Now().After(deadline) {
-			sess.setOffset(next)
+		if closeStdin || time.Now().After(deadline) {
 			return finish("", cur, next, "timeout"), nil
 		}
 		select {
 		case <-ctx.Done():
-			sess.setOffset(next)
 			return finish("", cur, next, "timeout"), nil
 		case <-time.After(terminalPollInterval):
 		}

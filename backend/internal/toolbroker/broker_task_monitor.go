@@ -61,7 +61,7 @@ func (b *Broker) monitorBackgroundTask(ctx context.Context, resolvedJobID, displ
 		cancelled := b.Background.CancelJobMonitors(resolvedJobID)
 		metadata := map[string]interface{}{
 			toolresult.MetadataKey: toolresult.KindStructured,
-			"job_id":               displayJobID,
+			"job_id":               resolvedJobID,
 			"job_alias":            displayJobID,
 			"cancelled_monitors":   cancelled,
 			"scheduled":            false,
@@ -82,7 +82,7 @@ func (b *Broker) monitorBackgroundTask(ctx context.Context, resolvedJobID, displ
 	info, monitorErr := b.Background.ScheduleMonitor(resolvedJobID, options)
 	metadata := map[string]interface{}{
 		toolresult.MetadataKey: toolresult.KindStructured,
-		"job_id":               displayJobID,
+		"job_id":               resolvedJobID,
 		"job_alias":            displayJobID,
 	}
 	if monitorErr != nil {

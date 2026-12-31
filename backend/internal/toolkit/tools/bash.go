@@ -491,7 +491,7 @@ func (b *BashTool) executeJobFirst(ctx context.Context, jobRuntime ShellJobRunti
 		delivery := " Read the result with job_output."
 		if execution.Required {
 			metadata["finalization_policy"] = "required"
-			delivery = fmt.Sprintf(" The mailbox will deliver the result automatically. After %s in background the turn may resume with a progress notice instead; the command is not killed. Do not restart it.", background.PromotedShellWaitBudget)
+			delivery = fmt.Sprintf(" Status updates arrive automatically; read output with job_output. After %s in background the turn may resume with a progress notice instead; the command is not killed. Do not restart it.", background.PromotedShellWaitBudget)
 		}
 		header := fmt.Sprintf("Command still running after %s; moved to background job %s.%s\n\n",
 			timeout, execution.JobID, delivery)

@@ -11,6 +11,9 @@ import "strings"
 const (
 	MetaInstructionScope  = "instruction_scope"
 	MetaInstructionSource = "instruction_source"
+	// Persist the boundary on new mailbox rows only. Older transcripts must
+	// retain their original same-role merging behavior on replay.
+	MetaMailboxAppendOnly = "mailbox_append_only"
 
 	InstructionScopeSession = "session"
 	InstructionScopeTurn    = "turn"
@@ -18,6 +21,7 @@ const (
 	InstructionSourceSkillsCatalog     = "skills_catalog"
 	InstructionSourceSkillInstructions = "skill_instructions"
 	InstructionSourceProgramGuide      = "program_guide"
+	InstructionSourceBackgroundJob     = "background_job"
 	// InstructionSourceSkillDependencies 承载"技能声明的工具/依赖不可用"的
 	// 回合提示（Q11，不阻断、不安装）。
 	InstructionSourceSkillDependencies = "skill_dependencies"

@@ -6,6 +6,20 @@ import (
 	"unicode/utf8"
 )
 
+// MarshalJSON keeps zero-duration waits explicit on job_output receipts without
+// adding wait fields to plain REST and remote reads. FitOutputPage measures the
+// same representation that the model receives.
+func (p TaskOutputResult) MarshalJSON() ([]byte, error) {
+	type page TaskOutputResult
+	if p.WaitCondition == "" {
+		return json.Marshal(page(p))
+	}
+	return json.Marshal(struct {
+		page
+		WaitedMs int64 `json:"waited_ms"`
+	}{page(p), p.WaitedMs})
+}
+
 // CompleteOutput bounds a text page without changing the raw byte API of
 // Manager.ReadOutput. A writer may have stopped halfway through a rune even
 // at the current EOF. Leave that suffix for the next read from the same job.
@@ -17,6 +31,10 @@ func (p *TaskOutputResult) CompleteOutput(limit int) {
 			p.Output = p.Output[1:]
 			start++
 		}
+		// For text consumers the first recoverable byte is the rune
+		// boundary, not the raw ring boundary. Otherwise the receipt looks
+		// like a random seek, even on every retry from offset zero.
+		p.OutputBaseOffset = start
 	}
 	end := len(p.Output)
 	if limit > 0 && limit < end {

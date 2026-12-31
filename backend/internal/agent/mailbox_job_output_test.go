@@ -15,6 +15,118 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func TestJobReceiptsUseSameIdentityForHistoryAndLiveEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		meta         map[string]any
+	}{
+		{"shell", "running", map[string]any{"job_status": "running", "promoted": true}},
+		{"job_start", "pending", map[string]any{"status": "pending"}},
+		{"job_input", "completed", map[string]any{"status": "completed", "job_exit_code": 2}},
+		{"job_output", "completed", map[string]any{"status": "completed", "job_exit_code": 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.meta["job_id"], tc.meta["job_alias"] = "job_real", "job_ref_1"
+			result := toolExecutionResult{
+				Call: types.ToolCall{ID: "call", Name: tc.name}, Metadata: tc.meta,
+				Envelope: &output.Envelope{ToolName: tc.name}, Output: "receipt",
+			}
+			payload := toolCompletedEventPayload(result, 1, "", nil)
+			history := toolResultsToPayloads([]toolExecutionResult{result}, "")[0].Metadata
+			require.Equal(t, "job_real", history["job_id"])
+			require.Equal(t, history["job_id"], payload["job_id"])
+			require.Equal(t, tc.status, payload["job_status"])
+			for _, key := range []string{"promoted", "job_exit_code"} {
+				require.Equal(t, tc.meta[key], history[key])
+				require.Equal(t, tc.meta[key], payload[key])
+			}
+		})
+	}
+}
+
+func TestMailboxJobOutputEvictionInsideRune(t *testing.T) {
+	report := agentmailbox.Message{
+		TaskID: "job_1", Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted,
+		ResultRef: "background_job:job_1",
+	}
+	// A memory-only job retained the last two bytes of 中 followed by "ok".
+	// The bytes before "ok" cannot be recovered by retrying offset zero.
+	exit := 0
+	page := background.TaskOutputResult{
+		JobID: report.TaskID, Status: "completed", ExitCode: &exit,
+		Output: "中ok"[1:], OutputBaseOffset: 1, NextOffset: 5, TotalOutputBytes: 5,
+	}
+	body, err := page.FitOutputPage(0, 1024)
+	require.NoError(t, err)
+	require.Equal(t, "ok", page.Output)
+	msg := types.Message{Role: "tool", ToolCallID: "read", Content: string(body),
+		Metadata: types.Metadata{"job_output_id": report.TaskID, "job_output_start": 0}}
+	history := []types.Message{msg}
+	require.True(t, jobTranscriptView(report, history, history).Delivered)
+	msg.Metadata["job_output_start"] = 4
+	require.False(t, jobTranscriptView(report, history, history).Delivered)
+}
+
+func TestMailboxPromotedShellAndOutputPagesCoverOneContiguousResult(t *testing.T) {
+	report := agentmailbox.Message{
+		TaskID: "job_1", Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted,
+		ResultRef: "background_job:job_1", ResultBody: "first\nsecond\nlast",
+	}
+	start := types.Message{
+		Role: "tool", ToolCallID: "shell", Content: "first\n",
+		Metadata: types.Metadata{"job_id": report.TaskID, "next_offset": 6, "promoted": true},
+	}
+	page := func(id string, offset int, text string) types.Message {
+		call := types.ToolCall{ID: id, Name: "job_output", Args: map[string]any{"offset": offset}}
+		exit := 0
+		outputPage := background.TaskOutputResult{
+			JobID: "job_ref_1", Status: "completed", Output: text, ExitCode: &exit,
+			NextOffset: int64(offset + len(text)), TotalOutputBytes: int64(len(report.ResultBody)),
+		}
+		payload := toolResultsToPayloads([]toolExecutionResult{{
+			Call: call, Output: outputPage, Metadata: map[string]any{"job_id": report.TaskID},
+			Envelope: &output.Envelope{ToolName: call.Name},
+		}}, "")[0]
+		return types.Message{Role: "tool", ToolCallID: id, Content: payload.Content, Metadata: payload.Metadata}
+	}
+	middle, end := page("middle", 6, "second\n"), page("end", 13, "last")
+	history := []types.Message{start, middle, end}
+	gap := jobTranscriptView(report, history, []types.Message{start, end})
+	require.False(t, gap.Delivered)
+	require.Equal(t, int64(6), gap.Offset)
+	partial := jobTranscriptView(report, history, history[:2])
+	require.False(t, partial.Delivered)
+	require.Equal(t, int64(13), partial.Offset)
+	complete := jobTranscriptView(report, history, history)
+	require.Equal(t, "job_ref_1", complete.Handle)
+	require.True(t, complete.Delivered)
+	final := []types.Message{start, page("tail", 6, "second\nlast")}
+	require.True(t, jobTranscriptView(report, final, final).Delivered)
+	all := []types.Message{page("all", 0, report.ResultBody)}
+	require.True(t, jobTranscriptView(report, all, all).Delivered)
+	empty := []types.Message{start, middle, page("eof", len(report.ResultBody), "")}
+	require.False(t, jobTranscriptView(report, empty, empty).Delivered)
+
+	// An interactive exchange can supply all bytes, but only job_output
+	// confirms the settled exit. Never count the exchange after compaction.
+	call := types.ToolCall{ID: "input", Name: "job_input"}
+	payload := toolResultsToPayloads([]toolExecutionResult{{
+		Call: call, Envelope: &output.Envelope{ToolName: call.Name},
+		Metadata: map[string]any{"job_id": report.TaskID, "status": "completed"},
+		Output: map[string]any{
+			"job_id": "job_ref_1", "status": "completed", "exit_code": 0,
+			"output": report.ResultBody, "next_offset": len(report.ResultBody), "total_output_bytes": len(report.ResultBody),
+		},
+	}}, "")[0]
+	input := types.Message{Role: "tool", ToolCallID: call.ID, Content: payload.Content, Metadata: payload.Metadata}
+	interactive := []types.Message{input, empty[2]}
+	exchange := jobTranscriptView(report, interactive[:1], interactive[:1])
+	require.EqualValues(t, len(report.ResultBody), exchange.Offset)
+	require.False(t, exchange.Delivered)
+	require.False(t, jobTranscriptView(report, interactive, interactive[1:]).Delivered)
+	require.True(t, jobTranscriptView(report, interactive, interactive).Delivered)
+}
+
 func TestInjectMailboxJobOutputDelivery(t *testing.T) {
 	for _, scenario := range []string{"full", "partial", "repeated_prefix", "other_job", "running", "compacted", "mixed", "commit_error"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -87,10 +199,25 @@ func TestInjectMailboxJobOutputDelivery(t *testing.T) {
 			case "full":
 				require.Len(t, builder.Messages(), 1)
 			case "mixed":
+				require.Len(t, builder.history, 2)
 				require.Contains(t, builder.history[1].Content, "other report")
 				require.NotContains(t, builder.history[1].Content, "full output")
 			default:
-				require.Contains(t, builder.history[1].Content, "full output")
+				state := builder.history[1]
+				require.Equal(t, "developer", state.Role)
+				require.Empty(t, types.ConversationRole(state))
+				require.Equal(t, types.InstructionSourceBackgroundJob, types.InstructionSourceOf(state))
+				require.NotContains(t, state.Content, "full output")
+				require.NotContains(t, state.Content, "[Child mailbox]")
+				require.Contains(t, state.Content, "status=completed")
+				switch scenario {
+				case "repeated_prefix":
+					require.Contains(t, state.Content, "job_output job_id=job_ref_1 offset=12")
+				case "other_job", "compacted":
+					require.Contains(t, state.Content, "job_output job_id=job_1 offset=0")
+				default:
+					require.Contains(t, state.Content, "job_output job_id=job_ref_1 offset=0")
+				}
 			}
 		})
 	}

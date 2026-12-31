@@ -75,6 +75,16 @@ func toolCompletedEventPayload(result toolExecutionResult, step int, traceID str
 		payload["summary"] = strings.Join(summaryLines, "\n")
 		payload["summary_lines"] = append([]string(nil), summaryLines...)
 	}
+	if receipt := result.withJobOutputReceipt(nil); receipt != nil {
+		payload["job_id"] = receipt["job_id"]
+		payload["job_status"] = receipt.GetString("job_status", receipt.GetString("status", ""))
+		if code, ok := receipt["job_exit_code"]; ok {
+			payload["job_exit_code"] = code
+		}
+		if receipt.GetBool("promoted", false) {
+			payload["promoted"] = true
+		}
+	}
 	if output := editingToolRenderOutput(result); output != "" {
 		payload["render_output"] = output
 		payload["render_output_format"] = "markdown"

@@ -383,7 +383,7 @@ func (h *Handler) WriteBackgroundJobInput(w http.ResponseWriter, r *http.Request
 		input = payload.Input
 	}
 
-	exchange, err := manager.WriteStdin(r.Context(), jobID, input, payload.YieldTimeMs)
+	exchange, err := manager.ExchangeStdin(r.Context(), jobID, input, payload.YieldTimeMs, payload.CloseStdin)
 	if err != nil {
 		switch {
 		case stderrors.Is(err, background.ErrNotInteractive),
@@ -395,10 +395,6 @@ func (h *Handler) WriteBackgroundJobInput(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
-	if payload.CloseStdin {
-		_, _ = manager.CloseTerminal(r.Context(), jobID)
-	}
-
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"exchange": exchange,
 	})

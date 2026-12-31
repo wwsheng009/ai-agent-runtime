@@ -29,6 +29,7 @@ type Decision struct {
 	Attention           []string      `json:"attention_task_ids,omitempty"`
 	PendingJobs         []RequiredJob `json:"-"`
 	shellNotices        []agentmailbox.Message
+	jobReports          []agentmailbox.Message
 }
 
 // TurnInput is the snapshot used by the pure turn-finalization decision.
@@ -150,6 +151,13 @@ func (g *Gate) decideWithJobs(ctx context.Context, parentSessionID, turnID strin
 	})
 	decision.ResolvedInteraction = len(decision.Attention) == 0 && interactionsCleared(turnID, alerts, latest)
 	waits.annotate(&decision, consumedSeq)
+	if decision.Finalize {
+		for _, job := range jobs {
+			if report := latest[job.ID]; report.Kind == agentmailbox.KindTerminal && isJobReport(report) {
+				decision.jobReports = append(decision.jobReports, report)
+			}
+		}
+	}
 	return decision, nil
 }
 

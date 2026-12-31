@@ -238,6 +238,11 @@ func buildLiveToolEventPayload(eventType llm.StreamEventType, rowID, toolName st
 	if errMessage := payloadStringValue(source, "error"); errMessage != "" {
 		metadata["error"] = errMessage
 	}
+	for _, key := range []string{"job_id", "job_status", "job_exit_code", "promoted"} {
+		if value, ok := source[key]; ok {
+			metadata[key] = value
+		}
+	}
 
 	// 实时帧只带请求侧预览（arg_preview）与定位字段；完整 arguments/output 由
 	// 回合末尾巴的 tool_end 覆盖（前端按 id upsert 合并）。

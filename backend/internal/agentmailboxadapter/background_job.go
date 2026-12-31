@@ -34,12 +34,6 @@ func DeliverBackgroundJobReport(ctx context.Context, store agentmailbox.Store, m
 	return agentmailbox.EnqueueOrAppend(ctx, store, report)
 }
 
-// BackgroundJobReport builds the single model-facing terminal report for a
-// required background job. Background jobs no longer produce supervision
-// notifications: the mailbox is their only parent-facing completion channel.
-//
-// output is the already-bounded tail read by the host; an empty output is valid
-// (a silent command) and must not turn a successful job into a failed one.
 func BackgroundJobReport(job background.Job, output string) (agentmailbox.Message, bool, error) {
 	kind, status, ok := backgroundJobMessageStatus(job.Status)
 	if !ok {
@@ -191,10 +185,8 @@ func JobOutputCoversReport(output background.TaskOutputResult, report agentmailb
 	if output.JobID == "" || (status == agentmailbox.StatusCompleted && output.ExitCode == nil) {
 		return false
 	}
-	// Repeated progress lines can match the terminal tail on an earlier page.
-	// Only suppress the mailbox copy if the transcript reached that tail.
-	if output.NextOffset < output.TotalOutputBytes {
-		return false
+	if output.TotalOutputBytes > 0 {
+		return output.NextOffset == output.TotalOutputBytes
 	}
 	return report.ResultBody == "" || strings.HasSuffix(strings.TrimSpace(output.Output), report.ResultBody)
 }

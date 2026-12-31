@@ -8,6 +8,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	toolcoreoutput "github.com/wwsheng009/ai-agent-runtime/internal/toolcore/output"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 )
 
 const (
@@ -30,6 +31,44 @@ const (
 func fitJobOutputPage(page *TaskOutputResult, limit int) error {
 	_, err := page.FitOutputPage(limit, jobOutputBudget)
 	return err
+}
+
+// WriteStdin returns the entire exchange. Only expose a complete JSON page
+// and point job_output at the first byte not actually shown to the model.
+func jobInputResult(handle string, exchange *background.TerminalReadResult) (map[string]any, map[string]any, error) {
+	page := TaskOutputResult{
+		JobID: handle, Status: exchange.Status, Output: exchange.Output,
+		NextOffset: exchange.NextOffset, TotalOutputBytes: exchange.NextOffset,
+		ExitCode: exchange.ExitCode, WaitCondition: exchange.WaitCondition, WaitedMs: exchange.WaitedMs,
+	}
+	if start := exchange.NextOffset - int64(len(exchange.Output)); start > exchange.Offset {
+		page.OutputBaseOffset = start // ring eviction, not an intentional seek
+	}
+	// Reserve space for the exchange-only fields (including explicit nulls).
+	if _, err := page.FitOutputPage(jobOutputPageBytes, jobOutputPageBytes); err != nil {
+		return nil, nil, err
+	}
+	body := map[string]any{
+		"job_id": handle, "status": page.Status, "output": page.Output,
+		"next_offset": page.NextOffset, "total_output_bytes": page.TotalOutputBytes,
+		"output_base_offset": page.OutputBaseOffset, "exit_code": page.ExitCode,
+		"wait_condition": page.WaitCondition, "waited_ms": page.WaitedMs, "exited": exchange.Exited,
+	}
+	if page.NextOffset < page.TotalOutputBytes {
+		body["next_action"] = "Read remaining output with job_output at next_offset before sending more input."
+	}
+	meta := map[string]any{
+		toolresult.MetadataKey:                     toolresult.KindStructured,
+		toolresult.MetadataModelVisibleBudgetKey:   jobOutputBudget,
+		toolresult.MetadataSkipRenderTruncationKey: true,
+		"job_id": exchange.JobID, "job_alias": handle, "status": page.Status,
+		"job_output_start": exchange.Offset, "next_offset": page.NextOffset,
+		"wait_condition": page.WaitCondition, "waited_ms": page.WaitedMs, "exited": exchange.Exited,
+	}
+	if page.ExitCode != nil {
+		meta["job_exit_code"] = *page.ExitCode
+	}
+	return body, meta, nil
 }
 
 // wait 条件：调用方据此知道「为什么返回」，无需再猜是否该继续等。

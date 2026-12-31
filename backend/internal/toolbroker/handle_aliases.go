@@ -234,6 +234,33 @@ func isRenderedPlaceholderReference(reference string) bool {
 	}
 }
 
+// jobHandle only advertises aliases that can be resolved in this session.
+// The registry is normalized at load time, not once per listed job.
+func (r *handleAliasRegistry) jobHandle(actual string) string {
+	if r != nil {
+		if alias := r.Jobs.ActualToAlias[actual]; alias != "" && r.Jobs.AliasToActual[alias] == actual {
+			return alias
+		}
+	}
+	return actual
+}
+
+// resolveJob returns both the manager ID and a reusable model handle.
+func (r *handleAliasRegistry) resolveJob(reference string) (string, string, error) {
+	var jobs *handleAliasSet
+	if r != nil {
+		jobs = &r.Jobs
+	}
+	actual, alias, err := jobs.resolve(reference, backgroundJobAliasPrefix, "background job")
+	if err != nil {
+		return "", "", err
+	}
+	if alias == reference {
+		return actual, alias, nil
+	}
+	return actual, r.jobHandle(actual), nil
+}
+
 func (s *handleAliasSet) aliasFor(actual string) string {
 	if s == nil {
 		return strings.TrimSpace(actual)

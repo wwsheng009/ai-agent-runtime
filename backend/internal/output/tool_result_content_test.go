@@ -1,6 +1,7 @@
 package output
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -83,7 +84,8 @@ func TestRenderToolResultContentForModel_TaskOutputPreservesRawStructuredOutput(
 		ToolName: "job_output",
 		Summary:  "Parsed JSON object with 5 keys.",
 		Metadata: map[string]interface{}{
-			toolresult.MetadataKey: toolresult.KindStructured,
+			toolresult.MetadataKey:    toolresult.KindStructured,
+			"model_summary_preferred": true,
 		},
 	}
 	content := map[string]interface{}{
@@ -113,6 +115,41 @@ func TestRenderToolResultContentForModel_TaskOutputPreservesRawStructuredOutput(
 	}
 	if !strings.Contains(got, `"status": "completed"`) {
 		t.Fatalf("expected status in raw output, got %q", got)
+	}
+}
+
+func TestRenderToolResultContentForModel_JobListFitsFullPage(t *testing.T) {
+	const budget = 32 * 1024
+	jobs := make([]map[string]any, 200)
+	for i := range jobs {
+		jobs[i] = map[string]any{
+			"id": fmt.Sprintf("job_%032x", i), "status": "completed", "exit_code": i % 2,
+			"session_id": strings.Repeat("s", 100), "command": "private command",
+			"cwd": "private directory", "message": "private text",
+		}
+	}
+	content := map[string]any{"jobs": jobs, "count": len(jobs)}
+	envelope := &Envelope{ToolName: "job_list", Summary: "Generic summary", Metadata: map[string]any{
+		toolresult.MetadataModelVisibleBudgetKey: budget, "model_summary_preferred": true,
+	}}
+	body := RenderToolResultContentForModel(content, "", envelope)
+	if len(body) > budget || strings.Contains(body, "private") {
+		t.Fatalf("expected compact job rows without command details, got %d bytes", len(body))
+	}
+	var visible struct {
+		Count int
+		Jobs  []struct {
+			ID       string
+			ExitCode *int `json:"exit_code"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &visible); err != nil || visible.Count != len(jobs) || len(visible.Jobs) != len(jobs) {
+		t.Fatalf("incomplete model-visible list: rows=%d err=%v", len(visible.Jobs), err)
+	}
+	for i, row := range visible.Jobs {
+		if row.ID != jobs[i]["id"] || row.ExitCode == nil || *row.ExitCode != i%2 {
+			t.Fatalf("lost handle or exit code at row %d", i)
+		}
 	}
 }
 

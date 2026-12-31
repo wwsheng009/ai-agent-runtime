@@ -137,7 +137,8 @@ func TestLocalMailboxPromotedShellGatesUntilReportConsumed(t *testing.T) {
 	require.False(t, decision.Finalize)
 	require.Eventually(t, func() bool {
 		body, seq, err := coordinator.UnreadPrompt(ctx, "parent-1")
-		return err == nil && seq == 1 && strings.Contains(body, "result: promoted-shell")
+		return err == nil && seq == 1 && strings.Contains(body, "job_output job_id="+result.JobID) &&
+			!strings.Contains(body, "promoted-shell") && !strings.Contains(body, "[Child mailbox]")
 	}, 15*time.Second, 25*time.Millisecond)
 	host.replayLocalRequiredBackgroundReports(ctx, manager)
 	decision, err = coordinator.TurnDecision(ctx, "parent-1", "turn-1")

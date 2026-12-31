@@ -172,6 +172,36 @@ func (s *mailboxEventsSurfaceStub) Wait(_ context.Context, args WaitAgentArgs) (
 	}, nil
 }
 
+func TestParentMailboxWaitAndPreviewKeepJobOutputPrivate(t *testing.T) {
+	ctx := t.Context()
+	box := agentmailbox.NewMemoryStore()
+	parent := agentcoord.NewParentCoordinator(box)
+	report, _, err := box.Append(ctx, agentmailbox.Message{
+		MessageID: "mail", ParentSessionID: "parent", TaskID: "job_1",
+		Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted,
+		Summary: "private command", ResultBody: "private stdout", DisplayName: "private title",
+		ResultRef: "background_job:job_1", Partial: true,
+	})
+	require.NoError(t, err)
+	for _, peek := range []bool{false, true} {
+		result, err := ReadParentMailboxPage(ctx, parent, "parent", WaitAgentArgs{Peek: peek, MailboxPreview: peek})
+		require.NoError(t, err)
+		require.Equal(t, report.Seq, result.LatestSeq)
+		require.Len(t, result.Mailbox.Messages, 1)
+		message := result.Mailbox.Messages[0]
+		require.Contains(t, message.Summary, "job_output job_id=job_1")
+		require.NotContains(t, message.Summary, "private")
+		require.Empty(t, message.DisplayName)
+		require.Empty(t, message.ResultBody)
+		require.False(t, message.Partial)
+		preview := parentMailboxEventItems(*result.Mailbox)
+		require.Empty(t, preview[0].Payload["result_body"])
+	}
+	stored, err := box.ReadAfter(ctx, "parent", agentmailbox.ConsumerParent, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, report, stored[0])
+}
+
 func TestSubagentEventsWithoutTargetReadsAgentMailboxOnly(t *testing.T) {
 	stub := &mailboxEventsSurfaceStub{}
 	broker := &Broker{AgentSessions: stub}
