@@ -525,10 +525,8 @@ func (m *SessionManager) GetHistoryPage(ctx context.Context, sessionID string, b
 	return buildSessionHistoryPage(messages, start+1, total), nil
 }
 
-// ensureHistoryPageIdentities best-effort backfills message_id/turn_id so
-// history API consumers always see stable selectors. Prefer a durable full-
-// session rewrite when any returned message is missing identity; otherwise
-// stamp only the page in memory as a last resort.
+// Backfill legacy selectors without replacing canonical rows, totals or cursors
+// with the model's prompt projection. The two have different sequence spaces.
 func (m *SessionManager) ensureHistoryPageIdentities(ctx context.Context, sessionID string, page *SessionHistoryPage) (*SessionHistoryPage, error) {
 	if page == nil || len(page.Messages) == 0 {
 		return page, nil
@@ -545,35 +543,49 @@ func (m *SessionManager) ensureHistoryPageIdentities(ctx context.Context, sessio
 	}
 
 	if session, err := m.Get(ctx, sessionID); err == nil && session != nil {
-		if session.EnsureMessageIdentities() {
-			_ = m.Update(ctx, session)
-		}
-		total := session.MessageCount()
-		history := session.visibleHistory()
-		if page.FirstSeq > 0 && page.LastSeq >= page.FirstSeq {
-			start := page.FirstSeq - 1
-			end := page.LastSeq
-			if start < 0 {
-				start = 0
+		if aligned := alignedHistoryPageProjection(page, session.visibleHistory()); aligned != nil {
+			changed := session.EnsureMessageIdentities()
+			for i, source := range aligned {
+				row := &page.Messages[i]
+				if types.MessageID(*row) == "" {
+					if row.Metadata == nil {
+						row.Metadata = types.NewMetadata()
+					}
+					row.Metadata.Set(types.MetadataKeyMessageID, types.MessageID(source))
+				}
+				StampMessageTurnID(row, types.TurnID(source))
 			}
-			if end > len(history) {
-				end = len(history)
+			if changed {
+				_ = m.Update(ctx, session)
 			}
-			if start > end {
-				start = end
-			}
-			page.Messages = append([]types.Message(nil), history[start:end]...)
-			page.Total = total
 			return page, nil
 		}
-		// Cursor metadata missing: return full visible history stamped.
-		page.Messages = append([]types.Message(nil), history...)
-		page.Total = total
-		return buildSessionHistoryPage(page.Messages, 1, total), nil
 	}
 
+	// Compacted, deduplicated or unpositioned pages may have no prompt
+	// counterpart. Stamp the page in memory rather than guessing by content.
 	_ = types.EnsureHistoryMessageIdentities(page.Messages)
 	return page, nil
+}
+
+func alignedHistoryPageProjection(page *SessionHistoryPage, history []types.Message) []types.Message {
+	if page.FirstSeq < 1 || page.LastSeq > page.Total || page.LastSeq-page.FirstSeq+1 != len(page.Messages) {
+		return nil
+	}
+	// CLI startup may prepend a system prompt to an imported transcript.
+	if len(history) == page.Total+1 && strings.EqualFold(history[0].Role, "system") {
+		history = history[1:]
+	}
+	if len(history) != page.Total {
+		return nil
+	}
+	window := history[page.FirstSeq-1 : page.LastSeq]
+	for i, row := range page.Messages {
+		if row.ToolCallID != window[i].ToolCallID || !transcriptCommitMessageEqual(row, window[i]) {
+			return nil
+		}
+	}
+	return window
 }
 
 func buildSessionHistoryPage(messages []types.Message, firstSeq, total int) *SessionHistoryPage {

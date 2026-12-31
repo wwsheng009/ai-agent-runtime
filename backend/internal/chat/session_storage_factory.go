@@ -38,6 +38,10 @@ type PersistentSessionStorageConfig struct {
 	ReadPoolSize     int
 	BusyTimeout      time.Duration
 	ImportLegacyJSON bool
+	// WritePromptReferences opts an isolated, fresh SQLite store into v10.
+	// Leave off for shared deployments: older readers expect inline JSON.
+	// Reopening v10 with this off still resolves references but writes inline.
+	WritePromptReferences bool
 	// SessionSnapshotTimeout 限制单次 SnapshotSession/Snapshot 的全程耗时；
 	// 默认 min(BusyTimeout*6, 60s)，负值表示不额外加 deadline（沿用调用方 ctx）。
 	SessionSnapshotTimeout time.Duration

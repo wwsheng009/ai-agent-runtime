@@ -45,6 +45,9 @@ import (
 // v9: independently retry checkpoint and fact delivery after a crash.
 const sqliteSessionSchemaVersion = 9
 
+// v10 is opt-in for fresh stores only. A v9 reader cannot resolve references.
+const sqlitePromptRefVersion = 10
+
 // sqliteSessionSelectColumns is the metadata projection used by session reads.
 // last_activity_at is derived from the newest canonical message instead of
 // sessions.updated_at: the latter is a row-maintenance timestamp (idle sweep,
@@ -62,8 +65,9 @@ const sqliteSessionSelectColumns = `id, user_id, session_generation, state, titl
 	) AS last_activity_at`
 
 type SQLiteSessionStorage struct {
-	db  *sql.DB
-	cfg PersistentSessionStorageConfig
+	db              *sql.DB
+	cfg             PersistentSessionStorageConfig
+	promptRefSchema bool
 
 	// 只读查询连接池（WAL 读并发，见 sqlite_storage_read_pool.go）。
 	// readPoolDegraded=true 表示读池已降级/未启用：所有读回落写池 s.db。
@@ -402,7 +406,7 @@ func (s *SQLiteSessionStorage) SnapshotSession(ctx context.Context, sessionID, d
 	if _, err := connection.ExecContext(ctx, sqliteSessionSnapshotSchema); err != nil {
 		return fmt.Errorf("create sqlite session snapshot schema: %w", err)
 	}
-	if err := copySQLiteSessionSnapshot(ctx, connection, sessionID); err != nil {
+	if err := s.copySQLiteSessionSnapshot(ctx, connection, sessionID); err != nil {
 		return err
 	}
 	if s.snapshotAfterCopyHook != nil {
@@ -486,7 +490,11 @@ func (s *SQLiteSessionStorage) init(ctx context.Context) error {
 	// Fast path: already-migrated DBs only need per-connection PRAGMAs.
 	// Skip durable one-time settings (auto_vacuum / journal_mode / wal limits)
 	// that are already persisted on the database file.
+	if version > sqlitePromptRefVersion {
+		return fmt.Errorf("unsupported sqlite session schema version %d", version)
+	}
 	if version >= sqliteSessionSchemaVersion {
+		s.promptRefSchema = version == sqlitePromptRefVersion
 		if err := s.applyConnectionPRAGMAs(ctx); err != nil {
 			return err
 		}
@@ -495,13 +503,16 @@ func (s *SQLiteSessionStorage) init(ctx context.Context) error {
 	if err := s.applyBootstrapPRAGMAs(ctx); err != nil {
 		return err
 	}
+	fresh := false
+	if version == 0 && s.cfg.WritePromptReferences {
+		if err := s.db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)`).Scan(&fresh); err != nil {
+			return fmt.Errorf("check empty session database: %w", err)
+		}
+	}
 	if err := s.migrateSchema(ctx); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, sqliteSessionSchemaVersion)); err != nil {
-		return fmt.Errorf("set sqlite session schema version: %w", err)
-	}
-	return nil
+	return s.finalizeSessionSchema(ctx, fresh)
 }
 
 func (s *SQLiteSessionStorage) applyConnectionPRAGMAs(ctx context.Context) error {
@@ -865,7 +876,14 @@ CREATE TABLE snapshot.session_prompt_messages (
 );
 `
 
-func copySQLiteSessionSnapshot(ctx context.Context, connection *sql.Conn, sessionID string) error {
+func (s *SQLiteSessionStorage) copySQLiteSessionSnapshot(ctx context.Context, connection *sql.Conn, sessionID string) error {
+	promptSource := `SELECT session_id, position, payload_json, byte_count FROM main.session_prompt_messages WHERE session_id = ?`
+	if s.promptRefSchema {
+		if err := s.preparePromptSnapshot(ctx, connection, sessionID); err != nil {
+			return err
+		}
+		promptSource = `SELECT p.session_id, p.position, ` + resolvedPromptPayload + `, p.byte_count` + resolvedPromptSource
+	}
 	statements := []string{
 		`INSERT INTO snapshot.sessions(
 			id, user_id, state, title, title_source, summary, message_count, head_offset,
@@ -881,9 +899,7 @@ func copySQLiteSessionSnapshot(ctx context.Context, connection *sql.Conn, sessio
 		) SELECT session_id, seq, payload_json, artifact_path, preview_json, role, turn_id,
 		         tool_call_count, tool_result, content_part_count, byte_count, sha256, identity_hash, created_at
 		  FROM main.session_messages WHERE session_id = ?`,
-		`INSERT INTO snapshot.session_prompt_messages(session_id, position, payload_json, byte_count)
-		 SELECT session_id, position, payload_json, byte_count
-		 FROM main.session_prompt_messages WHERE session_id = ?`,
+		`INSERT INTO snapshot.session_prompt_messages(session_id, position, payload_json, byte_count) ` + promptSource,
 	}
 	for _, statement := range statements {
 		if _, err := connection.ExecContext(ctx, statement, sessionID); err != nil {
@@ -1168,7 +1184,7 @@ func (s *SQLiteSessionStorage) createSessionTx(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return err
 	}
-	if err := replacePromptMessagesTx(ctx, tx, session.ID, projection); err != nil {
+	if err := s.replacePromptMessagesTx(ctx, tx, session.ID, count, projection); err != nil {
 		return err
 	}
 	*storedProjection = encodedMessages(projection)
@@ -1268,13 +1284,13 @@ WHERE session_id = ?
 			if err != nil {
 				return err
 			}
-			if err := replacePromptMessagesTx(ctx, tx, session.ID, projection); err != nil {
+			if err := s.replacePromptMessagesTx(ctx, tx, session.ID, count, projection); err != nil {
 				return err
 			}
 			*storedProjection = encodedMessages(projection)
 		} else {
 			transcript := canonicalWriteSource(session)
-			promptRows, prefixMatches, err := loadMatchingPromptRowsTx(ctx, tx, session.ID, transcript.History, promptEncoder)
+			promptRows, prefixMatches, err := s.loadMatchingPromptRowsTx(ctx, tx, session.ID, transcript.History, promptEncoder)
 			if err != nil {
 				return err
 			}
@@ -1309,7 +1325,8 @@ WHERE session_id = ?
 				// The projection grows from its own end: prefixMatches already proved
 				// that promptRows is the stored prefix of the caller's history.
 				for index := currentPromptCount; index < len(session.History); index++ {
-					promptRows, err = s.appendPromptMessageTx(ctx, tx, session.ID, promptRows, session.History[index], promptEncoder)
+					seq := count - len(session.History) + index + 1
+					promptRows, err = s.appendPromptMessageTx(ctx, tx, session.ID, seq, promptRows, session.History[index], promptEncoder)
 					if err != nil {
 						return err
 					}
@@ -1407,7 +1424,7 @@ WHERE session_id = ?
 				if err != nil {
 					return err
 				}
-				if err := replacePromptMessagesTx(ctx, tx, session.ID, projection); err != nil {
+				if err := s.replacePromptMessagesTx(ctx, tx, session.ID, count, projection); err != nil {
 					return err
 				}
 				*storedProjection = encodedMessages(projection)
@@ -2258,6 +2275,23 @@ func duplicateMessageIdentity(previous, current types.Message) bool {
 		canonicalMessageSubstanceOf(previous) == canonicalMessageSubstanceOf(current)
 }
 
+// SQLiteSessionExistsReadOnly probes a history file without creating a store,
+// running migrations, importing JSON or loading the transcript. A match still
+// has to go through SessionManager.Get for normal load and expiration checks.
+func SQLiteSessionExistsReadOnly(ctx context.Context, path, sessionID string) (bool, error) {
+	db, err := sqliteutil.OpenReadOnly(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	tx, err := sqliteutil.BeginReadTx(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	return sessionExistsTx(ctx, tx, sanitizeSessionID(sessionID))
+}
+
 func sessionExistsTx(ctx context.Context, tx *sql.Tx, sessionID string) (bool, error) {
 	var exists int
 	err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id = ?`, sessionID).Scan(&exists)
@@ -2450,7 +2484,7 @@ func (s *SQLiteSessionStorage) Load(ctx context.Context, sessionID string) (*Ses
 	if err != nil {
 		return nil, err
 	}
-	history, err := readPromptMessages(ctx, tx, sessionID)
+	history, err := s.readPromptMessages(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -2556,10 +2590,10 @@ func scanSQLiteSession(row rowScanner) (*Session, error) {
 }
 
 func (s *SQLiteSessionStorage) loadPromptMessages(ctx context.Context, sessionID string) ([]types.Message, error) {
-	return readPromptMessages(ctx, s.readPoolHandle(), sessionID)
+	return s.readPromptMessages(ctx, s.readPoolHandle(), sessionID)
 }
 
-func readPromptMessages(ctx context.Context, db interface {
+func (s *SQLiteSessionStorage) readPromptMessages(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, sessionID string) ([]types.Message, error) {
@@ -2574,10 +2608,17 @@ func readPromptMessages(ctx context.Context, db interface {
 	`, sessionID).Scan(&rowCount); err != nil {
 		return nil, fmt.Errorf("count prompt projection: %w", err)
 	}
-	rows, err := db.QueryContext(ctx, `
-		SELECT payload_json FROM session_prompt_messages
-		WHERE session_id = ? ORDER BY position ASC
-	`, sessionID)
+	history, err := s.decodePromptMessages(ctx, db, sessionID, rowCount)
+	if err != nil {
+		return nil, err
+	}
+	// Only resume collapses legacy duplicate rows. Projection rebuilds must
+	// retain the original positions and multiplicities.
+	return collapseDuplicateMessages(history), nil
+}
+
+func (s *SQLiteSessionStorage) decodePromptMessages(ctx context.Context, db promptQueryer, sessionID string, rowCount int) ([]types.Message, error) {
+	rows, err := s.queryPromptRows(ctx, db, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query prompt projection: %w", err)
 	}
@@ -2590,12 +2631,11 @@ func readPromptMessages(ctx context.Context, db interface {
 		// 实测（大会话 2,146 行 / 11.56 MB）：`var payload []byte` 的逐行拷贝
 		// 在 Scan 阶段产生 325 MB（约 29.7% 的 Load 成本），是整个冷启动
 		// 分配峰值的第三大来源。改 RawBytes 后这部分归零。
-		var payload sql.RawBytes
-		if err := rows.Scan(&payload); err != nil {
+		if err := rows.scan(); err != nil {
 			return nil, fmt.Errorf("scan prompt projection: %w", err)
 		}
 		var message types.Message
-		if err := json.Unmarshal(payload, &message); err != nil {
+		if err := json.Unmarshal(rows.payload, &message); err != nil {
 			return nil, fmt.Errorf("decode prompt projection: %w", err)
 		}
 		history = append(history, message)
@@ -2603,9 +2643,7 @@ func readPromptMessages(ctx context.Context, db interface {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Load is the resume render path: repeats written by the pre-fix append
-	// arithmetic must not be replayed to the user (or to the model).
-	return collapseDuplicateMessages(history), nil
+	return history, nil
 }
 
 // healLegacyTruncatedProjection restores the model-visible history of sessions
@@ -2747,30 +2785,7 @@ func (s *SQLiteSessionStorage) scanCanonicalMessages(rows *sql.Rows) ([]types.Me
 // 问题——"表里现在到底存着什么"。有界重建必须以已存投影为基线，否则压缩摘要
 // （只存在于投影、canonical 里没有）会在重建时被抹掉。
 func (s *SQLiteSessionStorage) loadPromptProjectionMessagesTx(ctx context.Context, tx *sql.Tx, sessionID string) ([]types.Message, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT payload_json FROM session_prompt_messages
-		WHERE session_id = ? ORDER BY position ASC
-	`, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("query stored prompt projection: %w", err)
-	}
-	defer rows.Close()
-	var messages []types.Message
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			return nil, fmt.Errorf("scan stored prompt projection: %w", err)
-		}
-		var message types.Message
-		if err := json.Unmarshal(payload, &message); err != nil {
-			return nil, fmt.Errorf("decode stored prompt projection: %w", err)
-		}
-		messages = append(messages, message)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return messages, nil
+	return s.decodePromptMessages(ctx, tx, sessionID, 0)
 }
 
 // rebuildProjectionFromStoredBaseTx 以**已存的 prompt 投影**为基线，只把 canonical
@@ -3043,41 +3058,36 @@ func applyStoredPromptProjection(session *Session, projection []types.Message) {
 	}
 }
 
-func loadMatchingPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string, history []types.Message, encoder *promptPayloadEncoder) ([]promptProjectionRow, bool, error) {
+func (s *SQLiteSessionStorage) loadMatchingPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string, history []types.Message, encoder *promptPayloadEncoder) ([]promptProjectionRow, bool, error) {
 	if encoder == nil {
 		encoder = newPromptPayloadEncoder()
 	}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT position, payload_json, byte_count FROM session_prompt_messages
-		WHERE session_id = ? ORDER BY position ASC
-	`, sessionID)
+	rows, err := s.queryPromptRows(ctx, tx, sessionID)
 	if err != nil {
 		return nil, false, fmt.Errorf("query current prompt projection: %w", err)
 	}
 	defer rows.Close()
 	result := make([]promptProjectionRow, 0, min(len(history), 16))
 	for rows.Next() {
-		var position, byteCount int
-		var payload []byte
-		if err := rows.Scan(&position, &payload, &byteCount); err != nil {
+		if err := rows.scan(); err != nil {
 			return nil, false, fmt.Errorf("scan current prompt projection: %w", err)
 		}
 		index := len(result)
 		if index >= len(history) {
-			return nil, false, nil
+			return nil, false, rows.verifyRemainingRefs()
 		}
 		incoming, err := encoder.encode(history[index])
 		if err != nil {
 			return nil, false, fmt.Errorf("encode message %d: %w", index, err)
 		}
-		if !bytes.Equal(payload, incoming) {
-			return nil, false, nil
+		if !bytes.Equal(rows.payload, incoming) {
+			return nil, false, rows.verifyRemainingRefs()
 		}
 		result = append(result, promptProjectionRow{
-			position: position,
+			position: rows.position,
 			encoded: encodedSessionMessage{
 				message: history[index],
-				size:    byteCount,
+				size:    rows.size,
 			},
 		})
 	}
@@ -3087,11 +3097,8 @@ func loadMatchingPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string,
 	return result, true, nil
 }
 
-func loadPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string) ([]promptProjectionRow, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT position, payload_json, byte_count FROM session_prompt_messages
-		WHERE session_id = ? ORDER BY position ASC
-	`, sessionID)
+func (s *SQLiteSessionStorage) loadPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string) ([]promptProjectionRow, error) {
+	rows, err := s.queryPromptRows(ctx, tx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query prompt projection rows: %w", err)
 	}
@@ -3099,13 +3106,13 @@ func loadPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string) ([]prom
 	var result []promptProjectionRow
 	for rows.Next() {
 		var row promptProjectionRow
-		if err := rows.Scan(&row.position, &row.encoded.payload, &row.encoded.size); err != nil {
+		if err := rows.scan(); err != nil {
 			return nil, fmt.Errorf("scan prompt projection row: %w", err)
 		}
-		if err := json.Unmarshal(row.encoded.payload, &row.encoded.message); err != nil {
+		if err := json.Unmarshal(rows.payload, &row.encoded.message); err != nil {
 			return nil, fmt.Errorf("decode prompt projection row: %w", err)
 		}
-		row.encoded.payload = nil
+		row.position, row.encoded.size = rows.position, rows.size
 		result = append(result, row)
 	}
 	return result, rows.Err()
@@ -3118,7 +3125,7 @@ func loadPromptRowsTx(ctx context.Context, tx *sql.Tx, sessionID string) ([]prom
 // the model had already seen, and the truncated history could never reach the
 // compaction trigger. Context pressure is resolved by model-driven compaction
 // (see internal/compactruntime), not by this storage layer.
-func (s *SQLiteSessionStorage) appendPromptMessageTx(ctx context.Context, tx *sql.Tx, sessionID string, rows []promptProjectionRow, message types.Message, encoder *promptPayloadEncoder) ([]promptProjectionRow, error) {
+func (s *SQLiteSessionStorage) appendPromptMessageTx(ctx context.Context, tx *sql.Tx, sessionID string, seq int, rows []promptProjectionRow, message types.Message, encoder *promptPayloadEncoder) ([]promptProjectionRow, error) {
 	if encoder == nil {
 		encoder = newPromptPayloadEncoder()
 	}
@@ -3130,10 +3137,8 @@ func (s *SQLiteSessionStorage) appendPromptMessageTx(ctx context.Context, tx *sq
 	if len(rows) > 0 {
 		nextPosition = rows[len(rows)-1].position + 1
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO session_prompt_messages(session_id, position, payload_json, byte_count)
-		VALUES (?, ?, ?, ?)
-	`, sessionID, nextPosition, payload, len(payload)); err != nil {
+	args := s.promptInsertArgs(sessionID, nextPosition, seq, message, payload)
+	if err := checkPromptInsert(tx.ExecContext(ctx, s.promptInsertSQL(), args...)); err != nil {
 		return nil, fmt.Errorf("append prompt projection: %w", err)
 	}
 	return append(rows, promptProjectionRow{
@@ -3142,20 +3147,19 @@ func (s *SQLiteSessionStorage) appendPromptMessageTx(ctx context.Context, tx *sq
 	}), nil
 }
 
-func replacePromptMessagesTx(ctx context.Context, tx *sql.Tx, sessionID string, messages []encodedSessionMessage) error {
+func (s *SQLiteSessionStorage) replacePromptMessagesTx(ctx context.Context, tx *sql.Tx, sessionID string, lastSeq int, messages []encodedSessionMessage) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_prompt_messages WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("clear prompt projection: %w", err)
 	}
-	statement, err := tx.PrepareContext(ctx, `
-		INSERT INTO session_prompt_messages(session_id, position, payload_json, byte_count)
-		VALUES (?, ?, ?, ?)
-	`)
+	statement, err := tx.PrepareContext(ctx, s.promptInsertSQL())
 	if err != nil {
 		return fmt.Errorf("prepare prompt projection insert: %w", err)
 	}
 	defer statement.Close()
 	for index := range messages {
-		if _, err := statement.ExecContext(ctx, sessionID, index, messages[index].payload, messages[index].size); err != nil {
+		seq := lastSeq - len(messages) + index + 1
+		args := s.promptInsertArgs(sessionID, index, seq, messages[index].message, messages[index].payload)
+		if err := checkPromptInsert(statement.ExecContext(ctx, args...)); err != nil {
 			return fmt.Errorf("insert prompt projection message %d: %w", index, err)
 		}
 	}
@@ -3472,7 +3476,7 @@ func (s *SQLiteSessionStorage) AddMessageWithLimit(ctx context.Context, sessionI
 	if err := ensureSessionActiveTx(ctx, tx, sessionID); err != nil {
 		return err
 	}
-	promptRows, err := loadPromptRowsTx(ctx, tx, sessionID)
+	promptRows, err := s.loadPromptRowsTx(ctx, tx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -3482,15 +3486,18 @@ func (s *SQLiteSessionStorage) AddMessageWithLimit(ctx context.Context, sessionI
 	}
 	session.HistoryLoaded = true
 	count := session.CanonicalMessageCount + 1
+	// AddMessage stamps the message and turn IDs. Persist that exact value
+	// on both paths, even if the caller passed a nil metadata map.
+	session.AddMessage(message)
+	message = session.History[len(session.History)-1]
 	if err := s.insertCanonicalMessageTx(ctx, tx, sessionID, count, message); err != nil {
 		return err
 	}
-	session.AddMessage(message)
 	session.Metadata.HistoryRevision++
 	session.CanonicalMessageCount = count
 	session.Metadata.TotalTurns = count
 	_ = maxHistory // Fixed history caps are removed; only compaction may shrink history.
-	projectionRows, projectionErr := s.appendPromptMessageTx(ctx, tx, sessionID, promptRows, message, newPromptPayloadEncoder())
+	projectionRows, projectionErr := s.appendPromptMessageTx(ctx, tx, sessionID, count, promptRows, message, newPromptPayloadEncoder())
 	if projectionErr != nil {
 		return projectionErr
 	}
@@ -4441,14 +4448,15 @@ func (s *SQLiteSessionStorage) ClearMessages(ctx context.Context, sessionID stri
 	if !exists {
 		return ErrSessionNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ?`, sessionID); err != nil {
-		return fmt.Errorf("clear canonical session messages: %w", err)
+	// Avoid materializing referenced payloads just to discard them.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_prompt_messages WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("clear prompt projection: %w", err)
 	}
 	if err := discardCompactIntentsTx(ctx, tx, sessionID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_prompt_messages WHERE session_id = ?`, sessionID); err != nil {
-		return fmt.Errorf("clear prompt projection: %w", err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("clear canonical session messages: %w", err)
 	}
 	session, err := loadSQLiteSessionMetadataTx(ctx, tx, sessionID)
 	if err != nil {
@@ -4867,7 +4875,7 @@ func (s *SQLiteSessionStorage) importLegacyJSONFile(ctx context.Context, path, s
 	if err != nil {
 		return err
 	}
-	if err := replacePromptMessagesTx(ctx, tx, sessionID, projection); err != nil {
+	if err := s.replacePromptMessagesTx(ctx, tx, sessionID, messageCount, projection); err != nil {
 		return err
 	}
 	if err := s.upsertSessionMetadataTx(ctx, tx, session, messageCount); err != nil {
