@@ -54,7 +54,7 @@ export type MessageSegment =
       content: string;
       tone?: "info" | "warning" | "success";
       /** 本地断流提示，权威回复恢复后可单独移除。 */
-      source?: "stream-error";
+      source?: "stream-error" | "user-stop";
     }
   | {
       type: "image";

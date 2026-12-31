@@ -2,10 +2,11 @@
 // 本文件承载「历史投影 ↔ 既有实时消息」的段落合并/匹配辅助，以及回合收尾后的
 // 尾部孤儿占位吸收（见 absorbTrailingOrphanTurnTailIntoHistory）。
 
-import { type ChatMessage, type MessageSegment } from "@/data/mock";
+import { type ChatMessage, type MessageSegment, type Thread } from "@/data/mock";
 // barrel（@/lib/chat-view/index）未导出 visible-text 的这两个判定，直接按子模块导入。
 import { answerTextOf, hasVisibleText } from "@/lib/chat-view/visible-text";
 
+import type { HistoryMessageMapping } from "./history-units";
 import { withToolJob } from "./jobs";
 import { mergeUniqueStrings } from "./shared";
 
@@ -63,33 +64,79 @@ export function getFinalTextContent(message: ChatMessage): string {
   return "";
 }
 
-/** 回合接近度：数字型 turn_id 按数值、其余按字典序；仅用于在候选间消歧。 */
-function getHistoryTurnIdRecency(turnId: string): number | string | null {
-  const trimmed = turnId.trim();
-  if (!trimmed) {
-    return null;
+// 旧版可能已经把错误移到了尾部，原位置不再可信。直连请求在提交时由
+// upsertArtifact 按新→旧插入；只有两次请求都还驻留时才用它们限定先后。
+// 只读 id，不解析请求正文，也不依赖流式事件或回复的完成顺序。
+function indexNextSubmittedQuestions(
+  artifacts: Thread["artifacts"],
+  questions: ReadonlyMap<string, number>,
+) {
+  const nextByTurn = new Map<string, number>();
+  let next: number | undefined;
+  for (const { id } of artifacts) {
+    const turn = /^turn-(.+)-agent-chat-request$/.exec(id)?.[1];
+    if (!turn) continue;
+    if (next !== undefined) nextByTurn.set(turn, next);
+    next = questions.get(turn) ?? next;
   }
-  return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+  return nextByTurn;
 }
 
-export function isCloserTurnCandidate(candidate: ChatMessage, best: ChatMessage): boolean {
-  const candidateTurnId = candidate.runtimeTurnId?.trim() ?? "";
-  const bestTurnId = best.runtimeTurnId?.trim() ?? "";
-  if (!candidateTurnId || !bestTurnId) {
-    return false;
+/** 保持历史行序，把未落盘的中断/在途消息放回本地时间线对应的间隙。 */
+export function mergeHistoryTimeline(
+  { messages: existing, artifacts }: Thread,
+  page: readonly HistoryMessageMapping[],
+): ChatMessage[] {
+  const pageIndex = new Map<string, number>();
+  const questionIndex = new Map<string, number>();
+  page.forEach(({ message, matchedMessageId }, index) => {
+    // 同步会用持久化 id 替换草稿 id；两个 id 都能定位同一行。
+    pageIndex.set(message.id, index);
+    if (matchedMessageId) pageIndex.set(matchedMessageId, index);
+    if (message.role === "user" && message.runtimeTurnId) {
+      questionIndex.set(message.runtimeTurnId, index);
+    }
+  });
+
+  // 已经翻出的更早一页原样保留，不再从前缀中重复提取中断消息。
+  const firstMatch = existing.findIndex((message) => pageIndex.has(message.id));
+  const prefixLength =
+    firstMatch > 0 && pageIndex.get(existing[firstMatch].id) === 0 ? firstMatch : 0;
+  const gaps = new Map<number, ChatMessage[]>();
+  let nextSubmitted: Map<string, number> | undefined;
+  let before = page.length;
+  for (let i = existing.length - 1; i >= prefixLength; i--) {
+    const message = existing[i];
+    const index = pageIndex.get(message.id);
+    if (index !== undefined) {
+      // 只匹配到下一轮回答时，也要放在该轮提问之前，不能拆开问答。
+      const turn = page[index].message.runtimeTurnId;
+      before = (turn ? questionIndex.get(turn) : undefined) ?? index;
+      continue;
+    }
+    if (!message.interrupted && !message.streaming) continue;
+
+    // 能定位本轮提问就紧随其后。整轮未落盘时，以下一个匹配回合为界；
+    // 没有后续锚点的在途消息才留在末尾。
+    const turn = message.runtimeTurnId;
+    const question = turn ? questionIndex.get(turn) : undefined;
+    let slot = question === undefined ? before : question + 1;
+    if (turn && message.interrupted && question === undefined) {
+      nextSubmitted ??= indexNextSubmittedQuestions(artifacts, questionIndex);
+      slot = Math.min(slot, nextSubmitted.get(turn) ?? slot);
+    }
+    const group = gaps.get(slot) ?? [];
+    group.push(message);
+    gaps.set(slot, group);
   }
-  const candidateKey = getHistoryTurnIdRecency(candidateTurnId);
-  const bestKey = getHistoryTurnIdRecency(bestTurnId);
-  if (candidateKey === null || bestKey === null) {
-    return candidateKey !== null;
+
+  const result = existing.slice(0, prefixLength);
+  for (let index = 0; index <= page.length; index++) {
+    const group = gaps.get(index);
+    if (group) result.push(...group.reverse());
+    if (index < page.length) result.push(page[index].message);
   }
-  if (typeof candidateKey === "number" && typeof bestKey === "number") {
-    return candidateKey > bestKey;
-  }
-  if (typeof candidateKey === "string" && typeof bestKey === "string") {
-    return candidateKey > bestKey;
-  }
-  return typeof candidateKey === "number";
+  return result;
 }
 
 /**

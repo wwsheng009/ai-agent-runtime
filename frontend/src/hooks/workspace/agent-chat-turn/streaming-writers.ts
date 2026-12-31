@@ -9,6 +9,7 @@ import {
   buildToolSegmentFromPayload,
   buildTurnJsonArtifact,
   closeRunningReasoningSegments,
+  getAssistantMessageText,
   getToolErrorMessage,
   updateThreadMessage,
   upsertToolSegment,
@@ -79,6 +80,29 @@ export type StreamingWriters = {
   ) => void;
 };
 
+// runtime 可能比直连流先插入同一工具。直连首次见到该调用时，累计正文都属于
+// 工具之前；两帧之间的结构快照也可能已把进度尾巴暂时写在工具之后。
+function settleTextBeforeTool(
+  message: ChatMessage,
+  toolCallId: string | undefined,
+  text: string,
+  source: string,
+) {
+  const segments = closeRunningReasoningSegments(message.segments);
+  const rendered = getAssistantMessageText(message);
+  if (!text.startsWith(rendered)) return segments;
+
+  const index = toolCallId
+    ? segments.findIndex((segment) => segment.type === "tool" && segment.toolCallId === toolCallId)
+    : -1;
+  const suffix = index < 0 ? [] : segments.slice(index);
+  if (text === rendered && !suffix.some((segment) => segment.type === "text")) return segments;
+  const before = buildAssistantMessageSegments(text, source, "", {
+    existingSegments: index < 0 ? segments : segments.slice(0, index),
+  });
+  return [...before, ...suffix.filter((segment) => segment.type !== "text")];
+}
+
 export function createStreamingWriters(
   deps: StreamingWriterDeps,
 ): StreamingWriters {
@@ -93,16 +117,23 @@ export function createStreamingWriters(
     updateCurrentThread,
   } = deps;
 
+  const seenToolCalls = new Set<string>();
   const upsertLiveToolSegment = (
     payload: AgentChatStreamChunkPayload,
     status: ToolMessageSegment["status"],
     eventType: string,
   ) => {
     const tool = buildToolSegmentFromPayload(payload, status);
+    const firstFrame = !tool.toolCallId || !seenToolCalls.has(tool.toolCallId);
+    if (tool.toolCallId) seenToolCalls.add(tool.toolCallId);
     turnState.toolPayloads.push(payload);
     // 工具帧 = 推理块边界（见 turn-state 的 reasoningBlockToolCounts）：之后的推理
     // 增量属于新的一块，结构快照据此把新块插到这行工具之后。
     turnState.toolFrameCount += 1;
+    // 文字可能还在等待低频结构提交。按工具到达时的快照封住上一段，
+    // 不能在 React 执行 updater 时再读已经继续增长的 turnState。
+    const { streamedText, currentSource } = turnState;
+    if (firstFrame) turnState.textBeforeTool = streamedText;
     setPhaseAndRef("tool");
     attachTurnArtifact(
       buildTurnJsonArtifact(
@@ -117,7 +148,9 @@ export function createStreamingWriters(
     turnState.reasoningRunning = false;
     updateCurrentThread((thread) => {
       const updated = updateThreadMessage(thread, assistantMessageId, (message) => {
-        const segments = closeRunningReasoningSegments(message.segments);
+        const segments = firstFrame && streamedText
+          ? settleTextBeforeTool(message, tool.toolCallId, streamedText, currentSource)
+          : closeRunningReasoningSegments(message.segments);
         return { ...message, segments: upsertToolSegment(segments, tool) };
       });
       const next = status === "finished"

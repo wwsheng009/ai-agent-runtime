@@ -223,6 +223,8 @@ function appendTextToMessageSegments(
   const nextSegments = [...segments];
   for (let index = nextSegments.length - 1; index >= 0; index--) {
     const segment = nextSegments[index];
+    // 不跨过已发生的工作去续写上一条进度说明。
+    if (segment.type === "tool" || segment.type === "reasoning") break;
     if (segment.type !== "text") {
       continue;
     }

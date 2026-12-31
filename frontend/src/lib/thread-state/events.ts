@@ -124,10 +124,10 @@ export function buildStreamingMessageSegments(
   if (options?.status === "stopped") {
     segments.push({
       type: "callout",
-      title: "Response stopped",
+      source: "user-stop",
+      title: "",
       tone: "warning",
-      content:
-        "Generation was stopped locally. Partial output is preserved so the next turn can continue from this point.",
+      content: "",
     });
   }
 

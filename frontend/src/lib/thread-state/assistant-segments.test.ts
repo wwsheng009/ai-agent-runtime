@@ -1,6 +1,7 @@
 // P0-2 随源拆分：由 workspace-thread-state.test.ts 按关注点切分，断言未改动。
 import { describe, expect, it } from "vitest";
 
+import type { MessageSegment } from "@/data/mock";
 import {
   applyRuntimeDeltaToThread,
   applySessionHistoryToThread,
@@ -116,6 +117,31 @@ describe("assistant segments and generated images", () => {
     expect(
       textSegment && textSegment.type === "text" ? textSegment.content : "",
     ).toBe("第一段答复续写");
+  });
+
+  it("工具之间的进度原位保留，结构快照和定稿只续写最后一个工具之后的正文", () => {
+    const first = { type: "text" as const, content: "先查入口。" };
+    const second = { type: "text" as const, content: "再查实现。\n" };
+    const tool = { type: "tool" as const, name: "shell", status: "finished" as const };
+    const work = [
+      first, { ...tool, toolCallId: "a" }, second, { ...tool, toolCallId: "b" },
+      { type: "reasoning" as const, content: "复核", running: false },
+    ];
+    const prefix = first.content + second.content;
+    let segments: MessageSegment[] = work;
+    for (const answer of ["", "结果", "结果如下", "结果如下"]) {
+      segments = buildAssistantMessageSegments(prefix + answer, "runtime", "复核", {
+        existingSegments: segments,
+      });
+      expect(segments).toEqual(answer ? [...work, { type: "text", content: answer }] : work);
+    }
+    // 权威替换不含旧前缀时，不能按旧长度切掉新答案的开头。
+    expect(buildAssistantMessageSegments("更正", "runtime", "复核", {
+      existingSegments: segments,
+    })).toEqual([
+      ...work.filter((segment) => segment.type !== "text"),
+      { type: "text", content: "更正" },
+    ]);
   });
 
   // 回归：没有工具行的回合里，重建也必须保持「推理 → 正文」的顺序；

@@ -120,7 +120,18 @@ export function buildAssistantMessageSegments(
   reasoning: string,
   options?: AssistantMessageSegmentOptions,
 ) {
-  const built = buildStreamingMessageSegments(text, source, reasoning, {
+  const existing = options?.existingSegments ?? [];
+  // 工具前的说明已经写完。直连快照是整轮拼接，只有剩下的后缀才属于回答行。
+  // replace / 重试可能改写全文；前缀不匹配时不能用旧长度截断新正文。
+  let lastTool = existing.length - 1;
+  while (lastTool >= 0 && existing[lastTool].type !== "tool") lastTool -= 1;
+  const prefix = existing.slice(0, lastTool + 1)
+    .filter((segment) => segment.type === "text")
+    .map((segment) => segment.content)
+    .join("");
+  const keepPrefix = prefix.length > 0 && text.startsWith(prefix);
+  const tail = keepPrefix ? text.slice(prefix.length) : text;
+  const built = buildStreamingMessageSegments(tail, source, reasoning, {
     status: options?.status,
     reasoningRunning: options?.reasoningRunning,
   });
@@ -131,14 +142,14 @@ export function buildAssistantMessageSegments(
       (segment): segment is ReasoningMessageSegment =>
         segment.type === "reasoning",
     ) ?? null;
-  const existing = options?.existingSegments ?? [];
 
   // 过程区（推理 / 工具 / 图片 / 富内容）的结构以**已渲染段**为准：顺序即到达
   // 顺序。旧实现从零重建过程区（只把工具与图片 upsert 回来），推理必然塌成
   // 一段，且推理相对工具行的位置信息（哪些工具在它之后）整段丢失。
-  let body: MessageSegment[] = existing.filter(
-    (segment) => segment.type !== "text" && segment.type !== "callout",
-  );
+  let body: MessageSegment[] = existing.filter((segment, index) => {
+    if (segment.type === "text") return keepPrefix && index < lastTool;
+    return segment.type !== "callout";
+  });
 
   for (const segment of options?.generatedImages?.segments ?? []) {
     if (isGeneratedImageSegment(segment)) {
@@ -155,26 +166,7 @@ export function buildAssistantMessageSegments(
     running: options?.reasoningRunning === true,
   });
 
-  if (textSegments.length === 0) {
-    return [...body, ...callouts];
-  }
-
-  // 正文段的位置必须是**稳定**的，否则直连通道每个 flush 都会重排一次：
-  //
-  // - 已有正文段：按它当前相对工具行的位置延续（在工具前就继续在前，在工具后
-  //   就继续在后）。实时回合里正文是最后出现的阶段，第一次落位就在工具行之后，
-  //   后续 flush 必须留在原地，不能跳回顶部。
-  // - 还没有正文段：工具行已经存在时，正文排在它们之后（推理 → 工具 → 答复）。
-  //   旧实现无条件「正文最前」，于是最终答复一开始流式就跳到工具行上方，
-  //   与时间顺序相反，也与历史重放（工具回执独立成条、排在答复之前）不一致。
-  const toolIndex = existing.findIndex((segment) => segment.type === "tool");
-  const textIndex = existing.findIndex((segment) => segment.type === "text");
-  const textGoesLast =
-    textIndex >= 0
-      ? toolIndex >= 0 && textIndex > toolIndex
-      : body.some((segment) => segment.type === "tool");
-
-  if (textGoesLast) {
+  if (lastTool >= 0 || textSegments.length === 0) {
     return [...body, ...textSegments, ...callouts];
   }
 

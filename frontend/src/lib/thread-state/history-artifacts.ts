@@ -10,7 +10,7 @@ import {
   mapSessionHistoryToMessages,
 } from "./history-mapping";
 // 回合收尾后的尾部孤儿占位吸收（见 absorbTrailingOrphanTurnTailIntoHistory）。
-import { absorbTrailingOrphanTurnTailIntoHistory } from "./history-merge";
+import { absorbTrailingOrphanTurnTailIntoHistory, mergeHistoryTimeline } from "./history-merge";
 import { applyJobHistory } from "./jobs";
 import { getRuntimeEventSeq } from "./sessions";
 import { upsertArtifacts } from "./shared";
@@ -48,35 +48,6 @@ export function applySessionHistoryToThread(
     response,
   );
   const mappedMessages = mappedHistory.map((item) => item.message);
-  // 已加载的更早内容（「加载更早」前插的常住窗口）：本页首条消息**之前**的本地
-  // 消息不在本页返回范围内，但仍是服务端确认过的历史前缀。重同步（挂载 / 回合
-  // 结束 / 回滚事件）若整体覆盖，用户刚翻出来的旧消息会凭空消失——因此按「本页
-  // 首条消息在本地列表中的位置」保留它前面的部分；本页为空（截断到 0 条）时
-  // 找不到锚点，自然回落成整体替换。
-  const pageMessageIds = new Set(mappedMessages.map((message) => message.id));
-  const firstPageIndex = thread.messages.findIndex((message) =>
-    pageMessageIds.has(message.id),
-  );
-  const olderResidentMessages =
-    firstPageIndex > 0 ? thread.messages.slice(0, firstPageIndex) : [];
-  // 历史是权威投影，但在途/被中断的本地消息尚未（或不会）落盘：用户按 Ctrl+Enter
-  // 中止流式回合时后端只持久化了用户消息，若此时用历史整体覆盖，刚渲染出的部分
-  // 回答会连同“已停止”标记一起消失。这里保留历史未覆盖到的 live-only 消息，
-  // 追加在权威历史之后（它们必然是最新的回合）。
-  // 命中并吸收了哪条在途消息（见 HistoryMessageMapping.matchedMessageId）：合并
-  // 后消息 id 可能换成持久化 message_id，只按 id 比较会把原在途消息当成「历史
-  // 未覆盖」再追加一份，因此被吸收的 id 也视为已覆盖。
-  const absorbedMessageIds = new Set(
-    mappedHistory
-      .map((item) => item.matchedMessageId)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const liveOnlyMessages = thread.messages.filter(
-    (message) =>
-      (message.streaming === true || message.interrupted === true) &&
-      !absorbedMessageIds.has(message.id) &&
-      !mappedMessages.some((mapped) => mapped.id === message.id),
-  );
   // `history: null` 与 `history: []` 是两种语义，不能都当成「没有权威历史」：
   // - null：本次没有拿到权威历史（如恢复流程降级），保留本地消息；
   // - [] ：服务端确认该会话**没有**任何消息——回溯/还原把历史截断到 0 条时正是
@@ -92,7 +63,7 @@ export function applySessionHistoryToThread(
       // 结论正文后面」的根因。守卫见 findTrailingTurnTailAbsorption：只吸收
       // 「权威投影之后紧贴的无正文已收尾占位」，活跃回合与带正文占位不受影响。
       absorbTrailingOrphanTurnTailIntoHistory(
-        [...olderResidentMessages, ...mappedMessages, ...liveOnlyMessages],
+        mergeHistoryTimeline(thread, mappedHistory),
         mappedMessages,
       )
     : thread.messages;

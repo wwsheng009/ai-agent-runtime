@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createStreamingFrameScheduler } from "./streaming-frame";
+import { createThread } from "@/lib/thread-state/test-fixtures";
+
+import { createStreamingFrameScheduler, createTurnFrameScheduler } from "./streaming-frame";
+import { createTurnRuntimeState } from "./turn-state";
 
 /** 隐藏标签页判定依赖 document.visibilityState（jsdom 可覆写）。 */
 function setVisibility(state: DocumentVisibilityState) {
@@ -44,6 +47,26 @@ describe("createStreamingFrameScheduler（P0-2 惰性通知语义）", () => {
     rafCallbacks.shift()!();
     expect(render).toHaveBeenCalledTimes(1);
     expect(render.mock.calls[0][0]).toEqual({ force: false });
+  });
+
+  it("工具后的首个可见正文不等秒级快照，块内续写仍合帧", () => {
+    const state = createTurnRuntimeState(createThread());
+    const commit = vi.fn();
+    const scheduler = createTurnFrameScheduler(state, commit);
+    const send = (delta: string) => {
+      state.streamedText += delta;
+      scheduler.schedule();
+      vi.advanceTimersByTime(120);
+      rafCallbacks.shift()!();
+    };
+    send("查询中");
+    state.textBeforeTool = state.streamedText;
+    send("\n");
+    expect(commit).toHaveBeenCalledTimes(1);
+    send("结果");
+    expect(commit).toHaveBeenLastCalledWith("runtime", "Runtime stream", "查询中\n结果");
+    send("如下");
+    expect(commit).toHaveBeenCalledTimes(2);
   });
 
   it("隐藏标签页零工作：不排帧/定时器，恢复可见一次冲刷（P0-2）", () => {

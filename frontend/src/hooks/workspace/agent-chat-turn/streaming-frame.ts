@@ -59,6 +59,39 @@ export type StreamingPace = "animation-frame" | "structural";
  */
 export const STRUCTURAL_COMMIT_INTERVAL_MS = 1000;
 
+import { hasVisibleText } from "@/lib/chat-view/visible-text";
+import type { ChatTurnRuntimeState } from "./turn-state";
+import type { TurnThreadBindings } from "./turn-bindings";
+
+/** First visible rows must mount immediately so live deltas can attach. */
+export function createTurnFrameScheduler(
+  state: ChatTurnRuntimeState,
+  setStreamingMessage: TurnThreadBindings["setStreamingMessage"],
+) {
+  let lastCommit = 0;
+  let mountedTextStart = -1;
+  let mountedReasoningBlocks = 0;
+  return createStreamingFrameScheduler((options) => {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    // 工具之前的旧行不再订阅 live。每个新区间都要让首个可见块越过秒级节流，
+    // 包括工具后的第一帧只有换行、下一帧才有正文的情况。
+    const start = state.streamedText.startsWith(state.textBeforeTool) ? state.textBeforeTool.length : 0;
+    const text = hasVisibleText(state.streamedText.slice(start));
+    const reasoning = hasVisibleText(state.reasoningBlocks.at(-1));
+    const missingRow = (text && mountedTextStart !== start) ||
+      (reasoning && mountedReasoningBlocks !== state.reasoningBlocks.length);
+    if (!options?.force && !missingRow && now - lastCommit < STRUCTURAL_COMMIT_INTERVAL_MS) return;
+    lastCommit = now;
+    mountedTextStart = text ? start : -1;
+    mountedReasoningBlocks = reasoning ? state.reasoningBlocks.length : 0;
+    setStreamingMessage(
+      state.currentSource,
+      state.currentKind === "agent" ? "Runtime agent" : "Runtime stream",
+      state.streamedText,
+    );
+  });
+}
+
 /** 隐藏标签页判定（P0-2）：无 document 环境（SSR / 单测）视为可见。 */
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";

@@ -15,6 +15,7 @@ import { getLiveStreamEntry, subscribeLiveStreamText } from "@/lib/live-stream-t
  */
 export function useLiveStreamTextRef(
   messageId: string | null,
+  prefix = "",
 ): RefObject<string | null> {
   const ref = useRef<string | null>(null);
 
@@ -27,11 +28,13 @@ export function useLiveStreamTextRef(
       // 定稿先清掉外部记录，React 可能下一帧才提交完整正文。保留当前行的
       // 最后一个目标，防止打字机读回旧前缀。显式 reset 和换行仍重新取值。
       if (finalized || (changedId && changedId !== messageId.trim())) return;
-      ref.current = getLiveStreamEntry(messageId)?.text ?? null;
+      const text = getLiveStreamEntry(messageId)?.text;
+      // 重连或权威替换后前缀可能已变化，等结构快照确定新行再接续。
+      ref.current = text?.startsWith(prefix) ? text.slice(prefix.length) : null;
     };
     sync();
     return subscribeLiveStreamText(sync);
-  }, [messageId]);
+  }, [messageId, prefix]);
 
   return ref;
 }

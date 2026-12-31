@@ -9,9 +9,13 @@ import type {
 /** 单轮 agent chat 的可变运行时状态：SSE 消费与终态收敛共享同一实例。 */
 export type ChatTurnRuntimeState = {
   currentSessionId: string;
+  serverTurnId?: string;
+  imagePrompt?: boolean;
   currentSource: string;
   currentKind: string;
   streamedText: string;
+  /** 最近一个新工具调用出现时的累计正文；同一调用的状态更新不再分段。 */
+  textBeforeTool: string;
   /**
    * Per LLM stream start offsets in the turn-level accumulators. A provider
    * retry reuses the same stream_id but regenerates the whole response; the
@@ -77,6 +81,7 @@ export function createTurnRuntimeState(
     currentSource: threadSnapshot.runtimeSource ?? "runtime",
     currentKind: "llm",
     streamedText: "",
+    textBeforeTool: "",
     streamTextStart: {},
     streamReasoningStart: {},
     reasoningText: "",

@@ -96,10 +96,10 @@ describe("runtime events and session merge", () => {
       },
       {
         type: "callout",
-        title: "Response stopped",
+        source: "user-stop",
+        title: "",
         tone: "warning",
-        content:
-          "Generation was stopped locally. Partial output is preserved so the next turn can continue from this point.",
+        content: "",
       },
     ]);
   });
@@ -362,6 +362,20 @@ describe("applyRuntimeEventToThread 在无 live 消息时按桥接帧补建在�
     ]);
     expect(toolRows(thread)).toHaveLength(1);
     expect(toolRows(thread)[0]).toMatchObject({ toolCallId: TOOL_CALL.id, status: "finished" });
+
+    const [tool] = toolRows(thread);
+    for (const delta of ["全部", "通过"]) {
+      thread = applyRuntimeDeltaToThread(thread, {
+        type: "assistant_delta",
+        timestamp: "2026-09-16T00:00:03Z",
+        payload: { delta, turn_id: "turn-1" },
+      }, "turn-1");
+    }
+    expect(lastMessage(thread).segments).toEqual([
+      { type: "text", content: "开始测试" },
+      tool,
+      { type: "text", content: "全部通过" },
+    ]);
   });
 
   // 回归（2026-09-16）：shell 的真实入参是批量 `commands` 列表（toolargs 的 shell

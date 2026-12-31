@@ -26,7 +26,6 @@ import { getHistoryMessageAuthor, getPrimaryTextContent } from "./text-utils";
 // 只在历史投影入口（history-artifacts）调用，这里只取匹配所需的最小面。
 import {
   getFinalTextContent,
-  isCloserTurnCandidate,
   mergeHistoryIntoLiveMessage,
 } from "./history-merge";
 
@@ -269,7 +268,7 @@ export function mapSessionHistoryToMessages(
     // 聚合消息的过程区。
     const canMatchByTurn = unit.kind === "assistant" && Boolean(anchorTurnId);
     const canMatchByText = Boolean(fallbackText);
-    // user / system 行仍按 message_id / 正文与既有消息对齐，只是不参与 turn 匹配。
+    // user / system 行仍需 message_id 或正文一致，不能只凭 turn 对齐。
     const canMatch = Boolean(stableId) || canMatchByTurn || canMatchByText;
 
     let matched: ChatMessage | undefined;
@@ -278,19 +277,31 @@ export function mapSessionHistoryToMessages(
         if (usedMessageIds.has(message.id)) {
           continue;
         }
+        // 重试常常逐字重复上一轮提问。明确的消息身份优先于同文候选，
+        // UUID 的字典序既不是时间顺序，也不能决定提问属于哪一轮。
+        if (stableId && message.id === stableId) {
+          matched = message;
+          break;
+        }
+        const sameTurn = Boolean(anchorTurnId) && message.runtimeTurnId === anchorTurnId;
+        // 已知属于另一回合的提问或断流消息，不能仅凭同文被本页重试吸收。
+        // 未分配回合身份的本地提问草稿仍可按正文对齐。
+        if (
+          (message.role === "user" || message.interrupted) &&
+          anchorTurnId && message.runtimeTurnId && !sameTurn
+        ) {
+          continue;
+        }
         const isCandidate =
-          (Boolean(stableId) && message.id === stableId) ||
-          (canMatchByTurn && message.role === "assistant" && message.runtimeTurnId === anchorTurnId) ||
+          (canMatchByTurn && message.role === "assistant" && sameTurn) ||
           (canMatchByText &&
-            // 相同短句可能属于更早的回合，不能据此吸收另一轮的本地断流消息。
-            !(message.interrupted && anchorTurnId && message.runtimeTurnId && message.runtimeTurnId !== anchorTurnId) &&
             message.role === fallback.message.role &&
             (getPrimaryTextContent(message) === fallbackText ||
               getFinalTextContent(message) === fallbackFinalText));
         if (!isCandidate) {
           continue;
         }
-        if (!matched || isCloserTurnCandidate(message, matched)) {
+        if (!matched || (sameTurn && matched.runtimeTurnId !== anchorTurnId)) {
           matched = message;
         }
       }

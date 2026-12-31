@@ -26,7 +26,7 @@ import { type RuntimeLiveDelta } from "@/lib/thread-state/events-live";
  * live 记录的会话（历史回放 / reload / 已定稿消息）走 store 文本，行为不变。
  */
 export type LiveStreamEntry = {
-  /** 正在揭示的正文（对应最后一段 text segment）。 */
+  /** 整轮正文的原始拼接；当前行订阅时扣除之前各段的前缀。 */
   text: string;
   /**
    * 正在揭示的推理文本（对应**最后一段** reasoning segment）。
