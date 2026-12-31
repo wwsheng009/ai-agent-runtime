@@ -591,6 +591,7 @@ func registerChatWebRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(commands.ChatWebAPIConfigPath, commands.HandleChatWebAPIConfig)
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersPath, commands.HandleChatWebAPIConfigProviders)
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersDeletePath, commands.HandleChatWebAPIConfigProvidersDelete)
+	mux.HandleFunc(commands.ChatWebAPIConfigProvidersCopyPath, commands.HandleChatWebAPIConfigProvidersCopy)
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersEnabledPath, commands.HandleChatWebAPIConfigProvidersEnabled)
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersModelsPath, commands.HandleChatWebAPIConfigProvidersFetchModels)
 	mux.HandleFunc(commands.ChatWebAPIConfigProvidersProbeModelsPath, commands.HandleChatWebAPIConfigProvidersProbeModels)

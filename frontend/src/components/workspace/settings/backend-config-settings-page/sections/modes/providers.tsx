@@ -17,6 +17,7 @@ export function ProvidersModeSection({ core, domain }: { core: ConfigEditorCore;
   const {
     handleApplyProviderAccountFields,
     handleDeleteProvider,
+    handleDuplicateProvider,
     handleSaveProvider,
     handleSetDefaultProvider,
   } = domain;
@@ -33,6 +34,7 @@ export function ProvidersModeSection({ core, domain }: { core: ConfigEditorCore;
         defaultProvider={defaultProvider}
         onApplyProviderAccountFields={handleApplyProviderAccountFields}
         onDeleteProvider={handleDeleteProvider}
+        onDuplicateProvider={handleDuplicateProvider}
         onSaveProvider={handleSaveProvider}
         onSetDefaultProvider={handleSetDefaultProvider}
         providers={providers}

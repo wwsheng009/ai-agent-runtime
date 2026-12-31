@@ -21,6 +21,7 @@ import {
   type AccountAction,
 } from "./runtime-provider-domain-editor/draft-utils";
 import { ProviderDialog } from "./runtime-provider-domain-editor/provider-dialog";
+import { ProviderDuplicateDialog, type DuplicateProvider } from "./runtime-provider-domain-editor/provider-duplicate-dialog";
 import {
   ProviderImportDialog,
   type ProviderImportResultSummary,
@@ -38,6 +39,7 @@ type RuntimeProviderDomainEditorProps = {
     fields: Record<string, unknown>,
   ) => void;
   onDeleteProvider: (name: string) => void;
+  onDuplicateProvider: DuplicateProvider;
   onSaveProvider: (
     draft: ProviderDraftInput,
     previousName: string | null,
@@ -50,6 +52,7 @@ export function RuntimeProviderDomainEditor({
   defaultProvider,
   onApplyProviderAccountFields,
   onDeleteProvider,
+  onDuplicateProvider,
   onSaveProvider,
   onSetDefaultProvider,
   providers,
@@ -73,6 +76,7 @@ export function RuntimeProviderDomainEditor({
   const [assumedModelIDs, setAssumedModelIDs] = useState<string[]>([]);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [duplicateSource, setDuplicateSource] = useState<string | null>(null);
 
   const enabledCount = useMemo(
     () => providers.filter((provider) => provider.enabled).length,
@@ -394,6 +398,7 @@ export function RuntimeProviderDomainEditor({
         onCopyProvider={(provider) => void handleCopyProvider(provider)}
         onCreateProvider={openCreateDialog}
         onDeleteProvider={onDeleteProvider}
+        onDuplicateProvider={setDuplicateSource}
         onEditProvider={openEditDialog}
         onImportProvider={() => setImportOpen(true)}
         onRefreshProviderAccount={(name) => void handleRefreshProviderAccount(name)}
@@ -401,6 +406,15 @@ export function RuntimeProviderDomainEditor({
         providers={providers}
         rowBusyName={rowBusyName}
       />
+
+      {duplicateSource !== null && (
+        <ProviderDuplicateDialog
+          source={duplicateSource}
+          providers={providers}
+          onClose={() => setDuplicateSource(null)}
+          onDuplicate={onDuplicateProvider}
+        />
+      )}
 
       <ProviderImportDialog
         defaultProvider={defaultProvider}

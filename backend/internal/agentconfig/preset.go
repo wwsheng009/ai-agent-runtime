@@ -168,6 +168,10 @@ func EnsureUserPresetsFile() (string, bool, error) {
 // (deep merge), so a file may enable a built-in preset by redeclaring it
 // with enabled: true.
 func LoadSystemPresets() ([]Preset, error) {
+	return loadSystemPresets(true)
+}
+
+func loadSystemPresets(expandEnv bool) ([]Preset, error) {
 	presets, err := parsePresetYAML(embeddedPresetsYAML)
 	if err != nil {
 		return nil, fmt.Errorf("parse built-in system presets: %w", err)
@@ -192,7 +196,10 @@ func LoadSystemPresets() ([]Preset, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read system presets %s: %w", file, err)
 		}
-		filePresets, err := parsePresetYAML([]byte(expandEnvVars(string(raw))))
+		if expandEnv {
+			raw = []byte(expandEnvVars(string(raw)))
+		}
+		filePresets, err := parsePresetYAML(raw)
 		if err != nil {
 			return nil, fmt.Errorf("parse system presets %s: %w", file, err)
 		}
@@ -206,7 +213,10 @@ func LoadSystemPresets() ([]Preset, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read user presets %s: %w", userFile, err)
 		}
-		userPresets, err := parsePresetYAML([]byte(expandEnvVars(string(raw))))
+		if expandEnv {
+			raw = []byte(expandEnvVars(string(raw)))
+		}
+		userPresets, err := parsePresetYAML(raw)
 		if err != nil {
 			return nil, fmt.Errorf("parse user presets %s: %w", userFile, err)
 		}
@@ -262,6 +272,10 @@ var systemHostname = os.Hostname
 // active (no system preset directory and no user preset file), nil is
 // returned and the caller should keep the user config unchanged.
 func MergeWithPresets(userYAML []byte) ([]byte, error) {
+	return mergeWithPresets(userYAML, true)
+}
+
+func mergeWithPresets(userYAML []byte, expandEnv bool) ([]byte, error) {
 	if !presetsActive() {
 		return nil, nil
 	}
@@ -269,7 +283,7 @@ func MergeWithPresets(userYAML []byte) ([]byte, error) {
 	if err != nil {
 		host = ""
 	}
-	baseline, err := MergeSystemPresetBaseline(host)
+	baseline, err := mergeSystemPresetBaseline(host, expandEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +321,11 @@ func presetsActive() bool {
 // MergeSystemPresetBaseline merges every enabled preset whose hostname
 // condition matches the given host into a single Config-level YAML document.
 func MergeSystemPresetBaseline(host string) ([]byte, error) {
-	presets, err := LoadSystemPresets()
+	return mergeSystemPresetBaseline(host, true)
+}
+
+func mergeSystemPresetBaseline(host string, expandEnv bool) ([]byte, error) {
+	presets, err := loadSystemPresets(expandEnv)
 	if err != nil {
 		return nil, err
 	}

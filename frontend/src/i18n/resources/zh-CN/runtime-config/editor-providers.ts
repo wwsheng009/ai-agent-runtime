@@ -124,6 +124,14 @@ export const zhRuntimeConfigEditorProviders = {
       openMenu: "打开 {{name}} 的更多操作",
       menu: "{{name}} 的更多操作",
     },
+    duplicate: {
+      title: "复制为新 Provider",
+      description: "从 {{name}} 复制到草稿。保留启用状态、模型、自定义请求头和代理，不更改默认 Provider。请检查自定义字段中的敏感信息，然后保存配置。",
+      includeAuth: "同时复制 API Key、认证头和认证引用（引用的凭据仍与原 Provider 共享）",
+      confirm: "复制到草稿",
+      invalidName: "名称无效，请换一个名称。",
+      missingSource: "源 Provider 已不存在，请重新选择。",
+    },
     dialogTabs: {
       aria: "Provider 编辑分区",
       basic: "基础信息",

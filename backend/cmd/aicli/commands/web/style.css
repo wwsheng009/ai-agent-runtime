@@ -2345,6 +2345,15 @@ body.sidebar-collapsed #sidebar {
   justify-content: center; align-items: center;
 }
 #config-import-overlay.active { display: flex; }
+#config-copy-dialog {
+  padding: 0; color: var(--fg); overflow-wrap: anywhere;
+  width: min(440px, calc(100vw - 32px));
+  background: var(--modalBg); border: 1px solid var(--border2); border-radius: 10px;
+  box-shadow: 0 8px 32px var(--shadow);
+}
+#config-copy-dialog::backdrop { background: var(--overlayBg); }
+#config-copy-dialog .config-form-grid { grid-template-columns: minmax(0, 1fr); }
+#config-copy-dialog .cfg-hint { margin: 0 0 10px; }
 #config-import-modal {
   position: relative; width: min(560px, calc(100vw - 32px));
   max-height: min(85vh, 720px);

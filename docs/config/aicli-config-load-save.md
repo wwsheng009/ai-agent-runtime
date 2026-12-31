@@ -214,6 +214,13 @@ godotenv **不覆盖已有进程环境变量**——因此 `~/.aicli/.env` 的 `
 6. `resolveChatModelChoice` 解析模型。交互选择新 provider 时跳过旧的模型偏好；否则工作区模型仍须适用于当前 provider
 7. 新聊天启动成功后，`persistChatStartupPreferences` 只保存显式指定的非 `auto` Profile 和交互选择的偏好。`--model` 等一次性参数不会被写回，恢复会话也不会触发这次保存
 
+### 复制 Provider
+
+- 主前端：在 Provider 行的「更多操作」中选择「复制为新 Provider」，修改建议名称后选择「复制到草稿」，最后保存配置。原有「复制创建配置」仍只写入剪贴板。
+- aicli Micro Web：在「配置 → Providers」中选择「复制」，确认名称后「复制并保存」。`POST /web/api/config/providers/copy` 接受 `source`、`target` 和可选的 `include_auth`，只返回状态和新名称。写入遵循 `providers.yaml` 分层规则。
+
+副本保留启用状态、模型能力、代理和扩展字段，不改变默认 Provider、分组或源配置，不复制账户缓存。名称不区分大小写检查冲突。默认排除 API Key、认证引用和常见认证头（`Authorization`、`Proxy-Authorization`、`X-API-Key`、`API-Key`、`Cookie`）。自定义请求头和代理仍可能包含敏感信息，切换地址前请检查。勾选复制认证时，内联密钥一并复制，Key Store 引用仍指向同一条凭据；如需独立更换密钥，请勿复用引用。
+
 ### Codex WebSocket
 
 在主前端编辑 Provider，选择 `codex` 协议后打开「连接与凭据 → Codex WebSocket」。在 aicli Micro Web 中，选择该协议后，Provider 编辑弹窗会在 API Key 下方显示相同的设置。单个模型仍可在模型编辑器中选择传输方式。

@@ -1110,6 +1110,27 @@
           </div>
         </div>
         <div id="config-provider-list" class="config-table-wrap"><div class="config-empty">加载中…</div></div>
+        <dialog id="config-copy-dialog" aria-labelledby="cfg-copy-title">
+          <div class="config-import-header" id="cfg-copy-title">复制为新 Provider</div>
+          <form id="config-copy-form" class="config-import-body" autocomplete="off">
+            <p class="cfg-hint">从 <strong id="cfg-copy-source"></strong> 复制配置。保留启用状态、模型、自定义请求头和代理，不更改默认 Provider。请检查自定义字段中的敏感信息。</p>
+            <div class="config-form-grid">
+              <label class="cfg-item">
+                <span class="cfg-label">新 Provider 名称</span>
+                <input id="cfg-copy-name" type="text" required autofocus>
+              </label>
+              <label class="cfg-item cfg-check">
+                <input id="cfg-copy-auth" type="checkbox">
+                <span>同时复制 API Key、认证头和认证引用（引用的凭据仍与原 Provider 共享）</span>
+              </label>
+            </div>
+            <div class="config-form-actions">
+              <button type="button" id="cfg-copy-cancel">取消</button>
+              <button type="submit" id="cfg-copy-submit" class="primary-btn">复制并保存</button>
+              <span id="cfg-copy-status" class="cfg-status" role="status"></span>
+            </div>
+          </form>
+        </dialog>
       </div>
 
       <!-- Provider 编辑弹窗（模态框） -->

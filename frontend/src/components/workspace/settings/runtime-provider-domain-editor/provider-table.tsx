@@ -2,6 +2,7 @@ import {
   BotIcon,
   CheckIcon,
   CopyIcon,
+  CopyPlusIcon,
   MoreHorizontalIcon,
   PencilIcon,
   RefreshCwIcon,
@@ -37,6 +38,7 @@ type ProviderTableProps = {
   onCreateProvider: () => void;
   onImportProvider: () => void;
   onDeleteProvider: (name: string) => void;
+  onDuplicateProvider: (name: string) => void;
   onEditProvider: (provider: RuntimeProviderSummary) => void;
   onRefreshProviderAccount: (name: string) => void;
   onSetDefaultProvider: (name: string) => void;
@@ -52,6 +54,7 @@ export function ProviderTable({
   onCreateProvider,
   onImportProvider,
   onDeleteProvider,
+  onDuplicateProvider,
   onEditProvider,
   onRefreshProviderAccount,
   onSetDefaultProvider,
@@ -289,6 +292,7 @@ export function ProviderTable({
                   disabled={rowBusyName === provider.name}
                   onCopy={() => onCopyProvider(provider)}
                   onDelete={() => onDeleteProvider(provider.name)}
+                  onDuplicate={() => onDuplicateProvider(provider.name)}
                   onRefresh={() => onRefreshProviderAccount(provider.name)}
                   providerName={provider.name}
                 />
@@ -308,6 +312,7 @@ function ProviderActionsMenu({
   disabled,
   onCopy,
   onDelete,
+  onDuplicate,
   onRefresh,
   providerName,
 }: {
@@ -315,6 +320,7 @@ function ProviderActionsMenu({
   disabled: boolean;
   onCopy: () => void;
   onDelete: () => void;
+  onDuplicate: () => void;
   onRefresh: () => void;
   providerName: string;
 }) {
@@ -436,6 +442,15 @@ function ProviderActionsMenu({
             {t("editor.providers.actions.refreshBalance", {
               name: providerName,
             })}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2 rounded-control px-2 py-2 text-left text-sm text-foreground transition hover:bg-surface-soft"
+            onClick={() => runAction(onDuplicate)}
+          >
+            <CopyPlusIcon size={14} />
+            {t("editor.providers.duplicate.title")}
           </button>
           <button
             type="button"

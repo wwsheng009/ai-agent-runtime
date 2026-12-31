@@ -1,7 +1,7 @@
 // 由 components/workspace/settings/backend-config-settings-page.tsx 机械拆分而来（P0-2），仅搬迁不改语义。
 
 import { removeConfigValueAtPath, setConfigValueAtPath } from "../../runtime-config-editor-utils";
-import { getRuntimeDefaultProvider, getRuntimeProviderRecord, listRuntimeProviderSummaries } from "../../runtime-provider-config-utils";
+import { buildProviderCopyRecord, getRuntimeDefaultProvider, getRuntimeProviderRecord, listRuntimeProviderSummaries } from "../../runtime-provider-config-utils";
 import { type ProviderDraftInput, buildProviderRecordFromDraft } from "../../runtime-provider-domain-form-utils";
 import { type ConfigEditorCore } from "../use-config-core";
 
@@ -99,6 +99,30 @@ export function createProvidersDomain(core: ConfigEditorCore) {
     return null;
   }
 
+  function handleDuplicateProvider(source: string, target: string, includeAuth: boolean) {
+    const name = target.trim();
+    if (!name) {
+      return t("editor.validation.providerNameRequired");
+    }
+    if (name === "__proto__" || name.includes("${") || /\p{Cc}/u.test(name)) {
+      return t("editor.providers.duplicate.invalidName");
+    }
+    if (providers.some((provider) => provider.name.trim().toLowerCase() === name.toLowerCase())) {
+      return t("editor.validation.providerExists", { name });
+    }
+    const original = providers.find((provider) => provider.name === source);
+    if (!original) {
+      return t("editor.providers.duplicate.missingSource");
+    }
+    const record = buildProviderCopyRecord(original, includeAuth);
+    setDraftParsed((current: unknown) =>
+      setConfigValueAtPath(current, ["providers", "items", name], record),
+    );
+    setError(null);
+    setStatusMessage(t("editor.messages.providerCreated", { name }));
+    return null;
+  }
+
   function handleDeleteProvider(name: string) {
     const relatedGroups = providerGroups.filter((group) =>
       group.providers.some((provider) => provider.name === name),
@@ -137,6 +161,7 @@ export function createProvidersDomain(core: ConfigEditorCore) {
     handleSetDefaultProvider,
     handleApplyProviderAccountFields,
     handleSaveProvider,
+    handleDuplicateProvider,
     handleDeleteProvider,
   };
 }

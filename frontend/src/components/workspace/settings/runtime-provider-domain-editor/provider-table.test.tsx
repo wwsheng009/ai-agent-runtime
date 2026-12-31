@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n";
 
 import { listRuntimeProviderSummaries } from "../runtime-provider-config-utils";
+import { ProviderDuplicateDialog } from "./provider-duplicate-dialog";
 import { ProviderTable } from "./provider-table";
 
 describe("ProviderTable", () => {
@@ -33,11 +34,43 @@ describe("ProviderTable", () => {
     ).IS_REACT_ACT_ENVIRONMENT;
   });
 
+  it("keeps the duplicate dialog open on conflict and copies credentials only on request", async () => {
+    const onClose = vi.fn();
+    const onDuplicate = vi.fn().mockReturnValueOnce("conflict").mockReturnValue(null);
+    const providers = listRuntimeProviderSummaries({
+      providers: { items: { alpha: {}, "alpha-copy": {} } },
+    });
+    await act(async () => {
+      root?.render(
+        <ProviderDuplicateDialog
+          source="alpha"
+          providers={providers}
+          onClose={onClose}
+          onDuplicate={onDuplicate}
+        />,
+      );
+    });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const name = dialog.querySelector<HTMLInputElement>("[data-dialog-initial-focus]")!;
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(name.value).toBe("alpha-copy-2");
+    expect(checkbox.checked).toBe(false);
+    await act(async () => dialog.querySelector("form")!.requestSubmit());
+    expect(onDuplicate).toHaveBeenCalledWith("alpha", "alpha-copy-2", false);
+    expect(dialog.textContent).toContain("conflict");
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => checkbox.click());
+    await act(async () => dialog.querySelector("form")!.requestSubmit());
+    expect(onDuplicate).toHaveBeenLastCalledWith("alpha", "alpha-copy-2", true);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("keeps actions reachable, compacts status details, and exposes secondary actions in a menu", async () => {
     const onCopyProvider = vi.fn();
     const onCreateProvider = vi.fn();
     const onImportProvider = vi.fn();
     const onDeleteProvider = vi.fn();
+    const onDuplicateProvider = vi.fn();
     const onEditProvider = vi.fn();
     const onRefreshProviderAccount = vi.fn();
     const onSetDefaultProvider = vi.fn();
@@ -72,6 +105,7 @@ describe("ProviderTable", () => {
           onCreateProvider={onCreateProvider}
           onImportProvider={onImportProvider}
           onDeleteProvider={onDeleteProvider}
+          onDuplicateProvider={onDuplicateProvider}
           onEditProvider={onEditProvider}
           onRefreshProviderAccount={onRefreshProviderAccount}
           onSetDefaultProvider={onSetDefaultProvider}
@@ -110,6 +144,14 @@ describe("ProviderTable", () => {
       syncAction?.click();
     });
     expect(onRefreshProviderAccount).toHaveBeenCalledWith("beta");
+
+    await act(async () => menuButton?.click());
+    const duplicate = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((button) => button.textContent?.includes("复制为新"));
+    await act(async () => duplicate?.click());
+    expect(onDuplicateProvider).toHaveBeenCalledWith("beta");
+    expect(onCopyProvider).not.toHaveBeenCalled();
 
     const t = i18n.getFixedT(null, "runtimeConfig") as unknown as (
       key: string,

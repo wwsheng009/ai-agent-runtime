@@ -58,6 +58,13 @@ providers:
 	if strings.Contains(readCommandsTestFile(t, mainPath), "gpt-5") {
 		t.Fatalf("provider update must not land in main config")
 	}
+	rec = postConfigJSON(t, HandleChatWebAPIConfigProvidersCopy, map[string]string{
+		"source": "alpha", "target": "replica",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(readCommandsTestFile(t, providerPath), "replica:") ||
+		strings.Contains(readCommandsTestFile(t, mainPath), "replica") || session.Config.Providers.Items["replica"].DefaultModel != "gpt-5" {
+		t.Fatalf("copy must land in providers.yaml and reload: %s", rec.Body.String())
+	}
 
 	rec = postConfigJSON(t, HandleChatWebAPIConfigChat, map[string]interface{}{
 		"default_model": "chat-model",
@@ -101,8 +108,10 @@ providers:
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(readCommandsTestFile(t, providerPath), "alpha") {
-		t.Fatalf("delete must remove the provider from providers.yaml")
+	providerRaw = readCommandsTestFile(t, providerPath)
+	if strings.Contains(providerRaw, "alpha:") || !strings.Contains(providerRaw, "replica:") ||
+		session.Config.Providers.Items["replica"].BaseURL != "https://alpha.example/v1" {
+		t.Fatalf("delete must remove only the source provider from providers.yaml")
 	}
 }
 

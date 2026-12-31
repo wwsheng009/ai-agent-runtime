@@ -2,7 +2,7 @@ import type { ProviderAccountCache } from "@/types/runtime";
 
 import { formatProviderAccountCacheLine } from "@/api/runtime/siteaccount";
 
-import { inferConfigValueKind } from "./runtime-config-editor-utils";
+import { cloneConfigValue, inferConfigValueKind } from "./runtime-config-editor-utils";
 import { buildNamedMapConfigSnippet } from "./runtime-config-yaml-utils";
 import {
   hasRuntimeProxyConfig,
@@ -149,6 +149,40 @@ export function buildProviderCreateConfigSnippet(
   provider: RuntimeProviderSummary,
 ) {
   return buildNamedMapConfigSnippet(provider.name, provider.raw);
+}
+
+const authFields = new Set([
+  "api_key", "api_keys", "api_key_ref", "auth_mode", "auth_ref", "account_auth_ref",
+]);
+const authHeaders = new Set([
+  "authorization", "proxy-authorization", "x-api-key", "api-key", "cookie",
+]);
+
+export function buildProviderCopyRecord(provider: RuntimeProviderSummary, includeAuth: boolean) {
+  const record = cloneConfigValue(provider.raw);
+  for (const [key, value] of Object.entries(record)) {
+    const field = key.trim().toLowerCase();
+    if (field === "account" || (!includeAuth && authFields.has(field))) {
+      delete record[key];
+    } else if (!includeAuth && field === "headers" && isConfigRecord(value)) {
+      for (const header of Object.keys(value)) {
+        if (authHeaders.has(header.trim().toLowerCase())) {
+          delete value[header];
+        }
+      }
+    }
+  }
+  return record;
+}
+
+export function suggestProviderCopyName(source: string, providers: RuntimeProviderSummary[]) {
+  const names = new Set(providers.map(({ name }) => name.trim().toLowerCase()));
+  const base = `${source}-copy`;
+  let name = base;
+  for (let suffix = 2; names.has(name.toLowerCase()); suffix++) {
+    name = `${base}-${suffix}`;
+  }
+  return name;
 }
 
 export function summarizeDraftSections(value: unknown) {

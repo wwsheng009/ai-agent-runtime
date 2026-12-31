@@ -30,6 +30,7 @@ import (
 const (
 	ChatWebAPIConfigPath                 = "/web/api/config"
 	ChatWebAPIConfigProvidersPath        = "/web/api/config/providers"
+	ChatWebAPIConfigProvidersCopyPath    = "/web/api/config/providers/copy"
 	ChatWebAPIConfigProvidersDeletePath  = "/web/api/config/providers/delete"
 	ChatWebAPIConfigProvidersEnabledPath = "/web/api/config/providers/enabled"
 	ChatWebAPIConfigProvidersModelsPath  = "/web/api/config/providers/fetch-models"
@@ -1033,6 +1034,47 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 		resp["masked"] = maskAPIKeyForDisplay(strings.TrimSpace(*req.APIKey))
 	}
 	writeWebAPIJSON(w, http.StatusOK, resp)
+}
+
+func HandleChatWebAPIConfigProvidersCopy(w http.ResponseWriter, r *http.Request) {
+	if !chatWebRequireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Source      string `json:"source"`
+		Target      string `json:"target"`
+		IncludeAuth bool   `json:"include_auth"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		chatWebWriteError(w, http.StatusBadRequest, err)
+		return
+	}
+	path, err := chatWebConfigPath()
+	if err != nil {
+		chatWebWriteError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if path == "" {
+		chatWebWriteError(w, http.StatusBadRequest, errNoConfigPath())
+		return
+	}
+	req.Target = strings.TrimSpace(req.Target)
+	err = agentconfig.CopyProviderConfig(path, req.Source, req.Target, req.IncludeAuth)
+	if err != nil {
+		switch err {
+		case agentconfig.ErrProviderCopyName:
+			chatWebWriteError(w, http.StatusBadRequest, err)
+		case agentconfig.ErrProviderCopySource:
+			chatWebWriteError(w, http.StatusNotFound, err)
+		case agentconfig.ErrProviderCopyConflict:
+			chatWebWriteError(w, http.StatusConflict, err)
+		default:
+			chatWebWriteError(w, http.StatusInternalServerError, &webConfigError{msg: "failed to copy provider configuration"})
+		}
+		return
+	}
+	chatWebRefreshSessionConfig()
+	writeWebAPIJSON(w, http.StatusOK, map[string]string{"status": "ok", "provider": req.Target})
 }
 
 // ---------------------------------------------------------------------------

@@ -126,6 +126,14 @@ export const enRuntimeConfigEditorProviders = {
       openMenu: "Open more actions for {{name}}",
       menu: "More actions for {{name}}",
     },
+    duplicate: {
+      title: "Duplicate provider",
+      description: "Copy {{name}} to the draft with its enabled state, models, custom headers and proxy. The default provider stays unchanged. Check custom fields for sensitive values before saving.",
+      includeAuth: "Include API keys, auth headers and credential references. Referenced credentials remain shared with the original.",
+      confirm: "Copy to draft",
+      invalidName: "Invalid name. Choose another name.",
+      missingSource: "The source provider no longer exists. Select another provider.",
+    },
     dialogTabs: {
       aria: "Provider editor sections",
       basic: "Basics",

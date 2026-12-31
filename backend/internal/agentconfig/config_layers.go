@@ -540,6 +540,10 @@ func loadLayeredConfigDocument() (*layeredConfigDocument, error) {
 // expanding ${VAR} placeholders per layer before merging (the same pre-decode
 // point the single-file loader uses).
 func loadLayeredDocumentFor(layers []ConfigLayer) (*layeredConfigDocument, error) {
+	return readLayeredDocument(layers, true)
+}
+
+func readLayeredDocument(layers []ConfigLayer, expandEnv bool) (*layeredConfigDocument, error) {
 	documents := make([]configLayerDocument, 0, len(layers))
 	merged := map[string]interface{}{}
 
@@ -559,7 +563,10 @@ func loadLayeredDocumentFor(layers []ConfigLayer) (*layeredConfigDocument, error
 			}
 			return nil, fmt.Errorf("failed to read config layer %s: %w", absolutePath, err)
 		}
-		values, err := yamlToMergeMap([]byte(expandEnvVars(string(data))))
+		if expandEnv {
+			data = []byte(expandEnvVars(string(data)))
+		}
+		values, err := yamlToMergeMap(data)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse config layer %s: %w", absolutePath, err)
 		}

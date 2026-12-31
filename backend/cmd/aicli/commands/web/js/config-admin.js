@@ -316,6 +316,7 @@ function renderProviderTable() {
       "<td>" + (reasoningCount ? reasoningCount + " 个" : "-") + "</td>" +
       '<td class="config-actions">' +
       '<button type="button" data-action="edit" data-name="' + esc(p.name) + '">编辑</button>' +
+      '<button type="button" data-action="copy" data-name="' + esc(p.name) + '" title="复制为新 Provider">复制</button>' +
       '<button type="button" data-action="toggle" data-name="' + esc(p.name) + '">' + (p.enabled ? "禁用" : "启用") + "</button>" +
       '<button type="button" data-action="delete" data-name="' + esc(p.name) + '" class="danger-btn">删除</button>' +
       "</td></tr>";
@@ -401,11 +402,83 @@ function bindConfigTableActions() {
     if (!name) { return; }
     if (action === "edit") {
       openProviderEditor(name);
+    } else if (action === "copy") {
+      openProviderCopy(name);
     } else if (action === "toggle") {
       var p = providerByName(name);
       setProvidersEnabled([name], !(p && p.enabled));
     } else if (action === "delete") {
       deleteProviders([name]);
+    }
+  };
+}
+
+function providerNameTaken(name) {
+  return configData.providers.some(function (provider) {
+    return provider.name.trim().toLowerCase() === name.toLowerCase();
+  });
+}
+
+function openProviderCopy(source) {
+  var input = configEl("cfg-copy-name");
+  var base = source + "-copy";
+  var name = base;
+  for (var suffix = 2; providerNameTaken(name); suffix++) {
+    name = base + "-" + suffix;
+  }
+  configEl("cfg-copy-source").textContent = source;
+  configEl("cfg-copy-auth").checked = false;
+  input.value = name;
+  setCfgStatus(configEl("cfg-copy-status"), "", "");
+  configEl("config-copy-dialog").showModal();
+  input.select();
+}
+
+function bindProviderCopy() {
+  var dialog = configEl("config-copy-dialog");
+  if (!dialog) { return; }
+  var submit = configEl("cfg-copy-submit");
+  var cancel = configEl("cfg-copy-cancel");
+  var input = configEl("cfg-copy-name");
+  var auth = configEl("cfg-copy-auth");
+  var status = configEl("cfg-copy-status");
+  cancel.onclick = function () { dialog.close(); };
+  dialog.oncancel = function (event) {
+    if (submit.disabled) { event.preventDefault(); }
+  };
+  configEl("config-copy-form").onsubmit = async function (event) {
+    event.preventDefault();
+    if (submit.disabled) { return; }
+    var target = input.value.trim();
+    if (!target || providerNameTaken(target)) {
+      setCfgStatus(status, target ? "名称已存在，请换一个名称" : "请输入新名称", "err");
+      input.select();
+      return;
+    }
+    submit.disabled = cancel.disabled = input.disabled = auth.disabled = true;
+    setCfgStatus(status, "复制中…", "busy");
+    try {
+      var response = await fetch("/web/api/config/providers/copy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: configEl("cfg-copy-source").textContent,
+          target: target,
+          include_auth: auth.checked
+        })
+      });
+      var result = await response.json();
+      if (!response.ok || result.status !== "ok") {
+        setCfgStatus(status, "复制失败：" + (result.reason || response.status), "err");
+        return;
+      }
+      dialog.close();
+      showToast("已复制为：" + target);
+      loadConfigAdmin();
+    } catch (err) {
+      setCfgStatus(status, "复制失败：" + err, "err");
+    } finally {
+      submit.disabled = cancel.disabled = input.disabled = auth.disabled = false;
     }
   };
 }
@@ -529,4 +602,5 @@ export function initConfigAdmin() {
     });
     bindProviderToolbar();
     bindConfigTableActions();
+    bindProviderCopy();
 }
