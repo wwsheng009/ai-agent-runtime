@@ -109,6 +109,7 @@ type chatInteractionCoordinator struct {
 	promptCursor      int
 	promptInputSeq    uint64
 	promptPasteActive bool
+	promptPastes      *ui.DraftPastes
 	promptInputClosed atomic.Bool
 	// promptInputDispatch* holds the newest input snapshot that could not be
 	// admitted to the bounded actor mailbox immediately. It is a separate
@@ -5810,6 +5811,7 @@ func (c *chatInteractionCoordinator) PromptInputSnapshot() ui.LineEditorSnapshot
 		Cursor:      draft.cursor,
 		Prompt:      formatSessionUserPrompt(c.session),
 		PasteActive: draft.pasteActive,
+		Pastes:      draft.pastes,
 	}
 }
 
@@ -5888,6 +5890,11 @@ func (c *chatInteractionCoordinator) applyPromptInputSnapshotNow(snapshot ui.Lin
 		c.promptInputMu.Unlock()
 		return
 	}
+	// A projection of the same revision carries only visible text. It must
+	// not erase the editor's local, unexpanded paste data.
+	if sequence == 0 || sequence != c.promptInputSeq || input != c.promptInput {
+		c.promptPastes = snapshot.Pastes
+	}
 	c.promptInput = input
 	c.promptCursor = clampPromptCursor(snapshot.Cursor, input)
 	c.promptPasteActive = snapshot.PasteActive
@@ -5927,6 +5934,7 @@ func (c *chatInteractionCoordinator) recordPromptInputSnapshot(snapshot ui.LineE
 	c.promptInput = input
 	c.promptCursor = clampPromptCursor(snapshot.Cursor, input)
 	c.promptPasteActive = snapshot.PasteActive
+	c.promptPastes = snapshot.Pastes
 	return c.promptInputSeq
 }
 
@@ -5946,6 +5954,7 @@ func (c *chatInteractionCoordinator) clearPromptInputState(invalidate bool) uint
 	c.promptInput = ""
 	c.promptCursor = 0
 	c.promptPasteActive = false
+	c.promptPastes = nil
 	return c.promptInputSeq
 }
 
@@ -5970,6 +5979,7 @@ func (c *chatInteractionCoordinator) clearPromptInputIfMatches(input string) (bo
 	c.promptInput = ""
 	c.promptCursor = 0
 	c.promptPasteActive = false
+	c.promptPastes = nil
 	return true, c.promptInputSeq
 }
 
@@ -5977,6 +5987,7 @@ type chatPromptInputState struct {
 	text        string
 	cursor      int
 	pasteActive bool
+	pastes      *ui.DraftPastes
 	sequence    uint64
 }
 
@@ -6004,6 +6015,7 @@ func (c *chatInteractionCoordinator) promptInputSnapshotState() chatPromptInputS
 		text:        c.promptInput,
 		cursor:      c.promptCursor,
 		pasteActive: c.promptPasteActive,
+		pastes:      c.promptPastes,
 		sequence:    c.promptInputSeq,
 	}
 }

@@ -643,11 +643,10 @@ func (s *ChatSession) interrupt(preservePendingInput bool) {
 	}
 	s.escapeStoppingNoticeShown.Store(false)
 	s.interrupted.Store(true)
-	var composerDraft string
+	var composerDraft ui.LineEditorSnapshot
 	if preservePendingInput && s.Interaction != nil {
-		composerDraft = s.Interaction.PromptInputSnapshot().Text
-	}
-	if preservePendingInput && s.Interaction != nil {
+		composerDraft = s.Interaction.PromptInputSnapshot()
+		composerDraft.PasteActive = false
 		s.Interaction.SetAgentStage(chatAgentStageStopping)
 	}
 	s.startInterruptCleanup()

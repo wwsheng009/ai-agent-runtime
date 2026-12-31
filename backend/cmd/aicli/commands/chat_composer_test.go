@@ -652,6 +652,37 @@ func TestChatComposerControllerSkillMentionCompletionTabAndFallbacks(t *testing.
 	}
 }
 
+func TestChatComposerTabPreservesDraft(t *testing.T) {
+	root := writeMentionFixture(t, []string{"文档/intro.md"})
+	session, _ := mentionTestSession(t, nil, mentionTestSkill("alpha", "body", `C:\skills\alpha\SKILL.md`))
+	session.Surface, _ = skillMentionCompletionTestSurface(t)
+	session.Interaction = newTestChatInteractionCoordinator(t, session)
+	composer := newChatComposerController(session)
+	defer composer.Close()
+	composer.mentionRoot = root
+	// Exercise the editor too: the hook can claim Tab without replacing any text.
+	hooks := ui.LineEditorHooks{OnComplete: composer.onComplete}
+	large := strings.Repeat("测", ui.LargePasteCharThreshold+1)
+	paste := "\x1b[200~" + large + "\x1b[201~"
+	second := strings.Repeat("另", ui.LargePasteCharThreshold+1)
+	for _, tc := range []struct{ name, keys, want string }{
+		{"no-path", "前 @zzz\t后", "前 @zzz后"},
+		{"no-skill", "前 $zzz\t后", "前 $zzz后"},
+		{"no-path-mid-line", "前 @zzz尾\x02\t后", "前 @zzz后尾"},
+		{"after-paste", paste + " @intro\t", large + " @文档/intro.md "},
+		{"before-paste", paste + "\x01@intro\t", "@文档/intro.md " + large},
+		{"between-pastes", paste + "\x01\x1b[200~" + second + "\x1b[201~ @intro\t", second + " @文档/intro.md " + large},
+		{"no-skill-after-paste", paste + " $zzz\t", large + " $zzz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ui.ReadInteractiveLineContextWithPromptHooks(t.Context(), strings.NewReader(tc.keys+"\r"), io.Discard, "> ", &hooks)
+			if err != nil || got != tc.want {
+				t.Fatalf("submitted %.32q (%d bytes), want %d bytes, err=%v", got, len(got), len(tc.want), err)
+			}
+		})
+	}
+}
+
 func TestChatComposerControllerSkillMentionNoTokenStillTogglesPlanMode(t *testing.T) {
 	session := newPlanCommandSession("")
 	coord := newTestChatInteractionCoordinator(t, session)

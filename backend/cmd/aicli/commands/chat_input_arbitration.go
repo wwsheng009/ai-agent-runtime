@@ -40,14 +40,27 @@ func (o chatInputOwner) String() string {
 	}
 }
 
+func (o chatInputOwner) MarshalText() ([]byte, error) {
+	return []byte(o.String()), nil
+}
+
+// A stopped reader is no longer visible in the ownership counters. Keep
+// only its classification, never the prompt, keystrokes or raw I/O error.
+type chatCaptureReadExit struct {
+	At       time.Time `json:"at"`
+	Reason   string    `json:"reason"`
+	Priority bool      `json:"priority"`
+}
+
 type chatInputArbitrationSnapshot struct {
-	ModalDepth   int
-	CaptureDepth int
-	ESCConsumers int
-	Owner        chatInputOwner
+	ModalDepth   int            `json:"modal"`
+	CaptureDepth int            `json:"capture"`
+	ESCConsumers int            `json:"esc_consumers"`
+	Owner        chatInputOwner `json:"owner"`
 	// EscAvailable 表示“此刻按 Esc 应当能中断当前回合”，语义与阶段 B 的
 	// chatEscapeInterruptAvailable 一致；modal 独占期间为 false。
-	EscAvailable bool
+	EscAvailable bool                 `json:"esc_available"`
+	LastReadExit *chatCaptureReadExit `json:"last_read_exit,omitempty"`
 }
 
 type chatInputArbitrator struct {
@@ -55,6 +68,7 @@ type chatInputArbitrator struct {
 	modalDepth   int
 	captureDepth int
 	escConsumers int
+	lastReadExit *chatCaptureReadExit
 }
 
 // enter registers one consumer of the given level and returns its idempotent
@@ -115,6 +129,7 @@ func (a *chatInputArbitrator) snapshot() chatInputArbitrationSnapshot {
 		ESCConsumers: a.escConsumers,
 		Owner:        owner,
 		EscAvailable: a.modalDepth == 0 && (a.captureDepth > 0 || a.escConsumers > 0),
+		LastReadExit: a.lastReadExit,
 	}
 }
 
@@ -334,6 +349,10 @@ func appendChatDebugInputArbitrationLines(builder *chatDebugDocumentBuilder, ses
 		builder.meta("Esc Available:", fmt.Sprintf(
 			"arbitrated=%t bits=%t divergence=%t",
 			snapshot.EscAvailable, bitsEsc, snapshot.EscAvailable != bitsEsc))
+		if exit := snapshot.LastReadExit; exit != nil {
+			builder.meta("Last Capture Read Exit:", fmt.Sprintf(
+				"reason=%s priority=%t @ %s", exit.Reason, exit.Priority, exit.At.Format(time.RFC3339)))
+		}
 	} else {
 		builder.meta("Snapshot:", fmt.Sprintf("<not materialized> bits_esc=%t", bitsEsc))
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
@@ -455,12 +456,30 @@ func TestHandleCommand_ModelPromptKeepsCurrentModelAndUsesPriorityReasoningSelec
 	}
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.lines <- chatQueuedInput{Text: "queued-follow-up\n", Source: "stdin"}
-	// Pre-load priority inputs for the model selector (empty = accept current
-	// model) and the reasoning effort selector ("2" = select second option).
-	// Bare /model no longer asks for a provider: it switches models within
-	// the current provider, so no provider-selector input is queued.
-	queue.priorityLines <- chatQueuedInput{Text: "", Source: "stdin"}
-	queue.priorityLines <- chatQueuedInput{Text: "2", Source: "stdin"}
+	// Answer each selector only after it takes the row. Preloading the
+	// reasoning choice into the model prompt would be a stale answer.
+	queue.setExternalInputCaptureActive(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for _, choice := range []string{"", "2"} {
+			for {
+				_, priority, revision := queue.capturePrompt("")
+				if priority {
+					queue.routeInputText(choice)
+				}
+				select {
+				case <-revision.changed:
+				case <-ctx.Done():
+					queue.setTerminalError(ctx.Err())
+					return
+				}
+				if priority {
+					break
+				}
+			}
+		}
+	}()
 
 	session := &ChatSession{
 		ProviderName:    "alpha",

@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+func TestConsoleEditorReaderSplitSurrogate(t *testing.T) {
+	var r consoleEditorReader
+	var dst [64]byte
+	r.units[0], r.units[1] = '中', 0xd83d
+	if got := string(dst[:r.encode(dst[:], 2)]); got != "中" || r.held != 1 {
+		t.Fatalf("first read: %q held=%d", got, r.held)
+	}
+	r.units[1], r.units[2] = 0xde00, '\r'
+	if got := string(dst[:r.encode(dst[:], 3)]); got != "\U0001f600\r" || r.held != 0 {
+		t.Fatalf("second read: %q held=%d", got, r.held)
+	}
+}
+
 func TestWaitForInteractiveInputReady_InvalidHandleIsUnsupported(t *testing.T) {
 	ready, err := waitForInteractiveInputReady(-1, 0)
 	if ready {

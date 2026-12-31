@@ -4,10 +4,14 @@ package ui
 
 import (
 	"errors"
+	"io"
+	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func platformInteractiveReader(file *os.File) io.Reader { return file }
 
 func platformWaitForInteractiveInputReady(fd int, timeout time.Duration) (bool, error) {
 	if timeout < 0 {
@@ -29,7 +33,12 @@ func platformWaitForInteractiveInputReady(fd int, timeout time.Duration) (bool, 
 		if n <= 0 {
 			return false, nil
 		}
-		return pollFD[0].Revents&unix.POLLIN != 0, nil
+		events := pollFD[0].Revents
+		// POLLIN can accompany POLLHUP while the pipe still has data.
+		if events&unix.POLLIN == 0 && events&unix.POLLHUP != 0 {
+			return false, io.EOF
+		}
+		return events&unix.POLLIN != 0, nil
 	}
 }
 

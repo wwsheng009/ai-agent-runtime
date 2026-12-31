@@ -800,6 +800,12 @@ func driveChatTTYConPTYStream(t *testing.T, p *pty.PTY, script chatTTYConPTYScri
 	case msg := <-failure:
 		if msg != "" {
 			raw := readChatTTYConPTYCapture(t)
+			if raw == "" {
+				// A helper can fail before writing its capture file.
+				mu.Lock()
+				raw = stream.String()
+				mu.Unlock()
+			}
 			t.Fatalf("%s; captured=%d bytes tail=%q", msg, len(raw), tailBytes(raw, 400))
 		}
 	case <-time.After(timeout):

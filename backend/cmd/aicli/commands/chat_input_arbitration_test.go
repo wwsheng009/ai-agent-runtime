@@ -1,6 +1,10 @@
 package commands
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -71,6 +75,44 @@ func TestChatDebugDisplayIncludesInputArbitration(t *testing.T) {
 	}
 	if !strings.Contains(countLine, "1") {
 		t.Fatalf("分叉计数未呈现：%q\n%s", countLine, doc)
+	}
+}
+
+func TestChatInputArbitrationReadExit(t *testing.T) {
+	s := &ChatSession{}
+	withChatDebugSession(t, s)
+	release := beginChatInputShadowLevel(s, chatInputOwnerBusyCapture)
+	defer release()
+	reportBusyCaptureReadExit(s, false, context.Canceled)
+	reportBusyCaptureReadExit(s, false, context.DeadlineExceeded)
+	before := BuildChatDebugDisplaySnapshotWithOptions(ChatDebugDisplayOptions{Fast: true})
+	if a := before.InputArbitration; a == nil || a.Owner != chatInputOwnerBusyCapture || a.LastReadExit != nil {
+		t.Fatalf("normal cancellation must not mark a read failure: %+v", a)
+	}
+	reportBusyCaptureReadExit(s, false, errors.New("private-input"))
+	release()
+	after := BuildChatDebugDisplaySnapshotWithOptions(ChatDebugDisplayOptions{Fast: true})
+	a := after.InputArbitration
+	if a == nil || a.LastReadExit == nil || a.LastReadExit.At.IsZero() || a.LastReadExit.Priority {
+		t.Fatalf("missing exit diagnostics: %+v", a)
+	}
+	data, err := json.Marshal(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"input_arbitration":`, `"owner":"editor"`, `"capture":0`, `"reason":"read_error"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %s in status JSON", want)
+		}
+	}
+	text := ui.RenderDocumentPlain(buildChatDebugDisplayDocument(s))
+	if !strings.Contains(text, "reason=read_error") || strings.Contains(text+string(data), "private-input") {
+		t.Fatal("show the read exit classification, never the raw error")
+	}
+	reportBusyCaptureReadExit(s, true, io.EOF)
+	now, _ := chatInputArbitrationSnapshotOf(s)
+	if now.LastReadExit == nil || now.LastReadExit.Reason != "eof" || !now.LastReadExit.Priority || a.LastReadExit.Reason != "read_error" {
+		t.Fatal("expected independent read exit snapshots")
 	}
 }
 

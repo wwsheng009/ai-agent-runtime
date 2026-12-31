@@ -1106,7 +1106,7 @@ func handleWebApproval(w http.ResponseWriter, session *ChatSession, requestID st
 	}
 	// 双入口一致性：审批已被 web 端解决，唤醒 console 端可能挂起的优先级读取，
 	// 使其通过哨兵错误跳过本次提示（见 chat_input_queue.go）。
-	chatSignalPriorityResolvedElsewhere(session)
+	chatSignalPriorityResolvedElsewhere(session, runtimechat.EventApprovalRequested, requestID)
 	writeWebAPIJSON(w, http.StatusOK, map[string]string{"status": "resolved"})
 }
 
@@ -1154,7 +1154,7 @@ func handleWebQuestionAnswer(w http.ResponseWriter, session *ChatSession, questi
 		return
 	}
 	// 双入口一致性：问题已被 web 端回答，唤醒 console 端可能挂起的优先级读取。
-	chatSignalPriorityResolvedElsewhere(session)
+	chatSignalPriorityResolvedElsewhere(session, runtimechat.EventQuestionAsked, questionID)
 	// 迟到的回答：该轮可能已被 drain 超时终结（EndRun 会 retire 该 turn 并清
 	// runActive），但运行时仍会继续被挂起的工具调用。若不把该轮标记为「待恢
 	// 复」，续跑事件会因 turn 不匹配/已退役被整段丢弃：模型续跑了，页面却毫无

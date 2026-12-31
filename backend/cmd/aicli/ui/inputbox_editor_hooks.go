@@ -9,6 +9,8 @@ type LineEditorSnapshot struct {
 	Prompt      string
 	HistoryPos  int
 	PasteActive bool
+	// Pastes stays in the local draft; UI events only need the visible text.
+	Pastes *DraftPastes `json:"-"`
 	// DisplayRows is the number of terminal rows currently occupied by the
 	// editor viewport. ViewportStart is the first logical display row shown.
 	// These fields let a fixed-bottom surface expose multiline state without
@@ -49,6 +51,7 @@ type LineEditorActionResult struct {
 type LineEditorHooks struct {
 	InitialText   string
 	InitialCursor int
+	InitialPastes *DraftPastes `json:"-"`
 	// RedrawInitialText repaints a cached draft before the editor waits for the
 	// next key. Fixed surfaces use this when a restarted composer inherits text
 	// that may be present in state but no longer be present on screen.
@@ -69,9 +72,11 @@ type LineEditorHooks struct {
 	// presenter paints the prompt row itself); returning false keeps the raw
 	// fallback, which stays load-bearing for non-unified callers.
 	OnTerminalText func(text string) bool
-	OnComplete     func(LineEditorSnapshot) (LineEditorReplacement, bool)
-	OnNavigate     func(LineEditorSnapshot, int) bool
-	OnMove         func(LineEditorSnapshot, int) bool
+	// A handled Tab with a zero replacement only displays completion status.
+	// It must not clear the draft. OnSubmit may still explicitly clear it.
+	OnComplete func(LineEditorSnapshot) (LineEditorReplacement, bool)
+	OnNavigate func(LineEditorSnapshot, int) bool
+	OnMove     func(LineEditorSnapshot, int) bool
 	// OnTranscriptRequested may claim Ctrl+T for a host-level read-only
 	// transcript overlay. Returning false preserves the editor's normal
 	// transpose-character behavior, so non-chat editors are unchanged.
@@ -99,6 +104,12 @@ type LineEditorHooks struct {
 	OnSubmit           func(LineEditorSnapshot) (LineEditorReplacement, bool)
 	OnCancelPopup      func(LineEditorSnapshot) bool
 	OnCancel           func(LineEditorSnapshot) bool
+	// BusyDraftActive is evaluated at the keypress, since a turn can start or
+	// finish during a main composer read. Never enable it for priority answers.
+	BusyDraftActive func() bool
+	// Busy drafts and interactive answers require explicit submission:
+	// stream EOF is neither Ctrl+D nor confirmation of a partial line.
+	RequireExplicitSubmit bool
 	// MaxVisibleRows bounds the editor viewport. Zero preserves the legacy
 	// unbounded rendering behavior used by transient prompts and tests.
 	// ResolveMaxVisibleRows, when set, is evaluated for every snapshot and

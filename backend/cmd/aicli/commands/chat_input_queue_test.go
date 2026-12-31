@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
@@ -260,9 +261,10 @@ func TestBusyQueueSteerReachesActiveActorWithoutQueuingControlText(t *testing.T)
 	beginConsoleForegroundInputCapture(queue)
 	defer queue.setExternalInputCaptureActive(false)
 	defer beginChatInputShadowLevel(session, chatInputOwnerBusyCapture)()
-	submitBusyCapturedInput(session, queue, "earlier")
+	_, _, revision := queue.capturePrompt("> ")
+	submitBusyCapturedInput(session, queue, revision, "earlier")
 	assertEcho()
-	if result := submitBusyCapturedInput(session, queue, "/queue steer"); !result.immediate() {
+	if result := submitBusyCapturedInput(session, queue, revision, "/queue steer"); !result.immediate() {
 		t.Fatalf("steer was not dispatched immediately: %+v", result)
 	}
 	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 1 {
@@ -274,7 +276,7 @@ func TestBusyQueueSteerReachesActiveActorWithoutQueuingControlText(t *testing.T)
 	}
 	steerBusyCapturedInput(session, queue, "draft")
 	assertEcho("earlier", "draft")
-	submitBusyCapturedInput(session, queue, "another")
+	submitBusyCapturedInput(session, queue, revision, "another")
 	steerBusyCapturedInput(session, queue, " /QUEUE  steer ")
 	if queue.pendingCount() != 0 || actor.LiveUserInputCount() != 3 {
 		t.Fatalf("shortcut: queued=%v live=%d", queue.queuedPreviewLines(5), actor.LiveUserInputCount())
@@ -310,7 +312,8 @@ func TestBusyQueueSteerNeverReplaysAfterFailedDispatch(t *testing.T) {
 	queue.setCommandPolicyResolver(func(string) chatBusyCommandPolicy { return chatBusyPolicyImmediate })
 	queue.setBusyCommandExecutor(func(chatQueuedInput) bool { return false })
 	queue.enqueueOrdinaryLine(chatQueuedInput{Text: "earlier"})
-	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, "/queue steer")
+	_, _, revision := queue.capturePrompt("> ")
+	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, revision, "/queue steer")
 	if !result.rejected() || queue.pendingCount() != 1 {
 		t.Fatalf("failed control must not block later steering: result=%+v queue=%v", result, queue.queuedPreviewLines(5))
 	}
@@ -336,7 +339,8 @@ func TestBusyQueueSteerDisabledKeepsMessagesNotControls(t *testing.T) {
 		return true
 	})
 	steerBusyCapturedInput(session, queue, "draft")
-	result := submitBusyCapturedInput(session, queue, "/queue steer")
+	_, _, revision := queue.capturePrompt("> ")
+	result := submitBusyCapturedInput(session, queue, revision, "/queue steer")
 	if !result.rejected() || queue.pendingCount() != 1 || !strings.Contains(output.String(), "/queue steer 未入队") {
 		t.Fatalf("result=%+v pending=%v feedback=%q", result, queue.queuedPreviewLines(5), output.String())
 	}
@@ -347,14 +351,14 @@ func TestBusyQueueSteerDisabledKeepsMessagesNotControls(t *testing.T) {
 
 func TestBusyQueueSteerRespectsPriorityAnswer(t *testing.T) {
 	queue := newChatInputQueue(nil)
-	queue.setPriorityCapture(true, "answer: ")
+	revision := queue.setPriorityCapture(true, "answer: ")
 	defer queue.setPriorityCapture(false, "")
 	queue.setBusyCommandExecutor(func(chatQueuedInput) bool {
 		t.Fatal("a priority answer must not steer")
 		return true
 	})
-	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, "/queue steer")
-	if result.Disposition != chatInputRoutePriority || len(queue.priorityLines) != 1 || (<-queue.priorityLines).Text != "/queue steer" {
+	result := submitBusyCapturedInput(&ChatSession{InputQueue: queue}, queue, revision, "/queue steer")
+	if result.Disposition != chatInputRoutePriority || len(revision.reply) != 1 || (<-revision.reply).item.Text != "/queue steer" {
 		t.Fatalf("expected the literal answer in the priority channel, got %+v", result)
 	}
 }
@@ -382,7 +386,7 @@ func TestSteerBusyCapturedInputRetainsDraftWhenCommandUnavailable(t *testing.T) 
 
 func TestSteerBusyCapturedInputNeverUsesPriorityAnswerChannel(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
-	queue.setPriorityCapture(true, "[approval] allow? ")
+	revision := queue.setPriorityCapture(true, "[approval] allow? ")
 	defer queue.setPriorityCapture(false, "")
 	session := &ChatSession{InputQueue: queue}
 	steerBusyCapturedInput(session, queue, "ordinary draft")
@@ -390,7 +394,7 @@ func TestSteerBusyCapturedInputNeverUsesPriorityAnswerChannel(t *testing.T) {
 		t.Fatalf("draft must stay in normal queue: %q ok=%v", got, ok)
 	}
 	select {
-	case item := <-queue.priorityLines:
+	case item := <-revision.reply:
 		t.Fatalf("draft leaked into priority answer: %+v", item)
 	default:
 	}
@@ -1212,6 +1216,96 @@ func TestChatInputReadLifecycleResetsPromptOnPriorityError(t *testing.T) {
 	}
 }
 
+func TestChatInputQueue_PrioritySwitchDuringPasteSettle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newScriptedLineReader()
+		q := newChatInputQueue(bufio.NewReader(r))
+		q.startPump()
+		// Let each line reach the pump, without advancing the settle timer.
+		r.Push("draft\n")
+		synctest.Wait()
+		q.setPriorityCapture(true, "answer: ")
+		r.Push("y\n")
+		synctest.Wait()
+		q.setPriorityCapture(false, "")
+		current := q.setPriorityCapture(true, "answer: ")
+		defer q.setPriorityCapture(false, "")
+		r.Push("n\n")
+		r.Close()
+		synctest.Wait()
+
+		select {
+		case got := <-current.reply:
+			if got.err != nil || normalizeQueuedInputLine(got.item.Text) != "n" {
+				t.Errorf("answer includes another prompt's input: %+v", got)
+			}
+		default:
+			t.Error("missing current answer")
+		}
+		if draft, ok := q.consumeDraft(); !ok || normalizeQueuedInputLine(draft) != "draft" || q.pendingCount() != 0 {
+			t.Fatalf("expected only parked draft, got %q pending=%d", draft, q.pendingCount())
+		}
+	})
+}
+
+func TestChatInputQueue_PriorityEOFRequiresSubmit(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+		wantErr           error
+	}{
+		{"empty", "", "", io.EOF},
+		{"blank", "\n", "", io.EOF},
+		{"partial", "y", "", io.EOF},
+		{"partial-batch", "first\nunfinished", "", io.EOF},
+		{"submitted", "y\r\n", "y", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newChatInputQueue(bufio.NewReader(strings.NewReader(tc.input)))
+			q.stageDraft("parked")
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			line, err := q.readPriorityLineWithPrompt(ctx, "answer: ")
+			if !errors.Is(err, tc.wantErr) || normalizeQueuedInputLine(line) != tc.want {
+				t.Errorf("answer=%q err=%v", line, err)
+			}
+			if draft, ok := q.consumeDraft(); !ok || draft != "parked" || q.pendingCount() != 0 {
+				t.Fatalf("EOF changed the ordinary draft: %q pending=%d", draft, q.pendingCount())
+			}
+		})
+	}
+}
+
+func TestChatInteractiveReadPriorityDirectEOFRequiresSubmit(t *testing.T) {
+	for _, path := range []string{"reader", "modal", "transient", "merged", "merged-transient", "secret"} {
+		t.Run(path, func(t *testing.T) {
+			restore := withTransientStdio(t, "y")
+			defer restore()
+			s := &ChatSession{InputBox: ui.NewInputBox(nil)}
+			var line string
+			var err error
+			switch path {
+			case "reader", "modal":
+				if path == "reader" {
+					s.InputBox = nil
+					s.InputReader = bufio.NewReader(strings.NewReader("y"))
+				}
+				line, err = chatInteractiveReadPriorityLineWithPrompt(s, t.Context(), "answer: ")
+			case "transient":
+				line, err = chatInteractiveReadPriorityLine(s, t.Context())
+			case "merged":
+				line, err = readBusyEditorKeys(t, newChatMergedPromptComposer(s).hooks(), "y")
+			case "merged-transient":
+				line, err = readBusyEditorKeys(t, newChatTransientLineComposer(s).mergedHooks(), "y")
+			case "secret":
+				line, err = chatInteractiveReadPrioritySecretWithPrompt(s, t.Context(), "")
+			}
+			if !errors.Is(err, io.EOF) || line != "" {
+				t.Fatalf("unterminated answer accepted=%t err=%v", line != "", err)
+			}
+		})
+	}
+}
+
 func TestChatInputQueue_PriorityReadPublishesCapturePrompt(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.setExternalInputCaptureActive(true)
@@ -1240,7 +1334,7 @@ func TestChatInputQueue_PriorityReadPublishesCapturePrompt(t *testing.T) {
 		}
 	}
 
-	queue.priorityLines <- chatQueuedInput{Text: "y", Source: "stdin"}
+	queue.routeInputText("y")
 
 	select {
 	case err := <-errs:
@@ -1302,7 +1396,7 @@ func TestChatInputQueue_PriorityReadNeverConsumesReadySubmission(t *testing.T) {
 func TestChatInputQueue_PriorityAnswerBypassesBusySlashCommandGate(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.setCommandGate(func(string) bool { return false })
-	queue.setPriorityCapture(true, "[question] path: ")
+	revision := queue.setPriorityCapture(true, "[question] path: ")
 	defer queue.setPriorityCapture(false, "")
 
 	result := queue.routeInputText("/workspace/docs")
@@ -1310,9 +1404,9 @@ func TestChatInputQueue_PriorityAnswerBypassesBusySlashCommandGate(t *testing.T)
 		t.Fatalf("expected slash-prefixed answer to reach priority prompt, got %+v", result)
 	}
 	select {
-	case item := <-queue.priorityLines:
-		if item.Text != "/workspace/docs" {
-			t.Fatalf("unexpected priority answer: %q", item.Text)
+	case reply := <-revision.reply:
+		if reply.item.Text != "/workspace/docs" {
+			t.Fatalf("unexpected priority answer: %q", reply.item.Text)
 		}
 	default:
 		t.Fatal("expected slash-prefixed priority answer to be readable")
@@ -1419,6 +1513,7 @@ func withTransientStdio(t *testing.T, input string) func() {
 func TestChatInputQueue_PriorityReadWakesOnResolvedElsewhere(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.setExternalInputCaptureActive(true)
+	defer queue.watchPriorityRequest("question", "q1")()
 
 	result := make(chan error, 1)
 	go func() {
@@ -1428,7 +1523,7 @@ func TestChatInputQueue_PriorityReadWakesOnResolvedElsewhere(t *testing.T) {
 	requireEventuallyPriorityMode(t, queue)
 
 	// 阻塞读取期间，另一入口（web client）解决了答案：哨兵必须唤醒读取。
-	queue.signalPriorityReadResolvedElsewhere()
+	queue.signalPriorityReadResolvedElsewhere("question", "q1")
 
 	select {
 	case err := <-result:
@@ -1440,13 +1535,14 @@ func TestChatInputQueue_PriorityReadWakesOnResolvedElsewhere(t *testing.T) {
 	}
 }
 
-func TestChatInputQueue_PriorityReadConsumesStaleResolvedElsewhereSignal(t *testing.T) {
+func TestChatInputQueue_PriorityReadConsumesEarlyResolvedElsewhereSignal(t *testing.T) {
 	queue := newChatInputQueue(bufio.NewReader(strings.NewReader("")))
 	queue.setExternalInputCaptureActive(true)
+	release := queue.watchPriorityRequest("question", "q1")
 
-	// 信号先于读取到达（上一个问题被 web 端解决）：本次读取应立即消费哨兵并
+	// 信号先于读取到达（当前问题已被 web 端解决）：本次读取应立即消费哨兵并
 	// 返回，而不是把陈旧信号留给下一次读取。
-	queue.signalPriorityReadResolvedElsewhere()
+	queue.signalPriorityReadResolvedElsewhere("question", "q1")
 
 	result := make(chan error, 1)
 	go func() {
@@ -1464,19 +1560,25 @@ func TestChatInputQueue_PriorityReadConsumesStaleResolvedElsewhereSignal(t *test
 		t.Fatal("timed out waiting for sentinel")
 	}
 
-	// 信号已被消费：下一次阻塞读取不应立即返回哨兵。
+	// A duplicate arriving during cleanup and a late notification must
+	// neither dismiss the next question nor cancel an unrelated approval.
+	queue.signalPriorityReadResolvedElsewhere("question", "q1")
+	release()
+	defer queue.watchPriorityRequest("question", "q2")()
 	result2 := make(chan error, 1)
 	go func() {
 		_, err := queue.readPriorityLineWithPrompt(context.Background(), "[question] path: ")
 		result2 <- err
 	}()
 	requireEventuallyPriorityMode(t, queue)
+	queue.signalPriorityReadResolvedElsewhere("question", "q1")
+	queue.signalPriorityReadResolvedElsewhere("approval", "q2")
 	select {
 	case err := <-result2:
 		t.Fatalf("stale sentinel leaked into the next read: %v", err)
 	case <-time.After(80 * time.Millisecond):
 	}
-	queue.signalPriorityReadResolvedElsewhere()
+	queue.signalPriorityReadResolvedElsewhere("question", "q2")
 	select {
 	case err := <-result2:
 		if !errors.Is(err, errChatInteractivePromptResolvedElsewhere) {

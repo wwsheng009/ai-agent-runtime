@@ -210,8 +210,9 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
+		var readExit error
 		defer func() {
-			queue.setExternalInputCaptureActive(false)
+			queue.endConsoleInputCapture(readExit)
 			if session.KeyHandler != nil && !enforced {
 				session.KeyHandler.Resume()
 			}
@@ -222,26 +223,13 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 		for ctx.Err() == nil {
 			prompt, priorityPrompt, revision := queue.capturePrompt(formatSessionUserPrompt(session))
 			readCtx, cancelRead := context.WithCancel(ctx)
-			promptChanged := make(chan struct{}, 1)
-			if changes := queue.priorityCaptureChanges(); changes != nil {
-				go func(expected uint64) {
-					for {
-						select {
-						case <-changes:
-							if queue.priorityCaptureRevision() != expected {
-								select {
-								case promptChanged <- struct{}{}:
-								default:
-								}
-								cancelRead()
-								return
-							}
-						case <-readCtx.Done():
-							return
-						}
-					}
-				}(revision)
-			}
+			go func() {
+				select {
+				case <-revision.changed:
+					cancelRead()
+				case <-readCtx.Done():
+				}
+			}()
 			// A priority prompt (approval/question) whose reader asked for the
 			// merged answer row must not use the popup input row: this capture
 			// owns stdin, so it paints the answer into the bottom prompt row.
@@ -254,7 +242,7 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 				continue
 			}
 			select {
-			case <-promptChanged:
+			case <-revision.changed:
 				// Prompt switches only re-own the prompt rows; the next capture
 				// re-seeds the same draft.
 				capture.PreserveDraft()
@@ -262,38 +250,43 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 			default:
 			}
 			if capture.Cancelled() {
-				interruptChatTurnFromBusyInputCancel(session)
-				if queue.isPriorityMode() {
-					queue.signalReadError(errChatInteractivePromptCancelled)
-					return
-				}
-				// Esc cancelled the turn: PreserveDraft first restores the
-				// half-typed draft the editor cleared on cancel (D-C / T6a),
-				// then releases the painted prompt rows.
+				// Put the editor snapshot back BEFORE interrupt merges queued
+				// messages into it. Restoring it afterwards drops that queue,
+				// especially when Ctrl+C was pressed on an empty draft.
 				capture.PreserveDraft()
-				continue
-			}
-			if err != nil {
-				if errors.Is(err, context.Canceled) && ctx.Err() == nil && queue.priorityCaptureRevision() != revision {
+				interruptChatTurnFromBusyInputCancel(session)
+				if !priorityPrompt {
 					continue
 				}
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return
-				}
-				if errors.Is(err, ui.ErrInteractiveInputExitRequested) || errors.Is(err, ui.ErrInteractiveInputInterrupted) || errors.Is(err, io.EOF) {
-					if queue.isPriorityMode() {
-						queue.signalReadError(err)
-					}
-					return
-				}
-				if queue.isPriorityMode() {
-					queue.signalReadError(err)
+				err = errChatInteractivePromptCancelled
+			}
+			switch {
+			case priorityPrompt && isChatInteractivePromptCancelError(err) && !errors.Is(err, io.EOF):
+				revision.respond(chatQueuedInput{}, err)
+			case err != nil:
+				readExit = err
+				if ctx.Err() == nil {
+					reportBusyCaptureReadExit(session, priorityPrompt, err)
 				}
 				return
+			default:
+				result := submitBusyCapturedInput(session, queue, revision, line)
+				if result.Disposition == chatInputRoutePromptChanged {
+					capture.PreserveDraft()
+					continue
+				}
+				capture.ClearPrompt()
+				if result.Disposition != chatInputRoutePriority {
+					continue
+				}
 			}
-			line = strings.TrimSpace(normalizeQueuedInputLine(line))
-			submitBusyCapturedInput(session, queue, line)
-			capture.ClearPrompt()
+			// Enter and cancellation both finish exactly one answer. Never
+			// start another editor while its waiter still owns the row.
+			select {
+			case <-revision.changed:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 
@@ -306,10 +299,34 @@ func startBusyQueuedInputCapture(session *ChatSession) func() {
 	}
 }
 
+// Normal turn completion and prompt handoffs cancel the read, not the
+// terminal. A real read failure must not look like a working input row.
+func reportBusyCaptureReadExit(session *ChatSession, priority bool, err error) {
+	if session == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	reason := "read_error"
+	switch {
+	case errors.Is(err, io.EOF):
+		reason = "eof"
+	case errors.Is(err, ui.ErrInteractiveInputInterrupted):
+		reason = "interrupted"
+	case errors.Is(err, ui.ErrInteractiveInputExitRequested):
+		reason = "exit_requested"
+	}
+	arb := ensureChatInputArbitrator(session)
+	arb.mu.Lock()
+	arb.lastReadExit = &chatCaptureReadExit{At: time.Now(), Priority: priority, Reason: reason}
+	arb.mu.Unlock()
+	if session.Interaction != nil {
+		session.Interaction.RenderEphemeralSupplement("[input] 本轮键盘监听已停止，请在回合结束后检查草稿再提交。")
+	}
+}
+
 // submitBusyCapturedInput is the normal Enter path for busy-capture input:
 // ordinary chat submissions keep their FIFO position, and command submissions
 // still go through the busy command gate.
-func submitBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line string) chatInputRouteResult {
+func submitBusyCapturedInput(session *ChatSession, queue *chatInputQueue, revision chatCaptureRevision, line string) chatInputRouteResult {
 	if queue == nil {
 		return chatInputRouteResult{Disposition: chatInputRouteQueued}
 	}
@@ -317,19 +334,16 @@ func submitBusyCapturedInput(session *ChatSession, queue *chatInputQueue, line s
 	if line == "" {
 		return chatInputRouteResult{Disposition: chatInputRouteQueued}
 	}
-	if isQueueSteerCommand(line) && !queue.isPriorityMode() {
+	if isQueueSteerCommand(line) && revision.reply == nil && !queue.isPriorityMode() {
 		return dispatchBusyQueueSteer(queue)
 	}
-	result := queue.routeInputText(line)
+	item := chatQueuedInput{Text: line, Source: chatInputSourceStdin, EnqueuedAt: time.Now().UTC()}
+	result := queue.routeLineWithCommandGate(item, true, revision.changed)
 	if result.rejected() {
+		queue.notifyRouteFeedback(line, result)
 		return result
 	}
 	if result.immediate() || result.screen() {
-		item := chatQueuedInput{
-			Text:       line,
-			Source:     chatInputSourceStdin,
-			EnqueuedAt: time.Now().UTC(),
-		}
 		if queue.consumeBusyCommand(item) {
 			// 命令已由 busy 通道执行并渲染（P1-5）；不置 queued echo。
 			return chatInputRouteResult{Disposition: chatInputRouteImmediate}

@@ -123,6 +123,8 @@ func (c *chatComposerController) hooks() ui.LineEditorHooks {
 	hooks := ui.LineEditorHooks{
 		InitialText:           c.initial.Text,
 		InitialCursor:         c.initial.Cursor,
+		InitialPastes:         c.initial.Pastes,
+		BusyDraftActive:       func() bool { return chatEscapeInterruptConsumerActive(c.session) },
 		RedrawInitialText:     chatComposerUsesFixedSurface(c.session),
 		OnChange:              c.onChange,
 		OnCancel:              c.onCancel,
@@ -372,9 +374,14 @@ func (c *chatComposerController) onCancel(snapshot ui.LineEditorSnapshot) bool {
 	if c == nil || !chatEscapeInterruptConsumerActive(c.session) {
 		return false
 	}
+	handleChatEscapeInterruptRequest(c.session)
+	// Interrupt may have moved queued messages in front of this draft.
+	// Park the merged snapshot, not just the text from before the keypress.
+	if c.session.Interaction != nil {
+		snapshot = c.session.Interaction.PromptInputSnapshot()
+	}
 	c.cancelDraft = snapshot
 	c.cancelDraftSet = true
-	handleChatEscapeInterruptRequest(c.session)
 	return true
 }
 
@@ -570,16 +577,21 @@ func (c *chatBusyComposerCapture) releaseAnswerPrompt() {
 }
 
 func (c *chatBusyComposerCapture) hooks() ui.LineEditorHooks {
+	ordinary := !c.answerPrompt && c.trackPrompt
 	return ui.LineEditorHooks{
 		InitialText:           c.initial.Text,
 		InitialCursor:         c.initial.Cursor,
+		InitialPastes:         c.initial.Pastes,
+		BusyDraftActive:       func() bool { return ordinary },
+		RequireExplicitSubmit: true,
+		CollapsePastedText:    chatComposerCollapsePastedText(c.session),
 		RedrawInitialText:     chatComposerUsesFixedSurface(c.session),
 		OnChange:              c.onChange,
 		OnBeforeTerminalWrite: c.onBeforeTerminalWrite,
 		OnTerminalWrite:       c.onTerminalWrite,
 		OnTerminalControl:     c.onTerminalControl,
 		OnCancel:              c.onCancel,
-		SteerOnShortcut:       !c.answerPrompt && c.trackPrompt,
+		SteerOnShortcut:       ordinary,
 		MaxVisibleRows:        chatComposerMaxVisibleRows(c.session),
 		ResolveMaxVisibleRows: func() int { return chatComposerMaxVisibleRows(c.session) },
 		SuppressSubmitEcho:    chatComposerUsesFixedSurface(c.session),
@@ -701,10 +713,11 @@ func (c *chatModalComposerPrompt) ReadLine() (string, error) {
 
 func (c *chatModalComposerPrompt) hooks() ui.LineEditorHooks {
 	return ui.LineEditorHooks{
-		OnChange:          c.onChange,
-		OnCancel:          c.onCancel,
-		OnTerminalWrite:   c.onTerminalWrite,
-		OnTerminalControl: c.onTerminalControl,
+		RequireExplicitSubmit: true,
+		OnChange:              c.onChange,
+		OnCancel:              c.onCancel,
+		OnTerminalWrite:       c.onTerminalWrite,
+		OnTerminalControl:     c.onTerminalControl,
 	}
 }
 
@@ -881,6 +894,7 @@ func (c *chatMergedPromptComposer) ReadLine() (line string, ok bool, err error) 
 
 func (c *chatMergedPromptComposer) hooks() ui.LineEditorHooks {
 	return ui.LineEditorHooks{
+		RequireExplicitSubmit: true,
 		OnChange:              c.onChange,
 		OnBeforeTerminalWrite: c.onBeforeTerminalWrite,
 		OnTerminalWrite:       c.onTerminalWrite,
@@ -1035,7 +1049,7 @@ func (c *chatTransientLineComposer) restoreDraft(draft ui.LineEditorSnapshot) {
 // hooks wires the raw fallback path: only the control channel is claimed, the
 // text frames keep their legacy writer (no surface owner).
 func (c *chatTransientLineComposer) hooks() ui.LineEditorHooks {
-	return ui.LineEditorHooks{OnTerminalControl: c.onTerminalControl}
+	return ui.LineEditorHooks{RequireExplicitSubmit: true, OnTerminalControl: c.onTerminalControl}
 }
 
 // mergedHooks folds editor frames into the bottom prompt row, mirroring
@@ -1043,6 +1057,7 @@ func (c *chatTransientLineComposer) hooks() ui.LineEditorHooks {
 // existing cancel semantics.
 func (c *chatTransientLineComposer) mergedHooks() ui.LineEditorHooks {
 	return ui.LineEditorHooks{
+		RequireExplicitSubmit: true,
 		OnChange:              c.onMergedChange,
 		OnBeforeTerminalWrite: c.onMergedBeforeTerminalWrite,
 		OnTerminalWrite:       c.onMergedTerminalWrite,
@@ -1111,7 +1126,7 @@ func (c *chatSecretComposerPrompt) ReadLine() (string, error) {
 // bytes stay with the unified terminal writer; unclaimed bytes keep the raw
 // fallback (non-unified byte-identical).
 func (c *chatSecretComposerPrompt) hooks() ui.LineEditorHooks {
-	return ui.LineEditorHooks{OnTerminalText: c.onTerminalText}
+	return ui.LineEditorHooks{RequireExplicitSubmit: true, OnTerminalText: c.onTerminalText}
 }
 
 func (c *chatSecretComposerPrompt) onTerminalText(_ string) bool {

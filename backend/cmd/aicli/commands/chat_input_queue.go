@@ -44,6 +44,7 @@ const (
 	// 消费方缺失（P1-5/P2-4 未落地）时回退 chatInputRouteQueued，保证不丢输入。
 	chatInputRouteImmediate
 	chatInputRouteScreen
+	chatInputRoutePromptChanged
 )
 
 type chatInputRouteResult struct {
@@ -176,69 +177,90 @@ func (s *chatPendingInputSuspension) pendingText() string {
 // signals a ready submission, so an interrupted turn cannot auto-send the
 // follow-ups that were typed while the run was active.
 func (s *chatPendingInputSuspension) RestoreToComposer(session *ChatSession) int {
-	return s.RestoreToComposerWithComposerText(session, "")
+	return s.restoreWithDraft(session, ui.LineEditorSnapshot{})
 }
 
-// RestoreToComposerWithComposerText restores pending input together with the
-// draft that was live in the composer when the turn was interrupted.
-func (s *chatPendingInputSuspension) RestoreToComposerWithComposerText(session *ChatSession, composerText string) int {
+// Keep the live editor's cursor, whitespace and folded pastes intact when
+// placing interrupted follow-ups ahead of its draft.
+func (s *chatPendingInputSuspension) restoreWithDraft(session *ChatSession, draft ui.LineEditorSnapshot) int {
 	if s == nil || s.queue == nil {
 		return 0
 	}
 	restored := 0
 	s.restoreOnce.Do(func() {
-		text := s.pendingText()
+		prefix := s.pendingText()
 		restored = s.count
-		composerText = strings.TrimSpace(normalizeQueuedInputLine(composerText))
-		if composerText != "" {
-			if text == "" {
-				text = composerText
-			} else {
-				text = text + "\n" + composerText
-			}
+		if prefix != "" && draft.Text != "" {
+			prefix += "\n"
 		}
-		if strings.TrimSpace(text) == "" {
+		draft = draft.WithDraftPrefix(prefix)
+		if draft.Text == "" {
 			return
 		}
 		if session != nil && session.Interaction != nil {
-			session.Interaction.SetPromptInput(text)
+			session.Interaction.SetPromptInputSnapshot(draft)
 			return
 		}
-		s.queue.stageDraft(text)
+		s.queue.stageDraft(draft.Text)
 	})
 	return restored
 }
 
-func restoreChatPendingInputAfterInterrupt(session *ChatSession, composerText string) {
+func restoreChatPendingInputAfterInterrupt(session *ChatSession, draft ui.LineEditorSnapshot) {
 	if session == nil {
 		return
 	}
 	if session.InputQueue != nil {
 		suspension := session.InputQueue.suspendPendingInput()
-		suspension.RestoreToComposerWithComposerText(session, composerText)
+		suspension.restoreWithDraft(session, draft)
 		session.setQueuedInputDrainActive(false)
 		session.setQueuedInputEchoed(false)
 		return
 	}
-	composerText = strings.TrimSpace(normalizeQueuedInputLine(composerText))
-	if composerText == "" || session.Interaction == nil {
-		return
+	if draft.Text != "" && session.Interaction != nil {
+		session.Interaction.SetPromptInputSnapshot(draft)
 	}
-	session.Interaction.SetPromptInput(composerText)
 }
 
 type chatInputReadLifecycle struct {
-	session *ChatSession
+	session      *ChatSession
+	consoleOwned bool
+}
+
+// A single read owns both its answer and its cancellation. A late result
+// cannot be picked up by another prompt, even one with the same label.
+type chatCaptureRevision struct {
+	changed  chan struct{}
+	reply    chan chatPriorityReply
+	resolved <-chan struct{}
+	external bool
+}
+
+type chatPriorityReply struct {
+	item chatQueuedInput
+	err  error
+}
+
+// Never block the route lock on a reader that has already picked a result.
+func (r chatCaptureRevision) respond(item chatQueuedInput, err error) {
+	select {
+	case r.reply <- chatPriorityReply{item: item, err: err}:
+	default:
+	}
+}
+
+// An approval/question may span several reads (validation, deny reason).
+type chatPriorityRequest struct {
+	kind, id string
+	resolved chan struct{}
 }
 
 type chatInputQueue struct {
-	reader                *bufio.Reader
-	lines                 chan chatQueuedInput
-	priorityLines         chan chatQueuedInput
-	errs                  chan error
-	readySignal           chan struct{}
-	priorityCaptureSignal chan struct{}
-	start                 sync.Once
+	reader      *bufio.Reader
+	lines       chan chatQueuedInput
+	errs        chan error
+	readySignal chan struct{}
+	start       sync.Once
 	// stdinLoopDone 在 stdinReadLoop 退出（parked/EOF/错误）时关闭。生产无消费者；
 	// 测试用它在恢复 os.Stdin 全局前与读循环建立 join——EOF 判定会读该全局，
 	// 未 join 的替换是数据竞争（go test -race 已暴露）。
@@ -246,7 +268,8 @@ type chatInputQueue struct {
 	mu               sync.RWMutex
 	priorityMode     bool
 	priorityPrompt   string
-	priorityRevision uint64
+	priorityRevision chatCaptureRevision
+	priorityRequest  chatPriorityRequest
 	// externalCaptureActive：TUI busy queued-input capture 持有底部 prompt 行
 	// （chat_send.go -> startBusyQueuedInputCapture）。它只表示"主读取循环不是
 	// 读者"，提问/审批仍必须走控制台合并回答路径。
@@ -277,8 +300,6 @@ type chatInputQueue struct {
 	// I/S 回退为排队——「占有后必达」，绝不丢输入。
 	busyCommandExecutor func(chatQueuedInput) bool
 	routeFeedback       func(string, chatInputRouteResult)
-
-	priorityResolvedElsewhere chan struct{}
 }
 
 func newChatInputQueue(reader *bufio.Reader) *chatInputQueue {
@@ -286,14 +307,11 @@ func newChatInputQueue(reader *bufio.Reader) *chatInputQueue {
 		reader = newChatInputReader()
 	}
 	return &chatInputQueue{
-		reader:                    reader,
-		lines:                     make(chan chatQueuedInput, 32),
-		priorityLines:             make(chan chatQueuedInput, 4),
-		errs:                      make(chan error, 1),
-		readySignal:               make(chan struct{}, 1),
-		priorityCaptureSignal:     make(chan struct{}, 1),
-		priorityResolvedElsewhere: make(chan struct{}, 1),
-		stdinLoopDone:             make(chan struct{}),
+		reader:        reader,
+		lines:         make(chan chatQueuedInput, 32),
+		errs:          make(chan error, 1),
+		readySignal:   make(chan struct{}, 1),
+		stdinLoopDone: make(chan struct{}),
 	}
 }
 
@@ -337,6 +355,7 @@ type stdinLineEvent struct {
 	Text     string
 	Err      error
 	Buffered int
+	revision chatCaptureRevision
 }
 
 // stdinPump 读取 stdin，把短时间内连续到达的行归并成一个 batch。
@@ -358,6 +377,7 @@ func (q *chatInputQueue) stdinPump() {
 	}
 
 	var batch strings.Builder
+	var batchRevision chatCaptureRevision
 	var batchHasBufferedInput bool
 	var terminalErr error
 	var timer *time.Timer
@@ -392,34 +412,27 @@ func (q *chatInputQueue) stdinPump() {
 		batch.Reset()
 		batchHasBufferedInput = false
 		if strings.TrimSpace(text) == "" {
+			return
+		}
+
+		if batchRevision.reply == nil {
 			if q.hasDraft() {
-				q.confirmDraft()
-			}
-			return
-		}
-
-		// 优先提示只接收本次明确输入，不能把普通 draft / ready submission
-		// 当成审批或问题答案。多行回答也直接进入 priorityLines。
-		if q.isPriorityMode() {
-			q.routeInputText(text)
-			return
-		}
-
-		if q.hasDraft() {
-			if isSubmissionCommand(strings.TrimSpace(text)) {
-				q.routeInputText(text)
+				if !isSubmissionCommand(strings.TrimSpace(text)) {
+					q.appendDraft(text)
+					return
+				}
+			} else if q.shouldStageBufferedInput(text, hasBufferedInput) {
+				q.stageDraft(text)
 				return
 			}
+		}
+
+		// A prompt can change while waiting for a paste to settle. Park
+		// ordinary text for review; never replay a stale answer as chat.
+		result := q.routeInputTextAtRevision(text, chatInputSourceStdin, batchRevision.changed)
+		if result.Disposition == chatInputRoutePromptChanged && batchRevision.reply == nil {
 			q.appendDraft(text)
-			return
 		}
-
-		if q.shouldStageBufferedInput(text, hasBufferedInput) {
-			q.stageDraft(text)
-			return
-		}
-
-		q.routeInputText(text)
 	}
 
 	for {
@@ -433,22 +446,27 @@ func (q *chatInputQueue) stdinPump() {
 				}
 				return
 			}
-			text := normalizeBatchText(ev.Text)
-			if ev.Err != nil && terminalErr == nil {
+			if ev.Err != nil {
 				terminalErr = ev.Err
+				// EOF is not a blank Enter and cannot confirm a parked draft.
+				if ev.Text == "" {
+					continue
+				}
 			}
-			if strings.TrimSpace(text) == "" {
+			if batch.Len() > 0 && batchRevision.changed != ev.revision.changed {
 				stopTimer()
-				if batch.Len() == 0 {
-					if q.hasDraft() {
-						q.confirmDraft()
-					}
-				} else {
-					batch.WriteString(ev.Text)
-					if ev.Buffered > 0 {
-						batchHasBufferedInput = true
-					}
-					resetTimer()
+				flushBatch()
+			}
+			batchRevision = ev.revision
+			if ev.Err != nil && batchRevision.reply != nil {
+				// Discard the whole unfinished answer, not just its last line.
+				stopTimer()
+				batch.Reset()
+				continue
+			}
+			if batch.Len() == 0 && strings.TrimSpace(normalizeBatchText(ev.Text)) == "" {
+				if ev.Err == nil && batchRevision.reply == nil && q.hasDraft() {
+					q.confirmDraft()
 				}
 				continue
 			}
@@ -494,7 +512,10 @@ func (q *chatInputQueue) stdinReadLoop(events chan<- stdinLineEvent) {
 		if q.reader != nil {
 			buffered = q.reader.Buffered()
 		}
-		events <- stdinLineEvent{Text: line, Err: err, Buffered: buffered}
+		// The pump can still be waiting on its settle timer when the next
+		// prompt takes over. Bind the line before sending it to the pump.
+		_, _, revision := q.capturePrompt("")
+		events <- stdinLineEvent{Text: line, Err: err, Buffered: buffered, revision: revision}
 		if err != nil {
 			return
 		}
@@ -528,12 +549,16 @@ func (q *chatInputQueue) routeInputText(text string) chatInputRouteResult {
 // Web/远程注入必须传 chatInputSourceWeb，否则优先级确认门会把转发输入误当成
 // 终端人手势。空来源按未知处理（确认门会拒绝）。
 func (q *chatInputQueue) routeInputTextFromSource(text string, source string) chatInputRouteResult {
+	return q.routeInputTextAtRevision(text, source, nil)
+}
+
+func (q *chatInputQueue) routeInputTextAtRevision(text, source string, expected <-chan struct{}) chatInputRouteResult {
 	item := chatQueuedInput{
 		Text:       text,
 		Source:     strings.TrimSpace(source),
 		EnqueuedAt: time.Now().UTC(),
 	}
-	result := q.routeLineWithCommandGate(item, true)
+	result := q.routeLineWithCommandGate(item, true, expected)
 	if result.rejected() {
 		q.notifyRouteFeedback(text, result)
 	}
@@ -1102,7 +1127,7 @@ func (q *chatInputQueue) readPriorityLine(ctx context.Context) (string, error) {
 }
 
 // readPriorityLineWithPrompt 等待一行优先级输入，并在等待期间可被外部信号
-// （priorityResolvedElsewhere）中断。调用方负责在哨兵错误上重试/跳过。
+// （同一审批/问题由其它入口解决）中断。调用方负责在哨兵错误上重试/跳过。
 func (q *chatInputQueue) readPriorityLineWithPrompt(ctx context.Context, prompt string) (string, error) {
 	item, err := q.readPriorityItemWithPrompt(ctx, prompt)
 	if err != nil {
@@ -1119,32 +1144,39 @@ func (q *chatInputQueue) readPriorityItemWithPrompt(ctx context.Context, prompt 
 	if q == nil {
 		return chatQueuedInput{}, io.EOF
 	}
-	q.setPriorityCapture(true, prompt)
+	revision := q.setPriorityCapture(true, prompt)
+	if revision.reply == nil {
+		// Another prompt already owns stdin. Do not release its row.
+		return chatQueuedInput{}, errChatInteractivePromptCancelled
+	}
 	defer q.setPriorityCapture(false, "")
-	if !q.hasExternalInputCaptureActive() {
+	if !revision.external {
 		q.startPump()
 	}
 	for {
 		select {
-		case item := <-q.priorityLines:
-			return item, nil
-		case <-q.priorityResolvedElsewhere:
+		case <-revision.resolved:
 			return chatQueuedInput{}, errChatInteractivePromptResolvedElsewhere
+		default:
+		}
+		select {
+		case reply := <-revision.reply:
+			return reply.item, reply.err
 		default:
 		}
 		if terminalErr := q.terminalError(); terminalErr != nil {
 			return chatQueuedInput{}, terminalErr
 		}
 		select {
-		case item := <-q.priorityLines:
-			return item, nil
-		case <-q.priorityResolvedElsewhere:
+		case reply := <-revision.reply:
+			return reply.item, reply.err
+		case <-revision.resolved:
 			return chatQueuedInput{}, errChatInteractivePromptResolvedElsewhere
 		case err := <-q.errs:
 			select {
-			case item := <-q.priorityLines:
-				return item, nil
-			case <-q.priorityResolvedElsewhere:
+			case reply := <-revision.reply:
+				return reply.item, reply.err
+			case <-revision.resolved:
 				return chatQueuedInput{}, errChatInteractivePromptResolvedElsewhere
 			default:
 			}
@@ -1253,7 +1285,10 @@ queuedCaptured:
 }
 
 func newChatInputReadLifecycle(session *ChatSession) chatInputReadLifecycle {
-	return chatInputReadLifecycle{session: session}
+	return chatInputReadLifecycle{
+		session:      session,
+		consoleOwned: session != nil && session.InputQueue.consoleInputCaptureActive(),
+	}
 }
 
 func (l chatInputReadLifecycle) beginReadyRead() {
@@ -1274,9 +1309,12 @@ func (l chatInputReadLifecycle) finishQueuedReadyRead(line string, err error) {
 }
 
 func (l chatInputReadLifecycle) finishQueuedPriorityRead(err error) {
-	if err != nil {
-		l.resetPromptState()
+	// Use ownership at read start. On EOF the busy editor can restore
+	// the draft and release stdin before this waiter gets scheduled.
+	if err == nil || l.consoleOwned {
+		return
 	}
+	l.resetPromptState()
 }
 
 func (l chatInputReadLifecycle) markReadyLineQueued(line string) {
@@ -1495,25 +1533,19 @@ func shouldRoutePriorityPromptThroughQueue(session *ChatSession) bool {
 
 func chatInteractiveReadTransientLine(session *ChatSession, ctx context.Context) (string, error) {
 	if shouldRoutePriorityPromptThroughQueue(session) {
+		lifecycle := newChatInputReadLifecycle(session)
 		line, err := session.InputQueue.readPriorityLine(ctx)
-		newChatInputReadLifecycle(session).finishQueuedPriorityRead(err)
+		lifecycle.finishQueuedPriorityRead(err)
 		return line, err
 	}
 	if session != nil && session.InputBox != nil {
 		return newChatTransientLineComposer(session).ReadLine()
 	}
-	if line, ok, err := readConfiguredChatConsoleLine(ctx); ok {
-		if err != nil {
-			return "", err
-		}
-		return line, nil
+	line, err := readChatSessionLine(ctx, chatSessionInputReader(session))
+	if err != nil {
+		return "", err
 	}
-	reader := chatSessionInputReader(session)
-	line, err := reader.ReadString('\n')
-	if line != "" {
-		return line, nil
-	}
-	return "", err
+	return line, nil
 }
 
 func chatInteractiveReadPriorityLineWithPrompt(session *ChatSession, ctx context.Context, prompt string) (string, error) {
@@ -1529,8 +1561,9 @@ func chatInteractiveReadPriorityLineWithPrompt(session *ChatSession, ctx context
 // 路径天然是本机终端，标为 stdin。
 func chatInteractiveReadPriorityItemWithPrompt(session *ChatSession, ctx context.Context, prompt string) (chatQueuedInput, error) {
 	if shouldRoutePriorityPromptThroughQueue(session) {
+		lifecycle := newChatInputReadLifecycle(session)
 		item, err := session.InputQueue.readPriorityItemWithPrompt(ctx, prompt)
-		newChatInputReadLifecycle(session).finishQueuedPriorityRead(err)
+		lifecycle.finishQueuedPriorityRead(err)
 		return item, err
 	}
 	local := func(line string, err error) (chatQueuedInput, error) {
@@ -1540,20 +1573,17 @@ func chatInteractiveReadPriorityItemWithPrompt(session *ChatSession, ctx context
 		line, err := newChatModalComposerPrompt(session, prompt).ReadLine()
 		return local(line, err)
 	}
-	if line, ok, err := readConfiguredChatConsoleLine(ctx); ok {
-		return local(line, err)
-	}
 	line, err := chatInteractiveReadTransientLine(session, ctx)
 	return local(line, err)
 }
 
 // chatSignalPriorityResolvedElsewhere 通知 console 端的优先级读取（如提问/审批等待）
 // 答案已被其它入口（如 web client）解决，使其通过哨兵错误跳过本次提示。
-func chatSignalPriorityResolvedElsewhere(session *ChatSession) {
+func chatSignalPriorityResolvedElsewhere(session *ChatSession, kind, id string) {
 	if session == nil || session.InputQueue == nil {
 		return
 	}
-	session.InputQueue.signalPriorityReadResolvedElsewhere()
+	session.InputQueue.signalPriorityReadResolvedElsewhere(kind, id)
 }
 
 func chatInteractiveReadPrioritySecretWithPrompt(session *ChatSession, ctx context.Context, prompt string) (string, error) {
@@ -1582,15 +1612,16 @@ func chatInteractiveReadPrioritySecretWithPrompt(session *ChatSession, ctx conte
 		defer clearRuntimeComposerPrompt(session)
 	}
 	if shouldRoutePriorityPromptThroughQueue(session) {
+		lifecycle := newChatInputReadLifecycle(session)
 		line, err := session.InputQueue.readPriorityLineWithPrompt(ctx, readPrompt)
-		newChatInputReadLifecycle(session).finishQueuedPriorityRead(err)
+		lifecycle.finishQueuedPriorityRead(err)
 		return line, err
 	}
 	if session != nil && session.InputBox != nil {
 		return newChatSecretComposerPrompt(session, readPrompt).ReadLine()
 	}
 	if chatIsInteractiveTerminal() {
-		return ui.NewInputBox(nil).ReadTransientSecretPrompt(readPrompt)
+		return ui.NewInputBox(nil).ReadTransientSecretPromptWithHooks(readPrompt, ui.LineEditorHooks{RequireExplicitSubmit: true})
 	}
 	return chatInteractiveReadTransientLine(session, ctx)
 }
@@ -1655,30 +1686,45 @@ func (q *chatInputQueue) ensureChannels() {
 	if q.lines == nil {
 		q.lines = make(chan chatQueuedInput, 32)
 	}
-	if q.priorityLines == nil {
-		q.priorityLines = make(chan chatQueuedInput, 4)
-	}
 	if q.errs == nil {
 		q.errs = make(chan error, 1)
 	}
 	if q.readySignal == nil {
 		q.readySignal = make(chan struct{}, 1)
 	}
-	if q.priorityCaptureSignal == nil {
-		q.priorityCaptureSignal = make(chan struct{}, 1)
+}
+
+// Register before checking actor state: a web answer between that check and
+// the first console read must wake this request, not a later question.
+func (q *chatInputQueue) watchPriorityRequest(kind, id string) func() {
+	if q == nil || strings.TrimSpace(id) == "" {
+		return func() {}
 	}
-	if q.priorityResolvedElsewhere == nil {
-		q.priorityResolvedElsewhere = make(chan struct{}, 1)
+	request := chatPriorityRequest{kind: kind, id: strings.TrimSpace(id), resolved: make(chan struct{}, 1)}
+	q.mu.Lock()
+	q.priorityRequest = request
+	q.mu.Unlock()
+	return func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.priorityRequest == request {
+			q.priorityRequest = chatPriorityRequest{}
+		}
 	}
 }
 
-func (q *chatInputQueue) signalPriorityReadResolvedElsewhere() {
+func (q *chatInputQueue) signalPriorityReadResolvedElsewhere(kind, id string) {
 	if q == nil {
 		return
 	}
-	q.ensureChannels()
+	q.mu.RLock()
+	request := q.priorityRequest
+	q.mu.RUnlock()
+	if request.kind != kind || request.id != strings.TrimSpace(id) {
+		return
+	}
 	select {
-	case q.priorityResolvedElsewhere <- struct{}{}:
+	case request.resolved <- struct{}{}:
 	default:
 	}
 }
@@ -1715,30 +1761,35 @@ func (q *chatInputQueue) terminalError() error {
 	return q.terminalErr
 }
 
-func (q *chatInputQueue) setPriorityCapture(active bool, prompt string) {
+func (q *chatInputQueue) setPriorityCapture(active bool, prompt string) chatCaptureRevision {
 	if q == nil {
-		return
+		return chatCaptureRevision{}
 	}
 	q.ensureChannels()
 	prompt = strings.TrimRight(prompt, "\r\n")
-	changed := false
+	if !active {
+		prompt = ""
+	}
 	q.routeMu.Lock()
+	defer q.routeMu.Unlock()
 	q.mu.Lock()
+	defer q.mu.Unlock()
+	if active && q.priorityMode {
+		return chatCaptureRevision{}
+	}
 	if q.priorityMode != active || q.priorityPrompt != prompt {
-		changed = true
-		q.priorityRevision++
+		if q.priorityRevision.changed != nil {
+			close(q.priorityRevision.changed)
+		}
+		q.priorityRevision = chatCaptureRevision{changed: make(chan struct{})}
+		if active {
+			q.priorityRevision.reply = make(chan chatPriorityReply, 1)
+			q.priorityRevision.resolved = q.priorityRequest.resolved
+			q.priorityRevision.external = q.externalCaptureActive || q.webCaptureActive
+		}
+		q.priorityMode, q.priorityPrompt = active, prompt
 	}
-	q.priorityMode = active
-	if active {
-		q.priorityPrompt = prompt
-	} else {
-		q.priorityPrompt = ""
-	}
-	q.mu.Unlock()
-	q.routeMu.Unlock()
-	if changed {
-		q.signalPriorityCaptureChange()
-	}
+	return q.priorityRevision
 }
 
 func (q *chatInputQueue) isPriorityMode() bool {
@@ -1750,44 +1801,21 @@ func (q *chatInputQueue) isPriorityMode() bool {
 	return q.priorityMode
 }
 
-func (q *chatInputQueue) capturePrompt(defaultPrompt string) (string, bool, uint64) {
+func (q *chatInputQueue) capturePrompt(defaultPrompt string) (string, bool, chatCaptureRevision) {
 	if q == nil {
-		return defaultPrompt, false, 0
+		return defaultPrompt, false, chatCaptureRevision{}
 	}
-	q.mu.RLock()
-	defer q.mu.RUnlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.priorityRevision.changed == nil {
+		q.priorityRevision.changed = make(chan struct{})
+	}
 	if q.priorityMode && strings.TrimSpace(q.priorityPrompt) != "" {
 		return q.priorityPrompt, true, q.priorityRevision
 	}
-	return defaultPrompt, false, q.priorityRevision
-}
-
-func (q *chatInputQueue) priorityCaptureRevision() uint64 {
-	if q == nil {
-		return 0
-	}
-	q.mu.RLock()
-	defer q.mu.RUnlock()
-	return q.priorityRevision
-}
-
-func (q *chatInputQueue) priorityCaptureChanges() <-chan struct{} {
-	if q == nil {
-		return nil
-	}
-	q.ensureChannels()
-	return q.priorityCaptureSignal
-}
-
-func (q *chatInputQueue) signalPriorityCaptureChange() {
-	if q == nil {
-		return
-	}
-	q.ensureChannels()
-	select {
-	case q.priorityCaptureSignal <- struct{}{}:
-	default:
-	}
+	// An unlabeled priority read still owns the answer channel. It must not
+	// inherit the ordinary draft or its Ctrl+C / Ctrl+G shortcuts.
+	return defaultPrompt, q.priorityMode, q.priorityRevision
 }
 
 // setExternalInputCaptureActive 标记 TUI busy queued-input capture 持有底部
@@ -1800,6 +1828,20 @@ func (q *chatInputQueue) setExternalInputCaptureActive(active bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.externalCaptureActive = active
+}
+
+// Release stdin and wake any outstanding console waiter atomically. A
+// per-read failure must not sit in the main queue for the next prompt.
+func (q *chatInputQueue) endConsoleInputCapture(err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.externalCaptureActive = false
+	if q.priorityMode {
+		if err == nil {
+			err = context.Canceled
+		}
+		q.priorityRevision.respond(chatQueuedInput{}, err)
+	}
 }
 
 // setWebInputCaptureActive 标记输入面由外部 Web/远程客户端接管。与 busy
@@ -1880,7 +1922,7 @@ func (q *chatInputQueue) consoleInputCaptureActive() bool {
 }
 
 func (q *chatInputQueue) routeLine(item chatQueuedInput) chatInputRouteResult {
-	return q.routeLineWithCommandGate(item, false)
+	return q.routeLineWithCommandGate(item, false, nil)
 }
 
 // enqueueOrdinaryLine bypasses the priority-answer channel while preserving
@@ -1898,7 +1940,7 @@ func (q *chatInputQueue) enqueueOrdinaryLine(item chatQueuedInput) {
 	q.lines <- item
 }
 
-func (q *chatInputQueue) routeLineWithCommandGate(item chatQueuedInput, enforceCommandGate bool) chatInputRouteResult {
+func (q *chatInputQueue) routeLineWithCommandGate(item chatQueuedInput, enforceCommandGate bool, expected <-chan struct{}) chatInputRouteResult {
 	if q == nil {
 		return chatInputRouteResult{Disposition: chatInputRouteQueued}
 	}
@@ -1906,12 +1948,17 @@ func (q *chatInputQueue) routeLineWithCommandGate(item chatQueuedInput, enforceC
 	q.routeMu.Lock()
 	defer q.routeMu.Unlock()
 	q.mu.RLock()
-	priorityMode := q.priorityMode
+	revision := q.priorityRevision
 	resolver := q.commandPolicy
 	executor := q.busyCommandExecutor
 	q.mu.RUnlock()
-	if priorityMode {
-		q.priorityLines <- item
+	// Check and route under the same lock as setPriorityCapture. A prompt
+	// can change after ReadLine returned but before Enter reaches this gate.
+	if expected != nil && expected != revision.changed {
+		return chatInputRouteResult{Disposition: chatInputRoutePromptChanged}
+	}
+	if revision.reply != nil {
+		revision.respond(item, nil)
 		return chatInputRouteResult{Disposition: chatInputRoutePriority}
 	}
 	if enforceCommandGate && isSlashCommandInput(item.Text) && resolver != nil {

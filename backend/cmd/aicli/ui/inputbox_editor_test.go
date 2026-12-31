@@ -884,6 +884,120 @@ func TestReadInteractiveLine_HandlesBracketedPasteAsAtomicMultiLineInput(t *test
 	}
 }
 
+func TestEditorPasteBoundary(t *testing.T) {
+	// The default reader consumes 64 bytes. Split a Chinese rune and then
+	// exercise each possible split in the six-byte closing delimiter.
+	for size := 53; size <= 60; size++ {
+		body := strings.Repeat("a", size-6) + "中文"
+		input := "\x1b[200~" + body + "\x1b[201~\r"
+		got, err := readInteractiveLine(strings.NewReader(input), io.Discard, "> ", nil, nil)
+		if err != nil || got != body {
+			t.Errorf("size=%d: got %q, err=%v", size, got, err)
+		}
+	}
+}
+
+func TestEditorPasteSplitCRLF(t *testing.T) {
+	for _, rest := range []string{"\n乙", "\n\n乙", "\r\n乙", "乙"} {
+		reader := &chunkedReader{chunks: [][]byte{
+			[]byte("\x1b[200~甲\r"), []byte(rest + "\x1b[201~\r"),
+		}}
+		got, err := readInteractiveLine(reader, io.Discard, "> ", nil, nil)
+		if want := NormalizePastedText("甲\r" + rest); err != nil || got != want {
+			t.Errorf("rest=%q: got %q, want %q, err=%v", rest, got, want, err)
+		}
+	}
+}
+
+func TestReadInteractiveLine_CtrlDIsNotStreamEOF(t *testing.T) {
+	for _, input := range []string{"甲\x04乙\r", "甲乙\x02"} {
+		got, err := readInteractiveLine(strings.NewReader(input), io.Discard, "> ", nil, nil)
+		if err != nil || got != "甲乙" {
+			t.Errorf("input=%q: got %q, err=%v", input, got, err)
+		}
+	}
+}
+
+func TestEditorPasteIgnoresShortcutBytes(t *testing.T) {
+	input := "\x1b[200~甲\x03乙\x04丙\x1b[201~\r"
+	got, err := readInteractiveLine(strings.NewReader(input), io.Discard, "> ", nil, nil)
+	if err != nil || got != "甲乙丙" {
+		t.Fatalf("control bytes in a paste ran editor shortcuts: %q, %v", got, err)
+	}
+}
+
+func TestEditorPasteClosedStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var last LineEditorSnapshot
+	h := &LineEditorHooks{OnChange: func(s LineEditorSnapshot) { last = s }}
+	line, err := ReadInteractiveLineContextWithPromptHooks(ctx, strings.NewReader("\x1b[200~未完成"), io.Discard, "> ", h)
+	if !errors.Is(err, io.EOF) || line != "" || last.Text != "未完成" || last.PasteActive {
+		t.Fatalf("want a parked draft, no submission or spin: line=%q err=%v last=%+v", line, err, last)
+	}
+}
+
+// A prompt can take over while the terminal read returns the last paste
+// chunk. Neither drop the bytes already read nor run keys after the marker.
+type pasteHandoffReader struct {
+	cancel context.CancelFunc
+	tail   string
+}
+
+func (r pasteHandoffReader) Read(p []byte) (int, error) {
+	r.cancel()
+	return copy(p, r.tail), context.Canceled
+}
+
+func TestEditorPastePromptHandoff(t *testing.T) {
+	for _, tail := range []string{"", "\n乙\x03\x04\x1b[201~y\r"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		input := io.MultiReader(strings.NewReader("前\x1b[200~甲\r"), pasteHandoffReader{cancel, tail})
+		var last LineEditorSnapshot
+		h := &LineEditorHooks{OnChange: func(s LineEditorSnapshot) { last = s }}
+		line, err := ReadInteractiveLineContextWithPromptHooks(ctx, input, io.Discard, "> ", h)
+		cancel()
+		want := "前甲\n"
+		if tail != "" {
+			want += "乙"
+		}
+		if !errors.Is(err, context.Canceled) || line != "" || last.PasteActive || last.Text != want {
+			t.Errorf("handoff: line=%q err=%v draft=%q active=%t; want %q", line, err, last.Text, last.PasteActive, want)
+		}
+	}
+}
+
+func TestReadInteractiveLine_ClosedPipe(t *testing.T) {
+	for _, input := range []string{"甲乙\x02", "\x1b[200~甲乙", "甲乙\n", "甲乙\r"} {
+		t.Run(input, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if _, err := w.WriteString(input); err != nil {
+				w.Close()
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var last LineEditorSnapshot
+			h := &LineEditorHooks{OnChange: func(s LineEditorSnapshot) { last = s }}
+			line, err := ReadInteractiveLineContextWithPromptHooks(ctx, r, io.Discard, "> ", h)
+			if strings.HasSuffix(input, "\n") || strings.HasSuffix(input, "\r") {
+				if err != nil || line != "甲乙" {
+					t.Fatalf("lost final Enter: line=%q err=%v", line, err)
+				}
+			} else if !errors.Is(err, io.EOF) || line != "" || last.Text != "甲乙" || last.PasteActive {
+				t.Fatalf("expected a parked draft: line=%q err=%v last=%+v", line, err, last)
+			}
+		})
+	}
+}
+
 func TestReadInteractiveLine_DisplaysBracketedPasteAfterIdleBeforeEndMarker(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -1253,6 +1367,17 @@ func TestReadInteractiveLine_LargeBracketedPasteUsesPlaceholderButSubmitsFullTex
 	}
 	if strings.Contains(rendered, large) {
 		t.Fatalf("expected rendered input to avoid full large paste")
+	}
+}
+
+func TestEditorFoldedPasteSurvivesHistory(t *testing.T) {
+	large := strings.Repeat("测", LargePasteCharThreshold+1)
+	for _, keys := range []string{"\x1b[A\x1b[B", "\x12\x07"} {
+		input := "\x1b[200~" + large + "\x1b[201~" + keys + "\r"
+		got, err := readInteractiveLine(strings.NewReader(input), io.Discard, "> ", []string{"old"}, nil)
+		if err != nil || got != large {
+			t.Errorf("history keys %q: got %d bytes, want %d; err=%v", keys, len(got), len(large), err)
+		}
 	}
 }
 

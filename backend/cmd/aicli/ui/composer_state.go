@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -14,6 +16,45 @@ type PendingPaste struct {
 	Text        string
 	start       int
 	end         int
+}
+
+// DraftPastes is an immutable handoff between editor reads. Never infer a
+// paste from a placeholder string: a user can type the same text literally.
+type DraftPastes struct {
+	text     string
+	pending  []PendingPaste
+	counters map[int]int
+}
+
+func (c *ComposerState) draftPastes(text string) *DraftPastes {
+	if len(c.pendingPastes) == 0 {
+		return nil
+	}
+	return &DraftPastes{text: text, pending: c.PendingPastes(), counters: maps.Clone(c.largePasteCounters)}
+}
+
+func (c *ComposerState) restoreDraftPastes(text string, pastes *DraftPastes) {
+	if pastes == nil || pastes.text != text {
+		return
+	}
+	c.pendingPastes = slices.Clone(pastes.pending)
+	c.largePasteCounters = maps.Clone(pastes.counters)
+}
+
+// WithDraftPrefix prepends text recovered from the queue without expanding
+// any folded pastes. Cursor and paste ranges use runes, not byte offsets.
+func (s LineEditorSnapshot) WithDraftPrefix(prefix string) LineEditorSnapshot {
+	if prefix == "" {
+		return s
+	}
+	prefix = NormalizePastedText(prefix)
+	state := NewComposerState()
+	state.SetText(s.Text)
+	state.restoreDraftPastes(s.Text, s.Pastes)
+	s.Cursor += state.InsertTextAt(0, prefix)
+	s.Text = state.Text()
+	s.Pastes = state.draftPastes(s.Text)
+	return s
 }
 
 type ComposerState struct {
@@ -108,6 +149,28 @@ func (c *ComposerState) ReplaceText(text string) int {
 	c.text = append(c.text[:0], []rune(text)...)
 	c.pendingPastes = c.pendingPastes[:0]
 	return len(c.text)
+}
+
+// Completion and attachment hooks return the whole line for a local edit.
+// Retain folded ranges outside that edit, using the cursor to disambiguate
+// repeated text. A history recall is a different draft and uses ReplaceText.
+func (c *ComposerState) applyEditorReplacement(cursor int, next []rune, nextCursor int) {
+	if len(c.pendingPastes) != 0 && !slices.Equal(c.text, next) {
+		start := 0
+		for start < min(cursor, nextCursor) && c.text[start] == next[start] {
+			start++
+		}
+		end, nextEnd := len(c.text), len(next)
+		for end > cursor && nextEnd > nextCursor && c.text[end-1] == next[nextEnd-1] {
+			end--
+			nextEnd--
+		}
+		c.shiftPendingPastesForDelete(start, end)
+		c.text = append(c.text[:0], next...)
+		c.shiftPendingPastesForInsert(start, nextEnd-start)
+		return
+	}
+	c.text = append(c.text[:0], next...)
 }
 
 func (c *ComposerState) HandlePasteAt(cursor int, pasted string) int {

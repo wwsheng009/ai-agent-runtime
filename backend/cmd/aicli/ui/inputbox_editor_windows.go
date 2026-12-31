@@ -4,10 +4,12 @@ package ui
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -73,6 +75,56 @@ func interactiveStdinNeedsPolledReadiness() bool {
 	return windows.GetConsoleMode(windows.Handle(os.Stdin.Fd()), &mode) == nil
 }
 
+// os.File.Read on a console can consume len(dst) UTF-16 units but return
+// only len(dst) UTF-8 bytes. The rest (possibly including Enter) stays in
+// Go's private buffer, invisible to the next console readiness check.
+// Bound each ReadConsoleW so the whole result fits in the editor buffer.
+type consoleEditorReader struct {
+	handle windows.Handle
+	units  [maxSpecialConsoleInputScan]uint16
+	held   int // one trailing high surrogate, completed by the next read
+}
+
+func platformInteractiveReader(file *os.File) io.Reader {
+	if file != os.Stdin || !interactiveStdinNeedsPolledReadiness() {
+		return file
+	}
+	return &consoleEditorReader{handle: windows.Handle(file.Fd())}
+}
+
+func (r *consoleEditorReader) Read(dst []byte) (int, error) {
+	// One UTF-16 unit encodes to at most three bytes, a pair to four.
+	limit := min(len(r.units), len(dst)/3) - r.held
+	if limit <= 0 {
+		return 0, io.ErrShortBuffer
+	}
+	var n uint32
+	if err := windows.ReadConsole(r.handle, &r.units[r.held], uint32(limit), &n, nil); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, io.EOF
+	}
+	return r.encode(dst, int(n)+r.held), nil
+}
+
+func (r *consoleEditorReader) encode(dst []byte, count int) int {
+	r.held = 0
+	last := r.units[count-1]
+	if last >= 0xd800 && last <= 0xdbff {
+		r.held = 1
+		count--
+	}
+	out := dst[:0]
+	for _, ch := range utf16.Decode(r.units[:count]) {
+		out = utf8.AppendRune(out, ch)
+	}
+	if r.held != 0 {
+		r.units[0] = last
+	}
+	return len(out)
+}
+
 // interactiveOutputNeedsTrailingNewline 判断输出设备是否需要「帧尾 \n」补偿。
 // MobaXterm/cygwin/mintty 等桥接终端把 stdout 按 \n 行缓冲（实测探针：无 \n
 // 的字节流会积压到下一个 \n 才显示），交互渲染帧必须以 \n 结尾才会实时可见。
@@ -103,6 +155,10 @@ func platformWaitForInteractiveInputReady(fd int, timeout time.Duration) (bool, 
 			// console input handle. Console event peeking fails there, but
 			// PeekNamedPipe can still provide non-blocking readiness.
 			ready, err = hasPendingPipeInput(handle)
+			if errors.Is(err, windows.ERROR_BROKEN_PIPE) {
+				// The writer closed and all buffered bytes have been read.
+				return false, io.EOF
+			}
 			if err != nil {
 				// If neither console nor pipe peeking works, callers must
 				// choose between direct blocking reads and timeout-based

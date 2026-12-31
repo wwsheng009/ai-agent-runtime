@@ -6745,6 +6745,7 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 			}
 			return
 		}
+		defer b.session.InputQueue.watchPriorityRequest(event.Type, requestID)()
 		if !b.approvalStillPending(event.SessionID, requestID) {
 			// 双入口一致性：审批已被其它入口（如 web client）处理，无需在 console 询问。
 			return
@@ -6835,6 +6836,7 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 			}
 			return
 		}
+		defer b.session.InputQueue.watchPriorityRequest(event.Type, questionID)()
 		if !b.questionStillPending(event.SessionID, questionID) {
 			// 双入口一致性：问题已被其它入口（如 web client）回答，无需在 console 询问。
 			return

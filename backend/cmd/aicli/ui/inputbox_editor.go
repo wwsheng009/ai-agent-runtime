@@ -117,7 +117,9 @@ type editorKey struct {
 	kind               editorKeyKind
 	r                  rune
 	fromCarriageReturn bool
+	fromLineFeed       bool // bare LF, not an already decoded CRLF
 	fromConsoleCtrlV   bool
+	fromReaderEOF      bool // distinguish a closed stream from a typed Ctrl+D
 	// chord 是规范化按键组合（如 "ctrl+t"、"shift+tab"），供 keymap 动作路由
 	// 使用；空串表示该键不参与动作路由。
 	chord string
@@ -147,7 +149,7 @@ func (ib *InputBox) ReadTransientSecretPromptWithHooks(prompt string, hooks Line
 	}
 	writeEditorText(hooks, prompt)
 	if !IsInteractiveTerminal() {
-		return readBufferedLine(os.Stdin)
+		return readBufferedLine(os.Stdin, hooks.RequireExplicitSubmit)
 	}
 	raw, err := term.ReadPassword(int(os.Stdin.Fd()))
 	writeEditorText(hooks, "\n")
@@ -174,7 +176,7 @@ func (ib *InputBox) readPromptWithHooksContext(ctx context.Context, prompt strin
 	}
 
 	if !IsInteractiveTerminal() {
-		line, err := readBufferedLine(os.Stdin)
+		line, err := readBufferedLine(os.Stdin, hooks.RequireExplicitSubmit)
 		if err == nil && keepHistory && strings.TrimSpace(line) != "" {
 			ib.AddToHistory(line)
 		}
@@ -184,7 +186,7 @@ func (ib *InputBox) readPromptWithHooksContext(ctx context.Context, prompt strin
 	fd := int(os.Stdin.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
-		line, readErr := readBufferedLine(os.Stdin)
+		line, readErr := readBufferedLine(os.Stdin, hooks.RequireExplicitSubmit)
 		if readErr == nil && keepHistory && strings.TrimSpace(line) != "" {
 			ib.AddToHistory(line)
 		}
@@ -246,12 +248,15 @@ func writeEditorRaw(text string) {
 	_, _ = WriteTerminalText(os.Stdout, text)
 }
 
-func readBufferedLine(reader io.Reader) (string, error) {
+func readBufferedLine(reader io.Reader, requireExplicitSubmit bool) (string, error) {
 	if reader == nil {
 		return "", io.EOF
 	}
 	bufReader := bufio.NewReader(reader)
 	line, err := bufReader.ReadString('\n')
+	if requireExplicitSubmit && err != nil {
+		return "", err
+	}
 	if line != "" {
 		return strings.TrimRight(line, "\r\n"), nil
 	}
@@ -296,12 +301,15 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		composer.SetCollapseLargePaste(hooks.CollapsePastedText)
 	}
 	composer.SetText(initialText)
+	if hooks != nil {
+		composer.restoreDraftPastes(initialText, hooks.InitialPastes)
+	}
 	cursor := initialCursor
 	if cursor < 0 || cursor > len(line) {
 		cursor = len(line)
 	}
 	historyPos := len(history)
-	var draft []rune
+	var draft LineEditorSnapshot
 	var promoteDraft func()
 	// Bracketed paste arrives as a bounded burst; keep it in-memory until the
 	// closing marker so the terminal only redraws once for the whole paste.
@@ -311,7 +319,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 	var pasteBurst PasteBurst
 	var yankBuffer []rune
 	var reverseSearchQuery []rune
-	var reverseSearchOriginal []rune
+	var reverseSearchOriginal LineEditorSnapshot
 	reverseSearchStart := len(history)
 	reverseSearchActive := false
 	pending := takeInteractiveInputCarryover()
@@ -319,8 +327,12 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		pending = make([]byte, 0, 16)
 	}
 	pasteActive := false
+	pasteEndedInCR := false
 	pasteInsertActive := false
 	stdinFile, _ := reader.(*os.File)
+	if stdinFile != nil {
+		reader = platformInteractiveReader(stdinFile)
+	}
 	lastRenderedRows := 1
 	// lastCursorRow / lastCursorCol 记录上一次重绘结束时光标的相对坐标
 	// （行偏移基于“输入锚点行”，列基于终端视口的列号，与 interactiveInputVisualPosition 一致）。
@@ -356,8 +368,10 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		viewport := calculateInteractiveInputViewport(line, cursor, terminalVisibleWidth(prompt), termWidth, maxVisibleRows(), viewportStartRow)
 		viewportStartRow = viewport.startRow
 		logicalLine, logicalLines := interactiveInputLogicalPosition(line, cursor)
+		text := string(line)
 		return LineEditorSnapshot{
-			Text:             string(line),
+			Text:             text,
+			Pastes:           composer.draftPastes(text),
 			Cursor:           cursor,
 			Prompt:           prompt,
 			HistoryPos:       historyPos,
@@ -412,15 +426,13 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 	}
 	applyReplacement := func(repl LineEditorReplacement) {
 		promoteDraft()
-		composer.ReplaceText(repl.Text)
-		line = []rune(composer.Text())
-		cursor = repl.Cursor
-		if cursor < 0 {
-			cursor = len(line)
+		line = []rune(repl.Text)
+		nextCursor := repl.Cursor
+		if nextCursor < 0 || nextCursor > len(line) {
+			nextCursor = len(line)
 		}
-		if cursor > len(line) {
-			cursor = len(line)
-		}
+		composer.applyEditorReplacement(cursor, line, nextCursor)
+		cursor = nextCursor
 		emitChange()
 		redraw()
 	}
@@ -570,10 +582,16 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		redraw()
 	}
 
-	setLine := func(next []rune) {
-		composer.ReplaceText(string(next))
-		line = []rune(composer.Text())
-		cursor = len(line)
+	// History entries are plain text. Only the original editor snapshot
+	// can restore the payload behind its visible paste placeholders.
+	setLine := func(next LineEditorSnapshot) {
+		composer.ReplaceText(next.Text)
+		composer.restoreDraftPastes(next.Text, next.Pastes)
+		line = []rune(next.Text)
+		cursor = next.Cursor
+		if cursor < 0 || cursor > len(line) {
+			cursor = len(line)
+		}
 		emitChange()
 		redraw()
 	}
@@ -774,13 +792,13 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 	clearReverseSearchState := func() {
 		reverseSearchActive = false
 		reverseSearchQuery = reverseSearchQuery[:0]
-		reverseSearchOriginal = reverseSearchOriginal[:0]
+		reverseSearchOriginal = LineEditorSnapshot{}
 		reverseSearchStart = len(history)
 	}
 
 	beginReverseSearch := func() {
 		if !reverseSearchActive {
-			reverseSearchOriginal = append(reverseSearchOriginal[:0], line...)
+			reverseSearchOriginal = snapshot()
 			reverseSearchQuery = append(reverseSearchQuery[:0], line...)
 			reverseSearchStart = len(history)
 			reverseSearchActive = true
@@ -793,14 +811,14 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			return
 		}
 		reverseSearchStart = idx
-		setLine([]rune(match))
+		setLine(LineEditorSnapshot{Text: match, Cursor: -1})
 	}
 
 	abortReverseSearch := func() {
 		if !reverseSearchActive {
 			return
 		}
-		setLine(append([]rune(nil), reverseSearchOriginal...))
+		setLine(reverseSearchOriginal)
 		clearReverseSearchState()
 	}
 
@@ -834,6 +852,9 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 				return nil
 			}
 			ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
+			if errors.Is(err, io.EOF) {
+				return nil // process EOF in the key loop, flushing the burst
+			}
 			if err != nil {
 				if errors.Is(err, errInteractiveInputReadinessUnsupported) {
 					time.Sleep(timeout)
@@ -851,6 +872,61 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		return nil
 	}
 
+	finishBracketedPaste := func() {
+		if len(pasteBuffer) > 0 {
+			insertPastedText(string(pasteBuffer))
+			pasteBuffer = pasteBuffer[:0]
+		}
+		pasteActive = false
+		pasteEndedInCR = false
+		emitChange()
+	}
+
+	// Bracketed text is data, not a series of shortcuts. Use the same
+	// decoder when a prompt takes over during a terminal read.
+	consumePasteKey := func(key editorKey) {
+		skipLF := pasteEndedInCR && key.fromLineFeed
+		pasteEndedInCR = key.fromCarriageReturn
+		if skipLF {
+			return
+		}
+		switch key.kind {
+		case editorKeyRune:
+			if !unicode.IsControl(key.r) {
+				pasteBuffer = append(pasteBuffer, key.r)
+			}
+		case editorKeyComplete:
+			pasteBuffer = append(pasteBuffer, '\t')
+		case editorKeyEnter, editorKeyInsertNewline, editorKeySteer:
+			pasteBuffer = append(pasteBuffer, '\n')
+		case editorKeyPasteEnd, editorKeyEscapeDropped:
+			// Also close a truncated terminator (ESC [ 20...).
+			finishBracketedPaste()
+		}
+	}
+
+	parkDraft := func() {
+		if !pasteActive {
+			flushPasteBurstBeforeModifiedInput()
+			return
+		}
+		// Cancellation may race a successful Read. Keep complete paste
+		// characters already in memory; never read again or process keys
+		// past the closing marker on behalf of another prompt.
+		for len(pending) > 0 {
+			decoded, ok := decodeInteractiveKey(pending)
+			if !ok {
+				break
+			}
+			pending = pending[decoded.consumed:]
+			consumePasteKey(decoded.key)
+			if !pasteActive {
+				return
+			}
+		}
+		finishBracketedPaste()
+	}
+
 	waitForBracketedPasteDisplay := func() error {
 		if !pasteActive || len(pasteBuffer) == 0 || stdinFile == nil || len(pending) > 0 {
 			return nil
@@ -864,6 +940,9 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 				return nil
 			}
 			ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
+			if errors.Is(err, io.EOF) {
+				return nil // process EOF in the key loop, parking the paste
+			}
 			if err != nil {
 				if errors.Is(err, errInteractiveInputReadinessUnsupported) {
 					time.Sleep(timeout)
@@ -878,6 +957,23 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		return nil
 	}
 
+	// A hangup after Enter is not another pasted line. Finish processing
+	// Enter before reporting EOF to the next read.
+	waitForEnterContinuation := func(timeout time.Duration) (bool, error) {
+		if stdinFile == nil || timeout <= 0 {
+			return false, nil
+		}
+		ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if errors.Is(err, errInteractiveInputReadinessUnsupported) {
+			time.Sleep(timeout)
+			return false, nil
+		}
+		return ready, err
+	}
+
 	pasteBurstEnterShouldInsertNewline := func() (bool, error) {
 		if !pasteBurst.IsActive() {
 			return false, nil
@@ -885,19 +981,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		if pasteBurst.ContainsNewline() || len(pending) > 0 {
 			return true, nil
 		}
-		if stdinFile == nil {
-			return false, nil
-		}
-		timeout := time.Until(pasteBurst.Deadline())
-		if timeout <= 0 {
-			return false, nil
-		}
-		ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
-		if errors.Is(err, errInteractiveInputReadinessUnsupported) {
-			time.Sleep(timeout)
-			return false, nil
-		}
-		return ready, err
+		return waitForEnterContinuation(time.Until(pasteBurst.Deadline()))
 	}
 
 	plainPasteEnterShouldInsertNewline := func() (bool, error) {
@@ -907,19 +991,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		if len(pending) > 0 {
 			return true, nil
 		}
-		if stdinFile == nil {
-			return false, nil
-		}
-		timeout := time.Until(pasteBurst.PlainContinuationDeadline())
-		if timeout <= 0 {
-			return false, nil
-		}
-		ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
-		if errors.Is(err, errInteractiveInputReadinessUnsupported) {
-			time.Sleep(timeout)
-			return false, nil
-		}
-		return ready, err
+		return waitForEnterContinuation(time.Until(pasteBurst.PlainContinuationDeadline()))
 	}
 
 	prependPendingBytes := func(data []byte) {
@@ -966,15 +1038,8 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			pending = pending[1:]
 			return true, false, nil
 		}
-		if timeout <= 0 {
-			return false, false, nil
-		}
-		ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), timeout)
+		ready, err := waitForEnterContinuation(timeout)
 		if err != nil {
-			if errors.Is(err, errInteractiveInputReadinessUnsupported) {
-				time.Sleep(timeout)
-				return false, false, nil
-			}
 			return false, false, err
 		}
 		if !ready {
@@ -993,14 +1058,9 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		}
 		remainder := append([]byte(nil), data[1:]...)
 		if len(remainder) == 0 {
-			ready, err = waitForInteractiveInputReady(int(stdinFile.Fd()), trailingLineFeedDrainWait)
+			ready, err = waitForEnterContinuation(trailingLineFeedDrainWait)
 			if err != nil {
-				if errors.Is(err, errInteractiveInputReadinessUnsupported) {
-					time.Sleep(trailingLineFeedDrainWait)
-					ready = false
-				} else {
-					return false, false, err
-				}
+				return false, false, err
 			}
 			if ready {
 				more, err := readReadyInteractiveBytes()
@@ -1021,7 +1081,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		if historyPos == len(history) {
 			return
 		}
-		draft = append(draft[:0], line...)
+		draft = snapshot()
 	}
 
 	// 非控制台 stdin（管道/字符设备，如 MobaXterm 的 cygwin 桥接）下，
@@ -1032,33 +1092,38 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 
 	for {
 		if err := ctx.Err(); err != nil {
-			flushPasteBurstBeforeModifiedInput()
+			parkDraft()
 			return "", err
 		}
 		if err := waitForPasteBurstWindow(); err != nil {
+			parkDraft()
 			return "", err
 		}
 		if err := waitForBracketedPasteDisplay(); err != nil {
+			parkDraft()
 			return "", err
 		}
-		if stdinFile != nil && !interactiveStdinNeedsPolledReadiness() && emptyReadTicks >= nonConsoleForcedReadTicks {
+		var key editorKey
+		var ok bool
+		var readErr error
+		if emptyReadTicks >= nonConsoleForcedReadTicks && stdinFile != nil && !interactiveStdinNeedsPolledReadiness() {
 			var buf [64]byte
 			n, err := reader.Read(buf[:])
+			emptyReadTicks = 0
 			if n > 0 {
 				pending = append(pending, buf[:n]...)
-				emptyReadTicks = 0
 				continue
 			}
-			if err != nil && !errors.Is(err, io.EOF) {
-				flushPasteBurstBeforeModifiedInput()
-				return "", err
-			}
-			// EOF 或未读到：交回 nextInteractiveKey 的轮询路径
-			// （EOF 会在内部转换为 editorKeyEOF）。
+			readErr = err
+		} else {
+			key, ok, readErr = nextInteractiveKey(ctx, reader, &pending, stdinFile)
 		}
-		key, ok, readErr := nextInteractiveKey(ctx, reader, &pending, stdinFile)
-		if readErr != nil {
-			flushPasteBurstBeforeModifiedInput()
+		// Read, the readiness probe and the bridge fallback can all
+		// observe a closed stream. Never retry EOF as an idle poll.
+		if errors.Is(readErr, io.EOF) {
+			key, ok = editorKey{kind: editorKeyEOF, fromReaderEOF: true}, true
+		} else if readErr != nil {
+			parkDraft()
 			return "", readErr
 		}
 		if !ok {
@@ -1080,6 +1145,38 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 		if key.kind != editorKeyUp && key.kind != editorKeyDown && key.kind != editorKeyPageUp && key.kind != editorKeyPageDown {
 			preferredVisualCol = -1
 		}
+		if pasteActive {
+			if key.fromReaderEOF {
+				finishBracketedPaste()
+				return "", io.EOF
+			}
+			consumePasteKey(key)
+			continue
+		}
+		busyShortcut := (key.kind == editorKeyInterrupt || key.kind == editorKeyEOF) &&
+			hooks != nil && hooks.BusyDraftActive != nil && hooks.BusyDraftActive()
+		if key.fromReaderEOF && (busyShortcut || hooks != nil && hooks.RequireExplicitSubmit) {
+			flushPasteBurstBeforeModifiedInput()
+			return "", io.EOF
+		}
+		if busyShortcut {
+			// Keep this read alive, including any bytes already buffered after
+			// Ctrl+C. Restarting the editor would discard the start of the next
+			// draft. Only the empty-draft interrupt goes through the Esc hook.
+			if key.kind == editorKeyEOF {
+				key.kind = editorKeyDelete // Ctrl+D at end of line is a no-op
+			} else if len(line) > 0 || pasteBurst.HasBufferedText() || pasteBurst.HasPendingFirstChar() {
+				pasteBurst.ClearAfterExplicitPaste()
+				clearReverseSearchState()
+				composer.ClearPendingPastes()
+				historyPos = len(history)
+				draft = LineEditorSnapshot{}
+				setLine(draft)
+				continue
+			} else {
+				key.kind = editorKeyCancelPopup
+			}
+		}
 		if key.kind == editorKeyPasteStart {
 			flushPasteBurstBeforeModifiedInput()
 			clearReverseSearchState()
@@ -1087,74 +1184,7 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			pasteBuffer = pasteBuffer[:0]
 			continue
 		}
-		if key.kind == editorKeyPasteEnd {
-			wasPasteActive := pasteActive
-			if pasteActive && len(pasteBuffer) > 0 {
-				insertPastedText(string(pasteBuffer))
-				pasteBuffer = pasteBuffer[:0]
-			}
-			pasteActive = false
-			if wasPasteActive {
-				emitChange()
-			}
-			continue
-		}
-		if key.kind == editorKeyEscapeDropped {
-			// 残缺转义序列被有界等待后丢弃。若正处于括号粘贴中，残缺
-			// 前缀极可能是被读块截断的 \x1b[201~ 结束标记：按粘贴结束
-			// 处理，立即回显缓冲的粘贴文本并退出粘贴模式，避免文本
-			// 滞留到下一次按键才显示，也避免粘贴模式卡死导致后续
-			// Enter 被当成换行插入。
-			wasPasteActive := pasteActive
-			if pasteActive {
-				if len(pasteBuffer) > 0 {
-					insertPastedText(string(pasteBuffer))
-					pasteBuffer = pasteBuffer[:0]
-				}
-				pasteActive = false
-			}
-			if wasPasteActive {
-				emitChange()
-			}
-			continue
-		}
-		if pasteActive && (key.kind == editorKeyEnter || key.kind == editorKeyInsertNewline || key.kind == editorKeySteer) {
-			// 粘贴块里的换行是文本内容，不应触发提交。
-			key.kind = editorKeyRune
-			key.r = '\n'
-		}
-		if pasteActive {
-			switch key.kind {
-			case editorKeyRune:
-				pasteBuffer = append(pasteBuffer, key.r)
-			case editorKeyComplete:
-				pasteBuffer = append(pasteBuffer, '\t')
-			case editorKeyEnter:
-				pasteBuffer = append(pasteBuffer, '\n')
-			case editorKeyPasteClipboard:
-				if pasted, err := readInteractiveClipboardText(); err == nil && pasted != "" {
-					pasteBuffer = append(pasteBuffer, []rune(pasted)...)
-				}
-			case editorKeyInterrupt:
-				writeEditorText("\r\n", renderSnapshot())
-				if onChange != nil {
-					onChange("")
-				}
-				return "", ErrInteractiveInputInterrupted
-			case editorKeyEOF:
-				if len(pasteBuffer) > 0 {
-					insertPastedText(string(pasteBuffer))
-					pasteBuffer = pasteBuffer[:0]
-				}
-				if len(line) == 0 {
-					if onChange != nil {
-						onChange("")
-					}
-					return "", io.EOF
-				}
-			default:
-				continue
-			}
+		if key.kind == editorKeyPasteEnd || key.kind == editorKeyEscapeDropped {
 			continue
 		}
 
@@ -1268,9 +1298,8 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			flushPasteBurstBeforeModifiedInput()
 			clearReverseSearchState()
 			if hooks != nil && hooks.OnComplete != nil {
-				if repl, ok := hooks.OnComplete(snapshot()); ok {
+				if repl, ok := hooks.OnComplete(snapshot()); ok && repl != (LineEditorReplacement{}) {
 					applyReplacement(repl)
-					continue
 				}
 			}
 		case editorKeyCancelPopup:
@@ -1461,11 +1490,11 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 				continue
 			}
 			if historyPos == len(history) {
-				draft = append(draft[:0], line...)
+				draft = snapshot()
 			}
 			if idx, ok := previousNavigableHistory(history, historyPos); ok {
 				historyPos = idx
-				setLine([]rune(history[historyPos]))
+				setLine(LineEditorSnapshot{Text: history[historyPos], Cursor: -1})
 			}
 		case editorKeyDown:
 			flushPasteBurstBeforeModifiedInput()
@@ -1481,18 +1510,14 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 			}
 			if idx, ok := nextNavigableHistory(history, historyPos); ok {
 				historyPos = idx
-				setLine([]rune(history[historyPos]))
+				setLine(LineEditorSnapshot{Text: history[historyPos], Cursor: -1})
 				continue
 			}
 			if historyPos == len(history) {
 				continue
 			}
 			historyPos = len(history)
-			if draft != nil {
-				setLine(append([]rune(nil), draft...))
-			} else {
-				setLine(nil)
-			}
+			setLine(draft)
 		case editorKeyPageUp:
 			flushPasteBurstBeforeModifiedInput()
 			clearReverseSearchState()
@@ -1614,18 +1639,21 @@ func readInteractiveLineWithHooksContext(ctx context.Context, reader io.Reader, 
 				}
 				return "", ErrInteractiveInputExitRequested
 			}
-			if cursor >= len(line) {
-				// Ctrl+D at EOL is a no-op on a live TTY. When the input source is already
-				// exhausted (piped/test readers with no stdinFile), looping would hang; submit.
-				if stdinFile == nil {
-					if echoSubmit {
-						writeEditorText("\r\n", renderSnapshot())
-					}
-					if onChange != nil {
-						onChange("")
-					}
-					return string(line), nil
+			if key.fromReaderEOF {
+				// A closed terminal must not spin or submit a partial draft.
+				// Finite in-memory readers return the final unterminated line.
+				if stdinFile != nil {
+					return "", io.EOF
 				}
+				if echoSubmit {
+					writeEditorText("\r\n", renderSnapshot())
+				}
+				if onChange != nil {
+					onChange("")
+				}
+				return submittedText(), nil
+			}
+			if cursor >= len(line) {
 				continue
 			}
 			promoteDraft()
@@ -1939,6 +1967,26 @@ func consumeTerminalEscapeSequence(text string) int {
 	return len(text)
 }
 
+// A read boundary is not a key boundary. Check for a continuation before
+// dropping partial UTF-8 or escape sequences (including paste delimiters).
+// Pipes can support readiness even when they are not console handles.
+func interactiveContinuationReady(reader io.Reader, stdinFile *os.File) (bool, error) {
+	if stdinFile != nil {
+		ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), escapeSequenceWait)
+		if errors.Is(err, errInteractiveInputReadinessUnsupported) {
+			return false, nil
+		}
+		return ready, err
+	}
+	switch r := reader.(type) {
+	case interface{ Len() int }:
+		return r.Len() > 0, nil
+	case interface{ Buffered() int }:
+		return r.Buffered() > 0, nil
+	}
+	return false, nil
+}
+
 func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, stdinFile *os.File) (editorKey, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1953,70 +2001,23 @@ func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, 
 			*pending = (*pending)[decoded.consumed:]
 			return decoded.key, true, nil
 		}
-		if len(*pending) == 1 && (*pending)[0] == '\x1b' {
-			if stdinFile == nil || !interactiveStdinNeedsPolledReadiness() {
-				// 非控制台（管道/PTY）下无法可靠地轮询 ESC 后的后续字节：
-				// 方向键序列（ESC[C 等）整串到达时不会停在此处，单字节 ESC
-				// 直接按取消弹窗处理。
-				*pending = (*pending)[:0]
-				return editorKey{kind: editorKeyCancelPopup}, true, nil
-			}
-			ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), escapeSequenceWait)
+		if len(*pending) > 0 {
+			ready, err := interactiveContinuationReady(reader, stdinFile)
 			if err != nil {
-				if errors.Is(err, errInteractiveInputReadinessUnsupported) {
-					time.Sleep(escapeSequenceWait)
-					*pending = (*pending)[:0]
-					return editorKey{kind: editorKeyCancelPopup}, true, nil
-				}
 				return editorKey{}, false, err
 			}
 			if !ready {
-				*pending = (*pending)[:0]
-				return editorKey{kind: editorKeyCancelPopup}, true, nil
-			}
-		}
-		if len(*pending) > 1 && (*pending)[0] == '\x1b' {
-			// 残缺转义序列（典型：括号粘贴结束标记 \x1b[201~ 被 64 字节
-			// 读块截断，剩余字节永远不会再到达）。仅对单字节 ESC 做有界
-			// 等待不够：更长的残缺前缀会让本函数在 readiness 轮询里无限
-			// 空转，同时主循环的空闲回显助手（waitForBracketedPasteDisplay
-			// / waitForPasteBurstWindow）因 pending 非空而跳过，缓冲的
-			// 粘贴文本要等到下一次按键才显示。这里有界等待
-			// escapeSequenceWait，超时则丢弃残缺前缀并上报
-			// editorKeyEscapeDropped，由主循环按粘贴结束处理、立即回显。
-			ready := false
-			if stdinFile != nil && interactiveStdinNeedsPolledReadiness() {
-				polled, err := waitForInteractiveInputReady(int(stdinFile.Fd()), escapeSequenceWait)
-				if err != nil && !errors.Is(err, errInteractiveInputReadinessUnsupported) {
-					return editorKey{}, false, err
+				kind := editorKeyIgnore
+				if (*pending)[0] == '\x1b' {
+					// A lone Esc cancels. An incomplete CSI may be a truncated
+					// paste terminator: flush the paste without cancelling.
+					kind = editorKeyEscapeDropped
+					if len(*pending) == 1 {
+						kind = editorKeyCancelPopup
+					}
 				}
-				ready = polled
-			} else {
-				// 非控制台（管道/PTY）无法可靠轮询：退化为固定等待后丢弃，
-				// 与单字节 ESC 的处理保持一致。
-				time.Sleep(escapeSequenceWait)
-			}
-			if !ready {
 				*pending = (*pending)[:0]
-				return editorKey{kind: editorKeyEscapeDropped}, true, nil
-			}
-		}
-		if len(*pending) > 0 && (*pending)[0] != '\x1b' && !utf8.FullRune(*pending) {
-			// 残缺的多字节 UTF-8 序列（读块边界截断）：同样有界等待后
-			// 丢弃，防止 pending 永久滞留并阻塞粘贴缓冲的空闲回显。
-			ready := false
-			if stdinFile != nil && interactiveStdinNeedsPolledReadiness() {
-				polled, err := waitForInteractiveInputReady(int(stdinFile.Fd()), escapeSequenceWait)
-				if err != nil && !errors.Is(err, errInteractiveInputReadinessUnsupported) {
-					return editorKey{}, false, err
-				}
-				ready = polled
-			} else {
-				time.Sleep(escapeSequenceWait)
-			}
-			if !ready {
-				*pending = (*pending)[:0]
-				return editorKey{kind: editorKeyIgnore}, true, nil
+				return editorKey{kind: kind}, true, nil
 			}
 		}
 
@@ -2088,7 +2089,7 @@ func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, 
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if len(*pending) == 0 {
-					return editorKey{kind: editorKeyEOF}, true, nil
+					return editorKey{}, false, io.EOF
 				}
 				if len(*pending) == 1 && (*pending)[0] == '\x1b' {
 					*pending = (*pending)[:0]
@@ -2176,7 +2177,7 @@ func decodeInteractiveKey(pending []byte) (decodedInteractiveKey, bool) {
 		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, fromCarriageReturn: true, chord: "enter"}, consumed: 1}, true
 	case '\n':
 		// Ctrl+J is indistinguishable from a terminal LF/Enter submission.
-		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, chord: "enter"}, consumed: 1}, true
+		return decodedInteractiveKey{key: editorKey{kind: editorKeyEnter, fromLineFeed: true, chord: "enter"}, consumed: 1}, true
 	case 15: // Ctrl+O is unbound; don't pass its control byte into the draft.
 		return decodedInteractiveKey{key: editorKey{kind: editorKeyIgnore}, consumed: 1}, true
 	case '\t':

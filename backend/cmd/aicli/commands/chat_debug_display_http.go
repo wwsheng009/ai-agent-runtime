@@ -62,6 +62,8 @@ type chatDebugDisplaySnapshot struct {
 	Projection   *chatDebugDisplayProjectionInfo `json:"projection,omitempty"`
 	PaintTrace   string                          `json:"paint_trace,omitempty"`
 	PprofURL     string                          `json:"pprof_url,omitempty"`
+
+	InputArbitration *chatInputArbitrationSnapshot `json:"input_arbitration,omitempty"`
 	// Storage 是存储与持久化统计（P1.5/P1.6/P1.7 观测接线）：
 	// 与 /debug display 的"存储与持久化:"区块同源，字段契约沿用
 	// internal/chat 的 JSON tag（runtime-server health 的 persist/store_pools 同构）。
@@ -598,6 +600,9 @@ func BuildChatDebugDisplaySnapshotWithOptions(opts ChatDebugDisplayOptions) *cha
 	// ====== 会话基础信息（顶部 Session Info 区块，与 /debug display 面板一致） ======
 	snap.Session = buildChatDebugDisplaySessionInfo(session)
 	snap.PprofURL = chatDebugPprofEndpointURL()
+	if input, ok := chatInputArbitrationSnapshotOf(session); ok {
+		snap.InputArbitration = &input
+	}
 
 	// ====== 面板信息区块的 HTTP 结构化投影 ======
 	// 每个区块对应 /debug display 面板上的一个信息区块；只读快照，不做变更。

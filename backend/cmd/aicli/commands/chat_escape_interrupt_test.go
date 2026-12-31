@@ -180,7 +180,8 @@ func TestChatBusyInputEscInterruptPreservesHalfTypedDraft(t *testing.T) {
 		t.Fatalf("编辑器语义变化：Esc 后草稿 = %q，期望被 onChange 清空", got)
 	}
 
-	// 忙时循环在取消后的动作顺序：中断回合 → PreserveDraft（chat_busy_input.go）。
+	// 先放回草稿，再中断并合并排队消息（chat_busy_input.go）。
+	capture.PreserveDraft()
 	interruptChatTurnFromBusyInputCancel(session)
 	if !session.IsInterrupted() {
 		t.Fatal("忙时 Esc 必须中断当前回合")
@@ -190,8 +191,6 @@ func TestChatBusyInputEscInterruptPreservesHalfTypedDraft(t *testing.T) {
 	default:
 		t.Fatal("忙时 Esc 必须取消当前回合的 context")
 	}
-	capture.PreserveDraft()
-
 	restored := coord.PromptInputSnapshot()
 	if restored.Text != draft.Text || restored.Cursor != draft.Cursor {
 		t.Fatalf("Esc 中断后草稿丢失：%#v，期望 %#v", restored, draft)
