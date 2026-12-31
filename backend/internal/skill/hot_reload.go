@@ -16,6 +16,11 @@ import (
 	runtimeerrors "github.com/wwsheng009/ai-agent-runtime/internal/errors"
 )
 
+// hotReloadWatchBufferSize bounds the per-directory ReadDirectoryChangesW
+// buffer. fsnotify defaults to 64 KiB for every watch, which is unnecessarily
+// expensive for the small manifest-oriented event stream consumed here.
+const hotReloadWatchBufferSize = 16 * 1024
+
 // ReloadEvent 重载事件
 type ReloadEvent struct {
 	Type      ReloadEventType `json:"type"`
@@ -463,12 +468,20 @@ func (h *HotReload) handleEvent(event fsnotify.Event) {
 			return
 		}
 	}
-	h.debounceMap[event.Name] = time.Now()
+	scheduledAt := time.Now()
+	h.debounceMap[event.Name] = scheduledAt
 	h.mu.Unlock()
 
 	// 延迟后处理，确保文件写入完成
 	time.AfterFunc(debounceTime, func() {
 		h.reloadSkill(manifestPath)
+		// Do not retain every path ever touched by the watcher. Keep a newer
+		// timestamp if another event was scheduled while this reload ran.
+		h.mu.Lock()
+		if current, ok := h.debounceMap[event.Name]; ok && current.Equal(scheduledAt) {
+			delete(h.debounceMap, event.Name)
+		}
+		h.mu.Unlock()
 	})
 }
 
@@ -494,7 +507,10 @@ func (h *HotReload) watchDir(path string) error {
 	}
 	h.mu.Unlock()
 
-	if err := h.watcher.Add(path); err != nil {
+	if err := h.watcher.AddWith(
+		path,
+		fsnotify.WithBufferSize(hotReloadWatchBufferSize),
+	); err != nil {
 		return err
 	}
 	h.mu.Lock()
