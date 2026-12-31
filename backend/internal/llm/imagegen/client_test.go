@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -239,16 +240,20 @@ func TestClientGenerate_UnlimitedTransientRetriesStopOnContextCancellation(t *te
 		}),
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	_, err := client.Generate(ctx, &GenerateRequest{
-		Model:   "gpt-image-2",
-		Prompt:  "retry until cancelled",
-		Size:    "1024x1024",
-		Quality: "medium",
+	// The transport is synchronous. Advance the retry and deadline timers
+	// together instead of measuring how many times the OS schedules the test.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		_, err := client.Generate(ctx, &GenerateRequest{
+			Model:   "gpt-image-2",
+			Prompt:  "retry until cancelled",
+			Size:    "1024x1024",
+			Quality: "medium",
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Greater(t, atomic.LoadInt32(&requestCount), int32(3))
 	})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Greater(t, atomic.LoadInt32(&requestCount), int32(3))
 }
 
 func TestClientRetryDelayUsesStaircaseAndServerHintOnlyExtends(t *testing.T) {

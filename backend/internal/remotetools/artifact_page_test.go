@@ -11,13 +11,14 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/remotetools"
 )
 
-// bigCaptureCommand produces a >100 KiB capture with one command and no shell
-// metacharacters. POSIX targets have `seq`; Windows has no seq on PATH, so the
-// equivalent cmd.exe for-loop is used - the pattern every other Windows-aware
-// fixture in this package follows.
+const windowsCapturePadding = 123
+
+// bigCaptureCommand produces a >100 KiB capture. Use fewer, wider lines
+// on Windows: 20,000 individual cmd.exe echoes can promote the command
+// to a background job before the completed capture is archived.
 func bigCaptureCommand() string {
 	if runtime.GOOS == "windows" {
-		return `for /l %i in (1,1,20000) do @echo %i`
+		return `for /l %i in (1000,1,1999) do @echo %i` + strings.Repeat("x", windowsCapturePadding)
 	}
 	return "seq 1 20000"
 }
@@ -31,10 +32,10 @@ func bigCaptureAllowlist() []string {
 }
 
 // bigCaptureBytes is the size of bigCaptureCommand's output on this platform.
-// POSIX: 20000 lines of digits plus LF. Windows: the same digits plus CRLF.
+// POSIX: 20000 lines of digits plus LF. Windows: fixed-width lines plus CRLF.
 func bigCaptureBytes() int {
 	if runtime.GOOS == "windows" {
-		return 128894
+		return 1000 * (4 + windowsCapturePadding + 2)
 	}
 	return 108894
 }
