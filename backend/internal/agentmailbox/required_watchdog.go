@@ -553,7 +553,7 @@ func (s *MemoryStore) SettleRequiredTaskWatch(ctx context.Context, state Require
 	return nil
 }
 
-func ensureRequiredTaskWatchColumns(ctx context.Context, db *sql.DB) error {
+func ensureRequiredTaskWatchColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, column := range []struct {
 		name, definition string
 	}{
@@ -564,7 +564,7 @@ func ensureRequiredTaskWatchColumns(ctx context.Context, db *sql.DB) error {
 		{"watch_liveness", "TEXT NOT NULL DEFAULT ''"},
 		{"watch_observed_at", "TEXT NULL"},
 	} {
-		if err := ensureSQLiteColumn(ctx, db, "agent_mailbox_required_tasks", column.name, column.definition); err != nil {
+		if err := ensureSQLiteColumn(ctx, tx, "agent_mailbox_required_tasks", column.name, column.definition); err != nil {
 			return err
 		}
 	}

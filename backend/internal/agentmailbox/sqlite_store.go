@@ -45,11 +45,9 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 	store := &SQLiteStore{db: db}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("agentmailbox: ping sqlite: %w", err)
-	}
-	if err := store.ensureSchema(ctx); err != nil {
+	// A sibling process can hold the file even during the first connection.
+	// Retry only BUSY, within the same overall startup budget.
+	if err := sqliteutil.RetryWriteTx(ctx, nil, store.ensureSchema); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -95,7 +93,45 @@ func sqliteMailboxDSN(path string) string {
 	return "file:" + filepath.ToSlash(path) + "?_txlock=immediate&_pragma=busy_timeout(5000)"
 }
 
+// Bump when adding a migration. Older mailboxes have user_version=0.
+const sqliteMailboxSchemaVersion = 1
+
 func (s *SQLiteStore) ensureSchema(ctx context.Context) error {
+	// This read also opens the connection. Do not replay DDL and individual
+	// table_info probes on every startup of a shared, up-to-date mailbox.
+	var version int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("agentmailbox: read schema version: %w", err)
+	}
+	if version >= sqliteMailboxSchemaVersion {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+	if err != nil {
+		return fmt.Errorf("agentmailbox: begin schema migration: %w", err)
+	}
+	defer tx.Rollback()
+	// Another opener may have finished while we waited for the writer lock.
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("agentmailbox: recheck schema version: %w", err)
+	}
+	if version >= sqliteMailboxSchemaVersion {
+		return nil
+	}
+	if err := migrateSQLiteMailbox(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, sqliteMailboxSchemaVersion)); err != nil {
+		return fmt.Errorf("agentmailbox: set schema version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("agentmailbox: commit schema migration: %w", err)
+	}
+	return nil
+}
+
+func migrateSQLiteMailbox(ctx context.Context, tx *sql.Tx) error {
 	const schema = `
 CREATE TABLE IF NOT EXISTS agent_mailbox_messages (
 	parent_session_id TEXT NOT NULL,
@@ -189,7 +225,7 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_direct_execution_bindings (
 	PRIMARY KEY (parent_session_id, origin_turn_id, task_id, execution_generation)
 );
 `
-	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("agentmailbox: ensure schema: %w", err)
 	}
 	for _, column := range []struct {
@@ -198,26 +234,23 @@ CREATE TABLE IF NOT EXISTS agent_mailbox_direct_execution_bindings (
 		{"agent_mailbox_messages", "execution_generation", "INTEGER NOT NULL DEFAULT 0"},
 		{"agent_mailbox_direct_terminals", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
 		{"agent_mailbox_direct_close_intents", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
-		{"agent_mailbox_direct_close_intents", "attempts", "INTEGER NOT NULL DEFAULT 0"},
-		{"agent_mailbox_direct_close_intents", "next_attempt_at", "TEXT NULL"},
-		{"agent_mailbox_direct_close_intents", "last_error", "TEXT NOT NULL DEFAULT ''"},
 		{"agent_mailbox_direct_execution_bindings", "execution_generation", "INTEGER NOT NULL DEFAULT 1"},
 	} {
-		if err := ensureSQLiteColumn(ctx, s.db, column.table, column.name, column.definition); err != nil {
+		if err := ensureSQLiteColumn(ctx, tx, column.table, column.name, column.definition); err != nil {
 			return err
 		}
 	}
-	if err := migrateSQLiteGenerationTables(ctx, s.db); err != nil {
+	if err := ensureDirectCloseRecoveryColumns(ctx, tx); err != nil {
 		return err
 	}
-	if err := ensureRequiredTaskWatchColumns(ctx, s.db); err != nil {
+	if err := migrateSQLiteGenerationTables(ctx, tx); err != nil {
 		return err
 	}
-	return nil
+	return ensureRequiredTaskWatchColumns(ctx, tx)
 }
 
-func ensureSQLiteColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+func ensureSQLiteColumn(ctx context.Context, tx *sql.Tx, table, column, definition string) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return fmt.Errorf("agentmailbox: inspect %s schema: %w", table, err)
 	}
@@ -238,10 +271,13 @@ func ensureSQLiteColumn(ctx context.Context, db *sql.DB, table, column, definiti
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("agentmailbox: close %s schema: %w", table, err)
 	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("agentmailbox: read %s schema: %w", table, err)
+	}
 	if found {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
 		return fmt.Errorf("agentmailbox: add %s.%s: %w", table, column, err)
 	}
 	return nil
@@ -271,10 +307,10 @@ WHERE parent_session_id = ?`, parentSessionID).Scan(&state)
 	return fmt.Errorf("%w: parent session %s has purge fence %s", ErrPurgeBlocked, parentSessionID, state)
 }
 
-func migrateSQLiteGenerationTables(ctx context.Context, db *sql.DB) error {
+func migrateSQLiteGenerationTables(ctx context.Context, tx *sql.Tx) error {
 	if err := migrateSQLiteGenerationTable(
 		ctx,
-		db,
+		tx,
 		"agent_mailbox_direct_close_intents",
 		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
 		`CREATE TABLE agent_mailbox_direct_close_intents_new (
@@ -303,7 +339,7 @@ func migrateSQLiteGenerationTables(ctx context.Context, db *sql.DB) error {
 	}
 	if err := migrateSQLiteGenerationTable(
 		ctx,
-		db,
+		tx,
 		"agent_mailbox_direct_terminals",
 		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
 		`CREATE TABLE agent_mailbox_direct_terminals_new (
@@ -326,7 +362,7 @@ func migrateSQLiteGenerationTables(ctx context.Context, db *sql.DB) error {
 	}
 	if err := migrateSQLiteGenerationTable(
 		ctx,
-		db,
+		tx,
 		"agent_mailbox_direct_execution_bindings",
 		[]string{"parent_session_id", "origin_turn_id", "task_id", "execution_generation"},
 		`CREATE TABLE agent_mailbox_direct_execution_bindings_new (
@@ -351,22 +387,17 @@ func migrateSQLiteGenerationTables(ctx context.Context, db *sql.DB) error {
 
 func migrateSQLiteGenerationTable(
 	ctx context.Context,
-	db *sql.DB,
+	tx *sql.Tx,
 	table string,
 	expectedPK []string,
 	createSQL string,
 	copySQL string,
 	rebuildForCheck bool,
 ) error {
-	needsRebuild, err := sqliteGenerationTableNeedsRebuild(ctx, db, table, expectedPK, rebuildForCheck)
+	needsRebuild, err := sqliteGenerationTableNeedsRebuild(ctx, tx, table, expectedPK, rebuildForCheck)
 	if err != nil || !needsRebuild {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, sqliteutil.WriteTxOptions)
-	if err != nil {
-		return fmt.Errorf("agentmailbox: begin %s generation migration: %w", table, err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	tempTable := table + "_new"
 	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+tempTable); err != nil {
 		return fmt.Errorf("agentmailbox: clear %s generation migration table: %w", table, err)
@@ -394,14 +425,11 @@ func migrateSQLiteGenerationTable(
 			return fmt.Errorf("agentmailbox: recreate %s generation index: %w", table, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("agentmailbox: commit %s generation migration: %w", table, err)
-	}
 	return nil
 }
 
-func sqliteGenerationTableNeedsRebuild(ctx context.Context, db *sql.DB, table string, expectedPK []string, rebuildForCheck bool) (bool, error) {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+func sqliteGenerationTableNeedsRebuild(ctx context.Context, tx *sql.Tx, table string, expectedPK []string, rebuildForCheck bool) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return false, fmt.Errorf("agentmailbox: inspect %s generation table: %w", table, err)
 	}
@@ -428,6 +456,9 @@ func sqliteGenerationTableNeedsRebuild(ctx context.Context, db *sql.DB, table st
 	if err := rows.Close(); err != nil {
 		return false, fmt.Errorf("agentmailbox: close %s generation table: %w", table, err)
 	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("agentmailbox: read %s generation table: %w", table, err)
+	}
 	if len(primaryKey) == 0 {
 		return false, nil
 	}
@@ -444,7 +475,7 @@ func sqliteGenerationTableNeedsRebuild(ctx context.Context, db *sql.DB, table st
 		return false, nil
 	}
 	var createSQL string
-	err = db.QueryRowContext(ctx, `SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&createSQL)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&createSQL)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}

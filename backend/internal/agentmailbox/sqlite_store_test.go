@@ -2,6 +2,7 @@ package agentmailbox
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,101 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSQLiteStoreOpenRetriesTransientLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mailbox.sqlite")
+	first, err := OpenSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if _, err := first.db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_, err := first.db.Exec("ROLLBACK")
+		released <- err
+	}()
+
+	// Hold the lock longer than a single SQLite busy timeout.
+	second, err := OpenSQLiteStore("file:" + filepath.ToSlash(path) + "?_pragma=busy_timeout(20)")
+	if releaseErr := <-released; releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil {
+		t.Fatalf("reopen after transient lock: %v", err)
+	}
+	defer second.Close()
+	if _, _, err := second.Append(context.Background(), testMessage("m", "s", "t", KindTerminal, StatusCompleted)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLiteStoreConcurrentBootstrapAndReadOnlyReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mailbox.sqlite")
+	const clients = 6
+	start := make(chan struct{})
+	results := make(chan error, clients)
+	for i := 0; i < clients; i++ {
+		go func() {
+			<-start
+			store, err := OpenSQLiteStore(path)
+			if err == nil {
+				err = store.Close()
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	for i := 0; i < clients; i++ {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent open: %v", err)
+		}
+	}
+
+	// A current mailbox must not need a writer lock just to open.
+	store, err := OpenSQLiteStore("file:" + filepath.ToSlash(path) + "?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var version int
+	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != sqliteMailboxSchemaVersion {
+		t.Fatalf("schema version=%d, err=%v", version, err)
+	}
+	if _, err := store.ListPendingRequiredTasks(context.Background(), time.Now(), 10); err != nil {
+		t.Fatalf("watch columns not ready: %v", err)
+	}
+}
+
+func TestSQLiteStoreFailedMigrationRollsBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mailbox.sqlite")
+	db, err := sql.Open("sqlite3", sqliteMailboxDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Incompatible legacy table makes index creation fail after some DDL.
+	if _, err := db.Exec(`CREATE TABLE agent_mailbox_outbox (message_id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	if store, err := OpenSQLiteStore(path); err == nil {
+		store.Close()
+		t.Fatal("accepted incompatible schema")
+	}
+	var version, created int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='agent_mailbox_messages'`).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if version != 0 || created != 0 {
+		t.Fatalf("partial migration persisted: version=%d messages table=%d", version, created)
+	}
+}
 
 func TestSQLiteStoreCreatesMissingParentDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions", "runtime", "agent_mailbox", "default.sqlite")

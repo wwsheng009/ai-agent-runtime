@@ -368,7 +368,7 @@ func sortDirectCloseIntents(intents []DirectCloseIntent) {
 	})
 }
 
-func ensureDirectCloseRecoveryColumns(ctx context.Context, db *sql.DB) error {
+func ensureDirectCloseRecoveryColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, column := range []struct {
 		name, definition string
 	}{
@@ -376,7 +376,7 @@ func ensureDirectCloseRecoveryColumns(ctx context.Context, db *sql.DB) error {
 		{"next_attempt_at", "TEXT NULL"},
 		{"last_error", "TEXT NOT NULL DEFAULT ''"},
 	} {
-		if err := ensureSQLiteColumn(ctx, db, "agent_mailbox_direct_close_intents", column.name, column.definition); err != nil {
+		if err := ensureSQLiteColumn(ctx, tx, "agent_mailbox_direct_close_intents", column.name, column.definition); err != nil {
 			return err
 		}
 	}
