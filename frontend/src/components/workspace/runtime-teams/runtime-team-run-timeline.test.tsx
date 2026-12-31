@@ -147,7 +147,9 @@ describe("RuntimeTeamRunTimeline", () => {
     expect(mocks.listRuntimeTeamRunEvents.mock.calls[2][1].afterSeq).toBe(406);
   });
 
-  it("stops after five full terminal pages and continues from the last cursor on demand", async () => {
+  // Rendering 1,000 rows in jsdom can exceed 5s under parallel load. Keep the
+  // real page size and fake clock; only this test needs a larger wall budget.
+  it("stops after five full terminal pages and continues from the last cursor on demand", { timeout: 15_000 }, async () => {
     vi.useFakeTimers();
     for (let after = 0; after < 1000; after += 200) {
       const page = Array.from({ length: 200 }, (_, index) => ({
@@ -161,7 +163,8 @@ describe("RuntimeTeamRunTimeline", () => {
       { run_event_cursor: "supported", event_stream: "supported" },
       { ...run, status: "done", summary_state: "ready" },
     );
-    expect(container.textContent).toContain("timelineConnection.more");
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toContain("timelineConnection.more");
     const visibility = vi.spyOn(document, "visibilityState", "get");
     try {
       for (const state of ["hidden", "visible"] as const) {
@@ -181,7 +184,8 @@ describe("RuntimeTeamRunTimeline", () => {
     await act(async () => container.querySelector("button")!.click());
     expect(mocks.listRuntimeTeamRunEvents.mock.calls.map(([, q]) => q.afterSeq))
       .toEqual([0, 200, 400, 600, 800, 1000]);
-    expect(container.textContent).toContain("timelineConnection.settled");
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toContain("timelineConnection.settled");
   });
 
   it.each([

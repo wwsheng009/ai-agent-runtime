@@ -8,6 +8,7 @@ export const enWorkspacePanelsArtifacts = {
       "Workspace artifacts, plan preview, restore points, and backtrack audit for the current thread.",
   },
   list: {
+    executionDetails: "Execution details ({{count}})",
     empty: "Artifacts appear here as the thread runs.",
     selectedAnnouncement: "{{category}} {{name}} selected. Opens in dialog.",
     readyAnnouncement: "Artifact rail ready. Select an item to open it in a dialog.",
@@ -65,6 +66,12 @@ export const enWorkspacePanelsArtifacts = {
   plan: {
     title: "Plan preview",
     loading: "Loading",
+    status: {
+      unavailable: "Unavailable",
+      active: "Active",
+      exited: "Exited",
+      inactive: "Inactive",
+    },
     noSession:
       "Plan preview becomes available after the thread attaches to a live session.",
     permission: "Permission:",
@@ -78,6 +85,8 @@ export const enWorkspacePanelsArtifacts = {
     contentTitle: "Plan content",
     truncated: "Truncated",
     reviewNotes: "Review notes",
+    waiting: "Plan mode is active. The plan file is not available yet.",
+    empty: "No active plan for this session.",
     notesPlaceholder: "Optional notes for approve / request changes / quit",
     approve: "Approve",
     requestChanges: "Request changes",

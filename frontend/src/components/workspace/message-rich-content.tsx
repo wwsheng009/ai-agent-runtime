@@ -33,6 +33,7 @@ export function MessageRichSegment({
   onSelectArtifact,
   segment,
 }: MessageRichSegmentProps) {
+  const { t } = useTranslation("workspace");
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
@@ -53,12 +54,12 @@ export function MessageRichSegment({
         : null;
     const phaseLabel =
       segment.phase === "started"
-        ? "图片正在生成"
+        ? t("panels.messages.richContent.imageStarted")
         : segment.phase === "partial"
-          ? "图片生成中"
+          ? t("panels.messages.richContent.imagePartial")
           : segment.phase === "completed"
-            ? "图片已生成，正在保存"
-            : "图片生成失败";
+            ? t("panels.messages.richContent.imageSaving")
+            : t("panels.messages.richContent.imageFailed");
 
     return (
       <section
@@ -98,17 +99,14 @@ export function MessageRichSegment({
               className="mt-1.5 app-text-13 font-semibold text-foreground"
               id={descriptionId}
             >
-              {segment.caption || "等待生成结果写入会话。"}
+              {segment.caption || (isFailed
+                ? t("panels.messages.richContent.imageUnavailable")
+                : t("panels.messages.richContent.imagePending"))}
             </div>
-            {progress !== null ? (
+            {isFailed ? null : progress !== null ? (
               <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-surface-soft">
                 <div
-                  className={cn(
-                    "h-full rounded-full transition-[width] duration-300",
-                    isFailed
-                      ? "bg-accent-gold"
-                      : "bg-[linear-gradient(90deg,var(--accent-teal),var(--accent-gold))]",
-                  )}
+                  className="h-full rounded-full bg-[linear-gradient(90deg,var(--accent-teal),var(--accent-gold))] transition-[width] duration-300"
                   style={{ width: `${Math.max(progress, 0.04) * 100}%` }}
                 />
               </div>
@@ -144,7 +142,7 @@ export function MessageRichSegment({
           className="block w-full text-left disabled:cursor-default"
         >
           <img
-            alt={segment.alt ?? segment.caption ?? "Generated image"}
+            alt={segment.alt ?? segment.caption ?? t("panels.messages.richContent.generatedImage")}
             className="block h-auto w-full max-h-[18rem] bg-black/40 object-contain"
             loading="lazy"
             src={segment.src}
@@ -282,10 +280,11 @@ export function MessageRichSegment({
           className="app-text-10 uppercase tracking-[0.14em] text-muted-foreground"
           id={titleId}
         >
-          {segment.title}
+          {segment.source === "user-stop" ? t("panels.messages.markdown.stoppedAriaLabel") : segment.title}
         </div>
         <div id={descriptionId}>
-          <MessageMarkdown className="mt-1.5" content={segment.content} />
+          <MessageMarkdown className="mt-1.5" content={segment.source === "user-stop"
+            ? t("panels.messages.richContent.stopNote") : segment.content} />
         </div>
       </div>
     </section>
@@ -302,10 +301,8 @@ export function MessageRelatedArtifacts({
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
   const panelId = `${baseId}-panel`;
-  const evidenceLabel = `${relatedArtifacts.length} related evidence item${
-    relatedArtifacts.length === 1 ? "" : "s"
-  }`;
-  const summary = open ? `${evidenceLabel} available` : `${evidenceLabel} hidden`;
+  const summary = t(open ? "panels.messages.richContent.evidenceOpen"
+    : "panels.messages.richContent.evidenceClosed", { count: relatedArtifacts.length });
 
   return (
     <section
@@ -342,7 +339,7 @@ export function MessageRelatedArtifacts({
         />
       </button>
       <div className="sr-only" id={descriptionId}>
-        {`${evidenceLabel}; section is ${open ? "expanded" : "collapsed"}`}
+        {summary}
       </div>
       <div className="mt-2.5" hidden={!open} id={panelId}>
         {open ? (

@@ -53,6 +53,7 @@ type WorkspaceRightRailSectionProps = Pick<
   t: TFunction<"workspace">;
   /** 宽度控制器（缺省值仅用于独立挂载/测试：auto + 内容型面 288px）。 */
   railWidth?: RightRailWidthController;
+  activeSurface?: WorkspacePanelSurfaceId | null;
   /** 当前激活面上抛给 shell（驱动 auto 宽度按面重算）。 */
   onActiveSurfaceChange?: (surface: WorkspacePanelSurfaceId) => void;
   /** 覆盖层抽屉的关闭入口（按钮 / Esc / 遮罩点击）。 */
@@ -77,6 +78,7 @@ const FALLBACK_RAIL_WIDTH: RightRailWidthController = {
 };
 
 export function WorkspaceRightRailSection({
+  activeSurface,
   handleOpenArtifact,
   onActiveSurfaceChange,
   onCloseRightRail,
@@ -144,6 +146,7 @@ export function WorkspaceRightRailSection({
             }
           >
             <ArtifactPanel
+              activeSurface={activeSurface}
               artifacts={selectedThread.artifacts}
               lastRuntimeEventType={selectedThread.lastRuntimeEventType}
               onActiveSurfaceChange={handleActiveSurfaceChange}

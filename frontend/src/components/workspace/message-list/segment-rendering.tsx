@@ -27,6 +27,7 @@ export function renderMessageSegment(
     interrupted?: boolean;
     /** live 通道键：只由「流式消息的最后一段正文/推理」这一行携带消息 id。 */
     liveStreamId?: string | null;
+    liveTextPrefix?: string;
     streaming?: boolean;
     onSelectArtifact?: (artifactId: string) => void;
     resolveFilePathLink?: (path: string) => (() => void) | null;
@@ -62,6 +63,7 @@ export function renderMessageSegment(
           content={segment.content}
           interrupted={options?.interrupted}
           liveStreamId={options?.liveStreamId}
+          liveTextPrefix={options?.liveTextPrefix}
           onSelectArtifact={options?.onSelectArtifact}
           streaming={options?.streaming}
         />

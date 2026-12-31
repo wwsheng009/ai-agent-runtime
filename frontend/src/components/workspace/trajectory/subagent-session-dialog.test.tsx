@@ -267,14 +267,12 @@ describe("SubagentSessionDialog", () => {
       remember?.click();
     });
 
-    const select = container.querySelector<HTMLSelectElement>("select");
+    const select = bar?.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]');
     expect(select).not.toBeNull();
-    act(() => {
-      if (select) {
-        select.value = "project";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-    });
+    act(() => { select?.click(); });
+    const project = document.querySelector<HTMLElement>('[role="option"][title^="本项目"]');
+    expect(project).not.toBeNull();
+    act(() => { project?.click(); });
 
     const feedback = container.querySelector<HTMLInputElement>(
       'input:not([type="checkbox"])',

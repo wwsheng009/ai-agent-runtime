@@ -29,14 +29,6 @@ type ArtifactPanelPlanSurfaceProps = {
   sessionId?: string;
 };
 
-function formatModeLabel(value?: string) {
-  const normalized = value?.trim();
-  if (!normalized) {
-    return "—";
-  }
-  return normalized;
-}
-
 export function ArtifactPanelPlanSurface({
   canSubmitDecision,
   notesDraft,
@@ -54,6 +46,27 @@ export function ArtifactPanelPlanSurface({
   const { t: tCommon } = useTranslation("common");
   const writeAllowPaths = plan?.write_allow_paths ?? [];
   const showDecisionActions = canSubmitDecision;
+
+  function formatModeLabel(value?: string) {
+    const mode = value?.trim();
+    switch (mode) {
+      case "default":
+      case "accept_edits":
+      case "plan":
+      case "bypass_permissions":
+      case "dont_ask":
+        return t(`composer.permission.mode.${mode}.label`);
+      default:
+        return mode || "—";
+    }
+  }
+
+  function formatDecision(value: string) {
+    if (value === "request_changes") return t("panels.artifacts.plan.requestChanges");
+    if (value === "approve") return t("panels.artifacts.plan.approve");
+    if (value === "quit") return t("panels.artifacts.plan.quit");
+    return value;
+  }
 
   return (
     <div className="grid min-h-0 flex-1 gap-2.5 overflow-auto p-2.5">
@@ -76,7 +89,14 @@ export function ArtifactPanelPlanSurface({
                   : undefined,
               )}
             >
-              {planStatusLabel}
+              <span role="status" className="inline-flex items-center gap-1">
+                {planLoading ? (
+                  <>
+                    <LoaderCircleIcon size={14} className="animate-spin" aria-hidden="true" />
+                    {t("panels.artifacts.plan.loading")}
+                  </>
+                ) : planStatusLabel}
+              </span>
             </Badge>
             <Button
               disabled={!sessionId || planLoading || planActionPending}
@@ -91,13 +111,6 @@ export function ArtifactPanelPlanSurface({
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto px-2.5 py-2.5">
-          {planLoading ? (
-            <div className="mb-2 inline-flex items-center gap-2 app-text-10 uppercase tracking-[0.16em] text-muted-foreground">
-              <LoaderCircleIcon size={14} className="animate-spin" />
-              {t("panels.artifacts.plan.loading")}
-            </div>
-          ) : null}
-
           {!sessionId ? (
             <div className="flex h-full items-center justify-center rounded-card border border-dashed border-white/10 px-3 py-5 text-center text-sm leading-6 text-muted-foreground">
               {t("panels.artifacts.plan.noSession")}
@@ -106,7 +119,7 @@ export function ArtifactPanelPlanSurface({
             <div className="rounded-card-lg border border-accent-orange/18 bg-accent-orange/8 px-3.5 py-3 text-sm leading-6 text-muted-foreground">
               {planError}
             </div>
-          ) : (
+          ) : planLoading && !plan ? null : (
             <div className="space-y-3">
               <div className="grid gap-2 rounded-card-lg border border-white/8 bg-black/10 px-3 py-2.5 text-sm leading-6 text-muted-foreground">
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -126,7 +139,7 @@ export function ArtifactPanelPlanSurface({
                     <span>
                       {t("panels.artifacts.plan.lastDecision")}{" "}
                       <span className="text-foreground">
-                        {plan.exit_decision}
+                        {formatDecision(plan.exit_decision)}
                       </span>
                     </span>
                   ) : null}
@@ -193,13 +206,11 @@ export function ArtifactPanelPlanSurface({
                 </div>
               ) : (
                 <div className="rounded-card-lg border border-dashed border-white/10 px-3.5 py-5 text-center text-sm leading-6 text-muted-foreground">
-                  {plan?.active
-                    ? "Plan mode is active, but the plan file is not available yet."
-                    : "No plan content is available for this session."}
+                  {t(plan?.active ? "panels.artifacts.plan.waiting" : "panels.artifacts.plan.empty")}
                 </div>
               )}
 
-              <div className="space-y-2 rounded-card-lg border border-white/8 bg-black/10 px-3 py-2.5">
+              {plan?.active && <div className="space-y-2 rounded-card-lg border border-white/8 bg-black/10 px-3 py-2.5">
                 <label
                   className="block app-text-10 uppercase tracking-[0.16em] text-muted-foreground"
                   htmlFor="artifact-panel-plan-notes"
@@ -253,7 +264,7 @@ export function ArtifactPanelPlanSurface({
                     {t("panels.artifacts.plan.decisionLocked")}
                   </div>
                 ) : null}
-              </div>
+              </div>}
             </div>
           )}
         </div>

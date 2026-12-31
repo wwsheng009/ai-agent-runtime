@@ -1,6 +1,29 @@
 // P0-6：workspace.panels.messages 文案模块（并行批次独占，勿跨模块写入）。
 // 新增键请在本对象内按 feature 嵌套；en-US 同名模块需同步补齐（编译期对齐）。
 export const zhWorkspacePanelsMessages = {
+  control: {
+    waiting: "正在停止，等待回合身份。",
+    stopping: "正在停止，等待服务端收尾。",
+    unknown: "停止未确认，任务可能仍在运行。",
+    changed: "停止未确认，当前已切换到其他回合。",
+    idle: "会话已空闲，上一回合的结果未确认。",
+    retry: "重试停止", check: "查看进度",
+    rejected: "任务未提交，请检查输入和选项，修改后发送。",
+    team: "任务未提交，请重新选择团队模板，修改后发送。",
+    uncertain: "提交结果待确认。请先查看最近会话，再次发送可能重复执行。",
+    creationUnknown: "会话创建结果待确认，图文尚未发送。请先查看最近会话。若需重新创建，请先复制原文，再丢弃快照。",
+    volatile: "存储不可用，刷新页面可能丢失草稿。",
+    reselectImages: "草稿不保存图片，请重新添加后再发送。",
+    missing: "此本地对话已不可用，已打开新聊天。",
+    restore: "恢复上一条", copy: "复制原文", discard: "丢弃快照",
+    undo: "撤销插入", dismiss: "关闭提示",
+    approved: "已批准，任务已继续。", denied: "已拒绝。",
+    checking: "决定已提交，等待确认。",
+    waitingResume: "已批准，等待任务继续。",
+    notApplied: "决定未生效，请检查任务状态。",
+    defaultDirectory: "运行时默认目录（未绑定）",
+    addDirectory: "添加目录",
+  },
   messageList: {
     emptyTitle: "会话时间线为空",
     emptyInfraOnlyHint: "执行记录见「轨迹」页签。",
@@ -77,6 +100,10 @@ export const zhWorkspacePanelsMessages = {
   },
   segmentFallback: {
     loading: "正在加载 {{label}}…",
+    code: "代码块",
+    image: "图片",
+    imageStatus: "图片生成状态",
+    stop: "停止确认",
   },
   relatedArtifactsFallback: {
     loading: "正在加载 {{count}} 条相关证据…",
@@ -130,6 +157,16 @@ export const zhWorkspacePanelsMessages = {
   },
   richContent: {
     relatedEvidence: "相关证据",
+    evidenceOpen: "{{count}} 条相关证据，已展开",
+    evidenceClosed: "{{count}} 条相关证据，已折叠",
+    generatedImage: "生成的图片",
+    imageStarted: "图片正在生成",
+    imagePartial: "图片生成中",
+    imageSaving: "图片已生成，正在保存",
+    imageFailed: "图片生成失败",
+    imagePending: "等待生成结果写入会话。",
+    imageUnavailable: "没有可显示的图片。",
+    stopNote: "运行时已确认取消。已收到的内容会保留，已经执行的修改不会自动撤销。",
   },
   backtrackDialog: {
     title: "回溯到这条用户消息",

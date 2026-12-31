@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   canSubmitPlanModeDecision,
-  formatPlanModeStatusLabel,
+  getPlanModeStatus,
   shouldReloadRuntimePlanMode,
 } from "@/hooks/workspace/use-runtime-plan-mode";
 import { buildRuntimeEventReloadKey } from "@/hooks/workspace/use-runtime-checkpoints";
@@ -91,13 +91,11 @@ describe("useRuntimePlanMode helpers", () => {
     ).toBe(false);
   });
 
-  it("formats status labels and decision availability", () => {
-    expect(formatPlanModeStatusLabel(null)).toBe("Unavailable");
-    expect(formatPlanModeStatusLabel(buildPlan({ active: true, status: "active" }))).toBe(
-      "Active",
-    );
-    expect(formatPlanModeStatusLabel(buildPlan({ status: "exited" }))).toBe("Exited");
-    expect(formatPlanModeStatusLabel(buildPlan())).toBe("Inactive");
+  it("derives locale-independent status and decision availability", () => {
+    expect(getPlanModeStatus(null)).toBe("unavailable");
+    expect(getPlanModeStatus(buildPlan({ active: true, status: "active" }))).toBe("active");
+    expect(getPlanModeStatus(buildPlan({ status: "exited" }))).toBe("exited");
+    expect(getPlanModeStatus(buildPlan())).toBe("inactive");
 
     expect(canSubmitPlanModeDecision(null)).toBe(false);
     expect(canSubmitPlanModeDecision(buildPlan({ active: true }))).toBe(true);

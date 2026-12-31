@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Artifact } from "@/data/mock";
+import { i18n } from "@/i18n";
+import { getSessionPlanMode, type RuntimeSessionPlanMode } from "@/lib/runtime-api";
 
 import { ArtifactPanel } from "./artifact-panel";
 import { type ArtifactPanelSurface } from "./artifact-panel/types";
@@ -45,7 +47,7 @@ describe("ArtifactPanel", () => {
     (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (root) {
       act(() => {
         root?.unmount();
@@ -54,6 +56,7 @@ describe("ArtifactPanel", () => {
     container.remove();
     document.body.innerHTML = "";
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
+    await i18n.changeLanguage("zh-CN");
   });
 
   function renderArtifactPanel(
@@ -65,7 +68,7 @@ describe("ArtifactPanel", () => {
       sessionId?: string;
     },
   ) {
-    root = createRoot(container);
+    root ??= createRoot(container);
 
     act(() => {
       root?.render(
@@ -139,7 +142,7 @@ describe("ArtifactPanel", () => {
     expect(onOpenArtifact).toHaveBeenCalledWith("artifact-2");
   });
 
-  it("exposes the surface switcher as tabs", () => {
+  it("defaults to files for runtime-only evidence and allows switching to details", () => {
     const artifacts: Artifact[] = [
       {
         id: "artifact-3",
@@ -161,7 +164,12 @@ describe("ArtifactPanel", () => {
     );
 
     expect(container.querySelector('[role="tablist"]')).toBeInstanceOf(HTMLElement);
+    expect(container.querySelector('[data-testid="artifact-panel-tab-files"]')
+      ?.getAttribute("aria-selected")).toBe("true");
+    expect(evidenceTab?.getAttribute("aria-selected")).toBe("false");
+    act(() => { (evidenceTab as HTMLButtonElement).click(); });
     expect(evidenceTab?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("details")?.open).toBe(false);
     expect(
       container.querySelector('[data-testid="artifact-panel-tab-plan"]'),
     ).toBeNull();
@@ -210,9 +218,74 @@ describe("ArtifactPanel", () => {
     ).toBeNull();
   });
 
+  function delayPlan() {
+    let resolve!: (plan: RuntimeSessionPlanMode) => void;
+    vi.mocked(getSessionPlanMode).mockReturnValueOnce(
+      new Promise((done) => { resolve = done; }),
+    );
+    return async (active: boolean) => {
+      await act(async () => {
+        resolve({
+          session_id: "session-usage-1",
+          active,
+          status: active ? "active" : "inactive",
+          permission_mode: active ? "plan" : "default",
+          plan_content: "",
+          plan_content_available: false,
+        });
+      });
+      await act(async () => { await vi.dynamicImportSettled(); });
+    };
+  }
+
+  it.each([false, true])("uses late output and plan unless files were pinned (%s)", async (pin) => {
+    const finish = delayPlan();
+    const options = { sessionId: "session-usage-1" };
+    const tab = (id: string) => container.querySelector<HTMLButtonElement>(
+      `[data-testid="artifact-panel-tab-${id}"]`,
+    )!;
+    renderArtifactPanel([], options);
+    expect(tab("files").getAttribute("aria-selected")).toBe("true");
+    if (pin) act(() => { tab("files").click(); });
+    renderArtifactPanel([{
+      id: "report", name: "result.json", path: "output/result.json",
+      summary: "Report", kind: "json", language: "json", content: "{}",
+    }], options);
+    expect(tab(pin ? "files" : "artifacts").getAttribute("aria-selected")).toBe("true");
+    await finish(true);
+    expect(tab("files").getAttribute("aria-selected")).toBe(String(pin));
+    expect(Boolean(container.querySelector("#artifact-panel-plan-notes"))).toBe(!pin);
+    if (!pin) {
+      expect(container.textContent).toContain("已进入计划模式，计划文件尚未就绪。");
+      expect(container.textContent).toContain("进行中");
+    }
+  });
+
+  it.each([
+    ["zh-CN", "加载中", "此会话没有进行中的计划。", "未启用", "默认"],
+    ["en-US", "Loading", "No active plan for this session.", "Inactive", "Default"],
+  ])("does not announce an empty plan until loaded, or offer decisions (%s)", async (locale, loading, empty, status, permission) => {
+    await i18n.changeLanguage(locale);
+    const finish = delayPlan();
+    renderArtifactPanel([], { sessionId: "session-usage-1", activeSurface: "plan" });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const panel = container.querySelector('[role="tabpanel"]:not([hidden])')!;
+    const announcement = panel.querySelector('[role="status"]');
+    expect(announcement?.textContent).toBe(loading);
+    expect(panel.textContent).not.toContain(empty);
+    await finish(false);
+    expect(panel.textContent).toContain(empty);
+    expect(announcement?.textContent).toBe(status);
+    expect(panel.textContent).toContain(permission);
+    expect(panel.querySelector("textarea")).toBeNull();
+    expect(panel.querySelectorAll("button")).toHaveLength(1); // Refresh only.
+  });
+
   // 会话用量已从合并面板中移除（改由会话详情面呈现），这里守住「页签不再回归」。
-  it("不再把会话用量作为合并面板的页签", () => {
-    renderArtifactPanel([], { sessionId: "session-usage-1" });
+  it("不再把会话用量作为合并面板的页签", async () => {
+    await act(async () => {
+      renderArtifactPanel([], { sessionId: "session-usage-1" });
+    });
 
     const usageTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
       (button) => button.textContent?.includes("会话用量"),

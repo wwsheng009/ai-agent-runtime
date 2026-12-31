@@ -5,6 +5,7 @@ export const zhWorkspacePanelsArtifacts = {
     description: "当前会话的文件产物、计划预览、还原点与回溯审计。",
   },
   list: {
+    executionDetails: "执行详情（{{count}}）",
     empty: "会话运行过程中，文件产物会出现在这里。",
     selectedAnnouncement: "已选中{{category}}{{name}}，将在对话框中打开。",
     readyAnnouncement: "产物栏已就绪。选择条目即可在对话框中打开。",
@@ -61,6 +62,12 @@ export const zhWorkspacePanelsArtifacts = {
   plan: {
     title: "计划预览",
     loading: "加载中",
+    status: {
+      unavailable: "不可用",
+      active: "进行中",
+      exited: "已退出",
+      inactive: "未启用",
+    },
     noSession: "会话接入实时运行时后，计划预览才可用。",
     permission: "权限：",
     previous: "上一档：",
@@ -73,6 +80,8 @@ export const zhWorkspacePanelsArtifacts = {
     contentTitle: "计划内容",
     truncated: "已截断",
     reviewNotes: "审阅备注",
+    waiting: "已进入计划模式，计划文件尚未就绪。",
+    empty: "此会话没有进行中的计划。",
     notesPlaceholder: "可选的审批 / 请求修改 / 退出备注",
     approve: "批准",
     requestChanges: "请求修改",

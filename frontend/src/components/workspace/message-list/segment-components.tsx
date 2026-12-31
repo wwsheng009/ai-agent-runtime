@@ -24,6 +24,7 @@ export function StreamingMarkdown({
   content,
   interrupted,
   liveStreamId,
+  liveTextPrefix,
   onSelectArtifact,
   streaming,
 }: {
@@ -31,6 +32,7 @@ export function StreamingMarkdown({
   interrupted?: boolean;
   /** live 通道键（消息 id）：非流式行传 null，避免无谓订阅。 */
   liveStreamId?: string | null;
+  liveTextPrefix?: string;
   /** C5：透传给 MessageMarkdown，供 tool_result 里的 artifact 指针行打开详情对话框。 */
   onSelectArtifact?: (artifactId: string) => void;
   streaming?: boolean;
@@ -46,6 +48,7 @@ export function StreamingMarkdown({
   // 那里同时能看到 store 副本与 live ref。
   const liveTextRef = useLiveStreamTextRef(
     streaming ? (liveStreamId ?? null) : null,
+    liveTextPrefix,
   );
   // 打字机（批次 D3 曾因「滞后帧 → 冻结前缀比对判成改写 → generation++ → 冻结块
   // remount」删除，本批次以「单调揭示」重建）：`useTypewriter` 只做两件事——
@@ -73,18 +76,18 @@ export function MessageSegmentFallback({
   segment: Exclude<MessageSegment, { type: "text" }>;
 }) {
   const { t } = useTranslation("workspace");
-  const label =
-    segment.type === "code"
-      ? "代码块"
-      : segment.type === "image"
-        ? "图片"
-        : segment.type === "image-placeholder"
-          ? "图片生成占位"
-          : segment.type === "reasoning"
-            ? "推理过程"
-            : segment.type === "tool"
-              ? "工具调用"
-              : segment.title;
+  const labels = {
+    code: "panels.messages.segmentFallback.code",
+    image: "panels.messages.segmentFallback.image",
+    "image-placeholder": "panels.messages.segmentFallback.imageStatus",
+    reasoning: "panels.messages.reasoningRow.title",
+    tool: "panels.messages.toolReceipt.title",
+  } as const;
+  const label = segment.type === "callout" && segment.source === "user-stop"
+    ? t("panels.messages.segmentFallback.stop")
+    : segment.type === "callout" || segment.type === "checklist" || segment.type === "receipt"
+      ? segment.title
+      : t(labels[segment.type]);
   return (
     <div
       aria-atomic="true"

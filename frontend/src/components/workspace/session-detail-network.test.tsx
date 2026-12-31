@@ -82,7 +82,10 @@ describe("SessionDetailNetworkSection", () => {
     delete (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT;
   });
 
-  it("有事件且闸门开启：判为连接正常，并给出字节/事件/保活计数", async () => {
+  it("有事件且闸门开启：判为连接正常，并给出字节/事件/保活计数", async ({ onTestFinished }) => {
+    // 事件入库与首次渲染取同一时刻，不把调度延迟算入「最近事件」。
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const sink = beginLiveChannel({ channel: "runtime", sessionId: "session-1" });
     sink.open();
     sink.bytes(1200);

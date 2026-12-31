@@ -137,12 +137,12 @@ function ArtifactList({
 
 export function ArtifactPanelArtifactSurface({
   artifacts,
-  orderedArtifacts,
+  evidence,
   onOpenArtifact,
   selectedArtifactId,
 }: {
   artifacts: Artifact[];
-  orderedArtifacts: Artifact[];
+  evidence: Artifact[];
   onOpenArtifact: (artifactId: string) => void;
   selectedArtifactId: string | null;
 }) {
@@ -152,12 +152,22 @@ export function ArtifactPanelArtifactSurface({
     <div className="h-full min-h-0 p-2.5">
       <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-panel-lg border border-white/8 bg-white/[0.035]">
         <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {artifacts.length > 0 ? (
+          {artifacts.length || evidence.length ? (
+            <>
             <ArtifactList
-              items={orderedArtifacts}
+              items={artifacts}
               onOpenArtifact={onOpenArtifact}
               selectedArtifactId={selectedArtifactId}
             />
+            {evidence.length > 0 && (
+              <details className="mt-2">
+                <summary className="cursor-pointer py-2 text-sm text-muted-foreground">
+                  {t("panels.artifacts.list.executionDetails", { count: evidence.length })}
+                </summary>
+                <ArtifactList items={evidence} onOpenArtifact={onOpenArtifact} selectedArtifactId={selectedArtifactId} />
+              </details>
+            )}
+            </>
           ) : (
             <div className="flex h-full items-center justify-center rounded-card border border-dashed border-white/10 px-3 py-5 text-center text-sm leading-6 text-muted-foreground">
               {t("panels.artifacts.list.empty")}

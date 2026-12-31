@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import {
   getSessionPlanMode,
@@ -61,17 +62,10 @@ export function shouldReloadRuntimePlanMode({
   return lastRuntimeEventKey !== lastHandledEventKey;
 }
 
-export function formatPlanModeStatusLabel(plan: RuntimeSessionPlanMode | null) {
-  if (!plan) {
-    return "Unavailable";
-  }
-  if (plan.active) {
-    return "Active";
-  }
-  if (plan.status === "exited") {
-    return "Exited";
-  }
-  return "Inactive";
+export function getPlanModeStatus(plan: RuntimeSessionPlanMode | null) {
+  if (!plan) return "unavailable";
+  if (plan.active) return "active";
+  return plan.status === "exited" ? "exited" : "inactive";
 }
 
 export function canSubmitPlanModeDecision(plan: RuntimeSessionPlanMode | null) {
@@ -83,6 +77,7 @@ export function useRuntimePlanMode({
   runtimeEventCount,
   sessionId,
 }: UseRuntimePlanModeOptions) {
+  const { t } = useTranslation("workspace");
   const [plan, setPlan] = useState<RuntimeSessionPlanMode | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
@@ -269,8 +264,8 @@ export function useRuntimePlanMode({
     plan,
     planActionPending,
     planError,
-    planLoading,
-    planStatusLabel: formatPlanModeStatusLabel(plan),
+    planLoading: planLoading || Boolean(sessionId && loadedPlanSessionId !== sessionId),
+    planStatusLabel: t(`panels.artifacts.plan.status.${getPlanModeStatus(plan)}`),
     reloadPlan,
     submitDecision,
   };

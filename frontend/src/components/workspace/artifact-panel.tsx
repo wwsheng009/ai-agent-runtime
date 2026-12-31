@@ -51,18 +51,15 @@ export function ArtifactPanel({
   const asideTitleId = useId();
   const asideDescriptionId = useId();
   const tabIdBase = useId();
-  const [uncontrolledSurface, setUncontrolledSurface] =
-    useState<ArtifactPanelSurface>(
-      artifacts.length > 0 ? "artifacts" : sessionId?.trim() ? "plan" : "files",
-    );
-  // 用户显式点选页签后不再被自动回落覆盖，保证「会话用量」等页签可稳定停留。
-  const [surfacePinnedByUser, setSurfacePinnedByUser] = useState(false);
+  const scope = sessionId?.trim() || `new:${workspacePath ?? ""}`;
+  const [localChoice, setLocalChoice] = useState<{ scope: string; surface: ArtifactPanelSurface }>();
   const selectSurface = (surface: ArtifactPanelSurface) => {
-    setSurfacePinnedByUser(true);
-    setUncontrolledSurface(surface);
+    if (controlledSurface === undefined) setLocalChoice({ scope, surface });
     onActiveSurfaceChange?.(surface);
   };
-  const activeSurface = controlledSurface ?? uncontrolledSurface;
+  const activeSurface = controlledSurface === undefined && localChoice?.scope === scope
+    ? localChoice.surface
+    : controlledSurface;
 
   const {
     backtrackAuditEntries,
@@ -121,25 +118,18 @@ export function ArtifactPanel({
     }
     return spec.requiresSession && !sessionId?.trim();
   });
-  const resolvedActiveSurface =
-    !sessionId?.trim() && activeSurfaceUnavailable
-      ? artifacts.length > 0
-        ? "artifacts"
-        : "files"
-      : surfacePinnedByUser
-        ? activeSurface
-        : artifacts.length === 0 && plan?.active
-          ? "plan"
-          : artifacts.length === 0 && checkpoints.length > 0 && !plan?.active
-            ? "checkpoints"
-            : activeSurface;
   const evidenceArtifacts = artifacts.filter(
     (artifact) => classifyArtifactCategory(artifact) === "evidence",
   );
   const outputArtifacts = artifacts.filter(
     (artifact) => classifyArtifactCategory(artifact) === "file",
   );
-  const orderedArtifacts = [...evidenceArtifacts, ...outputArtifacts];
+  // Auto choice is derived, not pinned by the first (often empty) response.
+  const resolvedActiveSurface = activeSurface && !activeSurfaceUnavailable
+    ? activeSurface
+    : sessionId?.trim() && plan?.active ? "plan"
+    : outputArtifacts.length ? "artifacts"
+    : sessionId?.trim() && checkpointFiles.length ? "checkpoints" : "files";
   const selectedArtifact =
     artifacts.find((artifact) => artifact.id === selectedArtifactId) ?? null;
   const selectedArtifactCategory = selectedArtifact
@@ -245,8 +235,8 @@ export function ArtifactPanel({
         role="tabpanel"
       >
         <ArtifactPanelArtifactSurface
-          artifacts={artifacts}
-          orderedArtifacts={orderedArtifacts}
+          artifacts={outputArtifacts}
+          evidence={evidenceArtifacts}
           onOpenArtifact={onOpenArtifact}
           selectedArtifactId={selectedArtifactId}
         />

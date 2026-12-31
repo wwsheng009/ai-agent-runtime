@@ -24,8 +24,8 @@ export type ArtifactPanelProps = {
    * 缺省时自包含面退化为「只读运行时工作目录（cwd）」并提示。
    */
   workspacePath?: string;
-  /** 受控激活面（右栏宽度需要按面型重算）；缺省时面板自管并回调通知。 */
-  activeSurface?: WorkspacePanelSurfaceId;
+  /** 受控激活面，null 表示尚未手选、按内容决定；缺省时面板自管。 */
+  activeSurface?: WorkspacePanelSurfaceId | null;
   onActiveSurfaceChange?: (surface: WorkspacePanelSurfaceId) => void;
 };
 

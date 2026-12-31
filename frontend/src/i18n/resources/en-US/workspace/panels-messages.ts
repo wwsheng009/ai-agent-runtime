@@ -1,5 +1,28 @@
 // P0-6：workspace.panels.messages 英文文案模块；形状由 zh-CN 同名模块经 satisfies 编译期约束。
 export const enWorkspacePanelsMessages = {
+  control: {
+    waiting: "Stopping… Waiting for the turn ID.",
+    stopping: "Stopping… Waiting for the final result.",
+    unknown: "Stop not confirmed. The task may still be running.",
+    changed: "Stop not confirmed. A different turn is now active.",
+    idle: "The session is idle. The previous outcome is unconfirmed.",
+    retry: "Retry stop", check: "Check progress",
+    rejected: "Task not submitted. Check your input and options, then send again.",
+    team: "Task not submitted. Select the team template again before sending.",
+    uncertain: "Submission unconfirmed. Check recent sessions first. Sending again may duplicate the task.",
+    creationUnknown: "Session creation unconfirmed. The image prompt was not sent. Check recent sessions. To start over, copy the original text before discarding the snapshot.",
+    volatile: "Storage unavailable. Reloading may lose this draft.",
+    reselectImages: "Images are not stored in drafts. Attach them again before sending.",
+    missing: "This local chat is unavailable. Opened a new chat instead.",
+    restore: "Restore previous input", copy: "Copy original", discard: "Discard snapshot",
+    undo: "Undo insertion", dismiss: "Dismiss",
+    approved: "Approved. The task resumed.", denied: "Denied.",
+    checking: "Decision sent. Waiting for confirmation.",
+    waitingResume: "Approved. Waiting for the task to resume.",
+    notApplied: "The decision did not take effect. Check the task status.",
+    defaultDirectory: "Runtime default directory (unbound)",
+    addDirectory: "Add directory",
+  },
   messageList: {
     emptyTitle: "The thread timeline is empty",
     emptyInfraOnlyHint: "See the Trajectory tab for execution details.",
@@ -78,9 +101,13 @@ export const enWorkspacePanelsMessages = {
   },
   segmentFallback: {
     loading: "Loading {{label}}…",
+    code: "code block",
+    image: "image",
+    imageStatus: "image generation status",
+    stop: "stop confirmation",
   },
   relatedArtifactsFallback: {
-    loading: "Loading {{count}} related evidence items…",
+    loading: "Loading related evidence ({{count}})…",
   },
   markdown: {
     stoppedAriaLabel: "Response stopped",
@@ -131,6 +158,16 @@ export const enWorkspacePanelsMessages = {
   },
   richContent: {
     relatedEvidence: "Related evidence",
+    evidenceOpen: "Evidence: {{count}} · expanded",
+    evidenceClosed: "Evidence: {{count}} · collapsed",
+    generatedImage: "Generated image",
+    imageStarted: "Image generation started",
+    imagePartial: "Generating image",
+    imageSaving: "Saving generated image",
+    imageFailed: "Image generation failed",
+    imagePending: "Waiting for the image to appear in this session.",
+    imageUnavailable: "No image is available to display.",
+    stopNote: "The runtime confirmed cancellation. Any output received is preserved. Changes already made are not undone.",
   },
   backtrackDialog: {
     title: "Backtrack to this user message",
