@@ -6,6 +6,7 @@ import { type ChatMessage, type MessageSegment } from "@/data/mock";
 // barrel（@/lib/chat-view/index）未导出 visible-text 的这两个判定，直接按子模块导入。
 import { answerTextOf, hasVisibleText } from "@/lib/chat-view/visible-text";
 
+import { withToolJob } from "./jobs";
 import { mergeUniqueStrings } from "./shared";
 
 /**
@@ -153,9 +154,23 @@ export function mergeHistoryIntoLiveMessage(
   const durableExtraSegments = fallback.segments.filter(
     (segment) => segment.type !== "text" && segment.type !== "reasoning",
   );
+  let jobChanged = false;
   const durableAdditions = durableExtraSegments.filter((segment) => {
     const key = segmentDedupeKey(segment);
-    return !key || !matchedKeys.has(key);
+    if (!key || !matchedKeys.has(key)) return true;
+    // 直连可能只收到 tool_start。按本消息内的调用 id 补关联，不重建、重排工具行。
+    if (segment.type === "tool" && segment.job && segment.toolCallId) {
+      const index = liveProcessSegments.findIndex((item) => segmentDedupeKey(item) === key);
+      const live = liveProcessSegments[index];
+      if (live?.type === "tool") {
+        const updated = withToolJob(live, segment.job);
+        if (updated !== live) {
+          liveProcessSegments[index] = updated;
+          jobChanged = true;
+        }
+      }
+    }
+    return false;
   });
   const relatedArtifactIds = mergeUniqueStrings(
     ...(matched.relatedArtifactIds ?? []),
@@ -167,7 +182,7 @@ export function mergeHistoryIntoLiveMessage(
     !recovered && textInSync && (!stableId || stableId === matched.id) &&
     matched.role === fallback.role && matched.author && matched.label &&
     (matched.runtimeTurnId || !fallback.runtimeTurnId) &&
-    !leadingReasoning.length && !durableAdditions.length &&
+    !leadingReasoning.length && !durableAdditions.length && !jobChanged &&
     relatedArtifactIds.length === (matched.relatedArtifactIds?.length ?? 0) &&
     relatedArtifactIds.every((id, index) => id === matched.relatedArtifactIds?.[index])
   ) {

@@ -5,6 +5,7 @@ import { extractToolDetails } from "@/lib/tool-row/details";
 import { type AgentChatStreamChunkPayload } from "@/types/runtime";
 
 import { readFirstTextValue, readFirstValue } from "./history-mapping";
+import { bindToolJob, withToolJob } from "./jobs";
 import { type ToolMessageSegment } from "./messages";
 import { getToolName } from "./shared";
 import { truncateText } from "./text-utils";
@@ -133,7 +134,7 @@ export function buildToolSegmentFromPayload(
   status: ToolMessageSegment["status"],
 ): ToolMessageSegment {
   const name = getToolName(payload);
-  return {
+  return bindToolJob({
     type: "tool",
     toolCallId: getToolCallId(payload) || undefined,
     name,
@@ -147,7 +148,7 @@ export function buildToolSegmentFromPayload(
         : undefined,
     // P1-6：在截断 argsSummary 之前从原始入参/事件字段提取结构化明细（真实缺失即 undefined）。
     details: extractToolDetails(payload, name),
-  };
+  }, payload.metadata);
 }
 
 export function getToolSegmentKey(segment: ToolMessageSegment) {
@@ -195,14 +196,16 @@ export function upsertToolSegment(
 
     if (!matched) {
       matched = true;
-      merged.push({
+      const combined = {
         ...segment,
         ...nextSegment,
         argsSummary: nextSegment.argsSummary?.trim()
           ? nextSegment.argsSummary
           : segment.argsSummary,
         details: mergeToolDetails(segment.details, nextSegment.details),
-      });
+      };
+      // 静态尾帧可能不带 job 字段，不能把已提升/已收尾的任务重置为工具帧状态。
+      merged.push(withToolJob(combined, segment.job));
     }
   }
 

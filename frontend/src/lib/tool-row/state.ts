@@ -187,7 +187,8 @@ export function resolveToolRowPresentation(segment: ToolMessageSegment): ToolRow
   const failureTarget = details?.filePath?.trim() || details?.directoryPath?.trim();
 
   // 失败态：输出块由错误块替换（不追加）；行内摘要只保留可跳转目标本身（禁用态）。
-  const summary: ToolRowSummary = isFailure
+  // 后台任务由状态词缀表达终态，命令摘要仍是定位原调用的依据。
+  const summary: ToolRowSummary = isFailure && !segment.job
     ? {
         tone: "danger",
         parts: orderSummaryParts(failureTarget ? [{ type: "path", path: failureTarget }] : []),

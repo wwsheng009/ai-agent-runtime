@@ -8,6 +8,7 @@ import { type Artifact, type MessageSegment } from "@/data/mock";
 import { type SessionHistoryMessage, type SessionHistoryToolCall } from "@/types/runtime";
 import { parseToolDetailsFromArgsText, resolveToolSegmentDetails } from "@/lib/tool-row/details";
 import { parseWebSearchMetaFromCandidates } from "@/lib/tool-row/web-search-meta";
+import { bindToolJob } from "./jobs";
 
 export function readFirstTextValue(
   source: Record<string, unknown>,
@@ -259,7 +260,7 @@ export function buildHistoryToolSegment(
       ...(webSearch ? { webSearch } : {}),
     };
   }
-  return segment;
+  return bindToolJob(segment, metadata);
 }
 
 export { mapSessionHistoryToMessages } from "./history-units";

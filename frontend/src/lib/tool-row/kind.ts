@@ -39,6 +39,7 @@ const KIND_BY_NAME: Record<string, ToolCardKind> = {
   notebook_edit: "diff",
 
   shell: "terminal",
+  job_start: "terminal",
   run_command: "terminal",
   run_terminal_cmd: "terminal",
   execute_command: "terminal",

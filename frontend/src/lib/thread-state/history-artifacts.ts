@@ -11,6 +11,7 @@ import {
 } from "./history-mapping";
 // 回合收尾后的尾部孤儿占位吸收（见 absorbTrailingOrphanTurnTailIntoHistory）。
 import { absorbTrailingOrphanTurnTailIntoHistory } from "./history-merge";
+import { applyJobHistory } from "./jobs";
 import { getRuntimeEventSeq } from "./sessions";
 import { upsertArtifacts } from "./shared";
 import {
@@ -81,7 +82,10 @@ export function applySessionHistoryToThread(
   // - [] ：服务端确认该会话**没有**任何消息——回溯/还原把历史截断到 0 条时正是
   //   这个形态（后端返回 `{"count":0,"history":[]}`）。若沿用「保留本地消息」，
   //   消息列表会停留在回滚前的内容，用户看到的就是「点了确认没反应」。
-  const resolvedMessages = Array.isArray(response.history)
+  // 仅含后台通知的一页没有对话锚点，不能用空投影清掉本地启动行。
+  const noticesOnly = response.history?.length > 0 &&
+    response.history.every((item) => item && isInternalPromptContextMessage(item));
+  const resolvedMessages = Array.isArray(response.history) && !noticesOnly
     ? // 回合收尾后的尾部孤儿吸收（2026-10-14）：迟到桥接帧补建的占位
       // （turn-<本地chat UUID>-assistant）与服务端投影（turn_… 空间）无法按
       // turn_id 匹配，会作为 live-only 消息垫在结论正文后面——「工具渲染落在
@@ -98,7 +102,7 @@ export function applySessionHistoryToThread(
   const historyTodoSnapshot = Array.isArray(response.history)
     ? deriveLatestTodosFromHistoryMessages(response.history)
     : null;
-  return {
+  return applyJobHistory({
     ...thread,
     updatedAt: new Date().toISOString(),
     sessionId,
@@ -110,7 +114,7 @@ export function applySessionHistoryToThread(
       historyArtifact,
       ...mappedHistory.flatMap((item) => item.artifacts),
     ]),
-  };
+  }, response.history);
 }
 
 /**
@@ -136,9 +140,9 @@ export function prependSessionHistoryToThread(
     )
     .map((item) => item.message);
   if (olderMessages.length === 0) {
-    return thread;
+    return applyJobHistory(thread, response.history);
   }
-  return {
+  return applyJobHistory({
     ...thread,
     updatedAt: new Date().toISOString(),
     sessionId,
@@ -147,7 +151,7 @@ export function prependSessionHistoryToThread(
       historyArtifact,
       ...mappedHistory.flatMap((item) => item.artifacts),
     ]),
-  };
+  }, response.history);
 }
 
 export function buildTurnJsonArtifact(
@@ -283,6 +287,10 @@ function isInternalPromptContextMessage(item: {
   }
 
   const role = typeof item.role === "string" ? item.role.toLowerCase().trim() : "";
+  if (role === "user" && metadata?.system_reminder === true &&
+      metadata.system_reminder_kind === "child_mailbox") {
+    return true;
+  }
   if (role === "developer" || role === "system") {
     // Developer/system messages are prompt infrastructure, not chat turns.
     // Keep only explicit user/assistant/tool dialogue in the UI thread.

@@ -2,6 +2,7 @@
 
 import type { ToolSegmentDetails } from "@/lib/tool-row/details";
 import type { TurnUsage } from "@/lib/turn-usage";
+import type { ToolJobState } from "@/lib/thread-state/jobs";
 import type { TodoSnapshot } from "@/lib/thread-state/todos";
 
 export type MessageSegment =
@@ -17,6 +18,8 @@ export type MessageSegment =
   | {
       type: "tool";
       toolCallId?: string;
+      /** 只挂在启动任务的调用上；读取输出的调用仍有自己的执行状态。 */
+      job?: ToolJobState;
       name: string;
       status: "started" | "running" | "finished" | "error";
       argsSummary?: string;
@@ -141,6 +144,8 @@ export type Thread = {
   prompts: string[];
   messages: ChatMessage[];
   artifacts: Artifact[];
+  /** 终态可能早于工具回执到达，也可能与启动行分属不同历史页。 */
+  pendingJobUpdates?: ToolJobState[];
   /**
    * composer 上沿「当前任务」面板的数据源（方案 §5.3）：由事件流 /
    * 会话历史投影折叠出的会话级最新快照；缺省 = 无数据（面板不渲染）。

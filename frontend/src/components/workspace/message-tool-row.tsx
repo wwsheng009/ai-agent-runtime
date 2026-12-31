@@ -32,6 +32,7 @@ import {
   type ToolStatusTone,
 } from "@/lib/tool-row/state";
 
+import { jobStatusLabelKey } from "./jobs-panel-shared";
 import { ToolRowPanels } from "./tool-row/tool-row-panels";
 import { ToolRowSummaryView } from "./tool-row/tool-row-summary";
 
@@ -94,7 +95,12 @@ export function MessageToolRow({
   const tone = STATUS_TONE[segment.status];
   const StatusIcon = STATUS_ICON[segment.status];
   const KindIcon = KIND_ICON[presentation.kind];
-  const statusLabel = t(STATUS_LABEL_KEY[segment.status]);
+  const { job } = segment;
+  const statusLabel = job?.status === "completed" && job.exitCode != null
+    ? t("panels.jobs.exitCode", { code: String(job.exitCode) })
+    : job && !job.nonZeroExit
+      ? t(jobStatusLabelKey(job.status), { defaultValue: job.status })
+      : t(STATUS_LABEL_KEY[segment.status]);
   // 标题始终是工具名（§5.5 / §8.5：图标 + 工具名 + 分隔点 + 摘要；
   // 参考站实测样例 `Grep | resource-manager/retry`）。kind 只决定图标与摘要语义，
   // 不参与标题——否则会与运行时工具身份脱节、也无法被 e2e 以工具名定位。
@@ -170,7 +176,8 @@ export function MessageToolRow({
 
       <ToolRowPanels
         expandable={presentation.expandable}
-        isFailure={presentation.isFailure}
+        // 后台失败不代表启动工具本身失败；展开时保留原始回执。
+        isFailure={presentation.isFailure && !job}
         kind={presentation.kind}
         open={open}
         panelId={panelId}

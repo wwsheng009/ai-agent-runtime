@@ -17,6 +17,7 @@ import {
   upsertGeneratedImageSegment,
 } from "./generated-images";
 import { readFirstTextValue } from "./history-mapping";
+import { applyToolJobReceipt } from "./jobs";
 import {
   findLatestAssistantMessage,
   resolveLiveAssistantTarget,
@@ -345,7 +346,10 @@ export function applyChatSseBridgeFrame(
     frame.kind === "tool" && hasToolRow,
   );
   if (!target) {
-    return thread;
+    // 已定稿的回合不补建占位，但迟到的 job_output 仍能收尾原调用。
+    return frame.kind === "tool" && frame.status === "finished"
+      ? applyToolJobReceipt(thread, toolName, payload.metadata)
+      : thread;
   }
 
   const closeReasoning = () => {
@@ -368,12 +372,13 @@ export function applyChatSseBridgeFrame(
     buildToolSegmentFromPayload(payload, status),
   );
   // 与直连通道同形（`tool_end:shell`）：线程条与历史重载键读的是同一个字段。
-  return replaceMessageSegments(
+  const updated = replaceMessageSegments(
     target.thread,
     target.index,
     segments,
     `${chatSseFrameName(event.type)}:${toolName}`,
   );
+  return status === "finished" ? applyToolJobReceipt(updated, toolName, payload.metadata) : updated;
 }
 
 /**

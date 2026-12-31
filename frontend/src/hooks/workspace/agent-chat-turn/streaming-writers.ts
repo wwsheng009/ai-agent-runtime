@@ -9,7 +9,6 @@ import {
   buildToolSegmentFromPayload,
   buildTurnJsonArtifact,
   closeRunningReasoningSegments,
-  getToolName,
   getToolErrorMessage,
   updateThreadMessage,
   upsertToolSegment,
@@ -20,6 +19,7 @@ import type {
   ChatStreamPhase,
 } from "@/types/runtime";
 import { clearLiveStreamText } from "@/lib/live-stream-text";
+import { applyToolJobReceipt } from "@/lib/thread-state/jobs";
 
 import { type ChatTurnRuntimeState } from "./turn-state";
 
@@ -98,6 +98,7 @@ export function createStreamingWriters(
     status: ToolMessageSegment["status"],
     eventType: string,
   ) => {
+    const tool = buildToolSegmentFromPayload(payload, status);
     turnState.toolPayloads.push(payload);
     // 工具帧 = 推理块边界（见 turn-state 的 reasoningBlockToolCounts）：之后的推理
     // 增量属于新的一块，结构快照据此把新块插到这行工具之后。
@@ -114,19 +115,16 @@ export function createStreamingWriters(
     // 工具帧 = 推理阶段已结束：收尾消息里仍在跑的推理段，并让后续流式帧按
     // 新阶段渲染（渲染层曾把 reasoningRunning 写死为 true，推理行会一直转圈）。
     turnState.reasoningRunning = false;
-    updateCurrentThread((thread) =>
-      updateThreadMessage(thread, assistantMessageId, (message) => ({
-        ...message,
-        segments: upsertToolSegment(
-          closeRunningReasoningSegments(message.segments),
-          buildToolSegmentFromPayload(payload, status),
-        ),
-      })),
-    );
-    updateCurrentThread((thread) => ({
-      ...thread,
-      lastRuntimeEventType: `${eventType}:${getToolName(payload)}`,
-    }));
+    updateCurrentThread((thread) => {
+      const updated = updateThreadMessage(thread, assistantMessageId, (message) => {
+        const segments = closeRunningReasoningSegments(message.segments);
+        return { ...message, segments: upsertToolSegment(segments, tool) };
+      });
+      const next = status === "finished"
+        ? applyToolJobReceipt(updated, tool.name, payload.metadata)
+        : updated;
+      return { ...next, lastRuntimeEventType: `${eventType}:${tool.name}` };
+    });
   };
 
   const handleToolEnd = (payload: AgentChatStreamChunkPayload) => {

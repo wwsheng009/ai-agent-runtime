@@ -14,6 +14,7 @@ import {
 } from "./events-live";
 import { buildGeneratedImagePlaceholderSegment, upsertGeneratedImageSegment } from "./generated-images";
 import { buildRuntimeEventKey, buildSessionRuntimeEventsArtifact, MAX_RUNTIME_EVENTS } from "./history-artifacts";
+import { applyJobEvent } from "./jobs";
 import { getRuntimeEventSeq } from "./sessions";
 import { mergeUniqueStrings, upsertArtifact } from "./shared";
 import { applyTodoSnapshotToThread } from "./todos";
@@ -92,7 +93,7 @@ export function applyRuntimeEventToThread(
   // 由折叠函数原样返回引用（折叠规则与坏载荷降级都在 lib/thread-state/todos.ts）。
   nextThread = applyTodoSnapshotToThread(nextThread, event);
 
-  return nextThread;
+  return applyJobEvent(nextThread, event);
 }
 
 export function buildStreamingMessageSegments(
