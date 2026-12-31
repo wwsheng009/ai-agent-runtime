@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 )
 
 type CodexResponsesTransport struct {
@@ -61,8 +62,14 @@ type codexSample struct {
 	session    SessionContext
 	policy     retryPolicy
 	httpOnly   bool
+	httpIdle   time.Duration
 	attempts   int
 	reselected bool
+	started    time.Time
+	pending    *AttemptOutcome
+	recovery   adapter.CodexRecovery
+	route      RouteIdentity
+	limit      int
 }
 
 func (host *CodexResponsesTransport) sample(ctx context.Context, session SessionContext, policy retryPolicy) context.Context {
@@ -72,15 +79,20 @@ func (host *CodexResponsesTransport) sample(ctx context.Context, session Session
 	if ctx.Value(codexTurnContextKey{}) == nil && session.HasBusinessTurn() {
 		ctx = new(CodexTurnState).WithContext(ctx)
 	}
-	return context.WithValue(ctx, codexSampleKey{}, &codexSample{host: host, session: session, policy: policy})
+	return context.WithValue(ctx, codexSampleKey{}, &codexSample{host: host, session: session, policy: policy, started: time.Now()})
 }
 
 func (host *CodexResponsesTransport) ChatContext(ctx context.Context, session SessionContext, disableRetries bool) context.Context {
-	retries := 5
+	return host.ChatContextWithLimit(ctx, session, disableRetries, 0)
+}
+
+// ChatContextWithLimit shares one elapsed-time limit across both transports.
+func (host *CodexResponsesTransport) ChatContextWithLimit(ctx context.Context, session SessionContext, disableRetries bool, maxElapsed time.Duration) context.Context {
+	retries := codexMaxWebSocketAttempts // Five WS retries and one HTTP fallback.
 	if disableRetries {
 		retries = 0
 	}
-	return host.sample(ctx, session, newRuntimeRetryPolicy(retries, 0, RetryTuning{}, nil))
+	return host.sample(ctx, session, newRuntimeRetryPolicy(retries, 0, RetryTuning{MaxElapsedTime: maxElapsed}, nil))
 }
 
 func (host *CodexResponsesTransport) clock() time.Time {
@@ -112,6 +124,9 @@ func (route codexWebSocketRoute) identity(req *http.Request, proxy *agentconfig.
 		network = route.client.Transport
 	}
 	data, _ := json.Marshal([]any{route.source, route.endpoint, route.keyID, headers, session.RootID, session.ParentThreadID, proxy, fmt.Sprintf("%p", network), route.config})
+	if session.CompactStrategy != "" {
+		data = fmt.Appendf(data, ":window:%d", session.Epoch)
+	}
 	return RouteIdentity{route.provider, sha256.Sum256(data)}
 }
 

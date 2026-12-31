@@ -396,15 +396,18 @@ func (p *ProviderWrapper) RemoteCompact(ctx context.Context, req RemoteCompactRe
 	if nativeCompactDisabled(p.modelCapabilities(), requested, model) {
 		return nil, ErrRemoteCompactUnsupported
 	}
+	if p.config.Codex.RemoteCompaction == "v2" {
+		return p.remoteCompactV2(ctx, req, requested, model)
+	}
 	headerCtx := p.config.HeaderContext
 	headerCtx.Provider, headerCtx.Model = p.config.Name, model
 	identity := adapter.NewCodexIdentity(req.Session, p.config.Codex, p.config.identityTemplates(), headerCtx)
 	scope := p.nativeReplayScope(model)
-	requestBody, err := req.buildBody(model, scope, identity)
+	url := resolveCompactURL(p.config.BaseURL, p.config.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
+	requestBody, err := req.buildBody(model, scope, identity, p.config.Codex.InternalReplayEnabled(url, ""))
 	if err != nil {
 		return nil, err
 	}
-	url := resolveCompactURL(p.config.BaseURL, p.config.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
 	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, "codex", requestBody, p.messagePrivacy(requested, model))
 	if marshalErr != nil {
 		return nil, fmt.Errorf("failed to marshal remote compact request body: %w", marshalErr)
@@ -673,8 +676,7 @@ func (p *ProviderWrapper) Chat(ctx context.Context, request ChatRequest) (*ChatR
 	if err := validateCodexRequest(p.adapter, adapterRequest); err != nil {
 		return nil, err
 	}
-	requestBody := p.adapter.BuildRequest(adapterRequest)
-	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
+	requestBody := p.buildChatBody(adapterRequest)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
 	bodyBytes, err := p.marshalChatRequest(ctx, request.Model, adapterRequest.Model, requestBody)
 	if err != nil {
@@ -945,8 +947,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	if err := validateCodexRequest(p.adapter, adapterRequest); err != nil {
 		return err
 	}
-	requestBody := p.adapter.BuildRequest(adapterRequest)
-	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
+	requestBody := p.buildChatBody(adapterRequest)
 	propagatePromptCacheKey(requestBody, request.Metadata, p.config.Type)
 	bodyBytes, err := p.marshalChatRequest(ctx, request.Model, adapterRequest.Model, requestBody)
 	if err != nil {
@@ -1070,6 +1071,7 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 	var responseBuffer bytes.Buffer
 	streamReader := p.normalizeStreamReadCloser(adapterRequest.Model, newTeeReadCloser(wrapStreamIdleTimeout(resp.Body, p.streamReadTimeout()), &responseBuffer))
 	defer streamReader.Close()
+	callbacks.CodexRecovery = CodexRecoveryFor(resp)
 	assistantMsg, err := p.adapter.HandleResponse(true, streamReader, callbacks)
 	_ = streamReader.Close()
 	responseBody := append([]byte(nil), responseBuffer.Bytes()...)
@@ -1152,6 +1154,31 @@ func (p *ProviderWrapper) SupportedModels() []string {
 	default:
 		return []string{"gpt-4"}
 	}
+}
+
+// ModelSources reports provenance, not permission or successful inference.
+// Read the original provider config: the routing alias set has lost this distinction.
+func (p *ProviderWrapper) ModelSources() map[string]string {
+	sources := make(map[string]string)
+	if p == nil || p.config == nil {
+		return sources
+	}
+	source := "configured"
+	if len(p.config.SupportedModels) == 0 {
+		source = "example"
+	}
+	for _, name := range p.SupportedModels() {
+		sources[strings.TrimSpace(name)] = source
+	}
+	for alias, target := range p.config.ModelMappings {
+		sources[strings.TrimSpace(target)] = "mapped"
+		sources[strings.TrimSpace(alias)] = "mapped"
+	}
+	if name := p.DefaultModelName(); name != "" {
+		sources[name] = "configured"
+	}
+	delete(sources, "")
+	return sources
 }
 
 // ConfiguredModelAvailability checks the model sent to the account, not its
@@ -1564,8 +1591,7 @@ func (p *ProviderWrapper) buildStreamingBody(ctx context.Context, chatReq ChatRe
 	if err := validateCodexRequest(p.adapter, adapterRequest); err != nil {
 		return adapter.RequestConfig{}, nil, nil, nil, err
 	}
-	requestBody := p.adapter.BuildRequest(adapterRequest)
-	requestBody = p.prepareRequestBody(adapterRequest.Model, requestBody)
+	requestBody := p.buildChatBody(adapterRequest)
 	propagatePromptCacheKey(requestBody, chatReq.Metadata, p.config.Type)
 	bodyBytes, err := p.marshalChatRequest(ctx, chatReq.Model, adapterRequest.Model, requestBody)
 	if err != nil {
@@ -1865,6 +1891,7 @@ func (p *ProviderWrapper) callStreamingAggregate(ctx context.Context, req *LLMRe
 		var responseBuffer bytes.Buffer
 		streamReader := p.normalizeStreamReadCloser(adapterRequest.Model, newTeeReadCloser(wrapStreamIdleTimeout(resp.Body, p.streamReadTimeout()), &responseBuffer))
 		defer streamReader.Close()
+		callbacks.CodexRecovery = CodexRecoveryFor(resp)
 		assistantMsg, handleErr := p.adapter.HandleResponse(true, streamReader, callbacks)
 		_ = streamReader.Close()
 		resp.Body.Close()
@@ -2375,6 +2402,10 @@ func cloneMapStringAny(input map[string]interface{}) map[string]interface{} {
 }
 
 // convertRequest 转换请求格式
+func (p *ProviderWrapper) buildChatBody(req adapter.RequestConfig) map[string]any {
+	return prepareChatRequestBody(p.providerCompatContext(req.Model), req, p.adapter.BuildRequest(req))
+}
+
 func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestConfig {
 	metadata := cloneMapStringAny(request.Metadata)
 	if strings.TrimSpace(request.ToolChoice) != "" {
@@ -2384,6 +2415,10 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 	}
 	resolvedModel := p.resolveModel(request.Model)
 
+	requestedModel := request.Model
+	if requestedModel == "" {
+		requestedModel = p.config.DefaultModel
+	}
 	scope := p.nativeReplayScope(resolvedModel)
 	var messages []map[string]any
 	var history []types.Message
@@ -2412,6 +2447,7 @@ func (p *ProviderWrapper) convertRequest(request ChatRequest) adapter.RequestCon
 		BaseURL:                 p.config.BaseURL,
 		APIPath:                 p.config.APIPath,
 		CompatibilityProfile:    p.config.CompatibilityProfile,
+		RequestedModel:          requestedModel,
 		Model:                   resolvedModel,
 		SupportsMaxOutputTokens: p.config.SupportsMaxOutputTokens,
 		ModelCapabilities:       p.modelCapabilities(),

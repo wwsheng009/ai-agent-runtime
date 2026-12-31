@@ -46,7 +46,10 @@ func WithSessionTitle(ctx context.Context, sessionID, prompt string, save func(c
 
 func takeSessionTitle(ctx context.Context, req *LLMRequest) *sessionTitleTask {
 	task, _ := ctx.Value(sessionTitleKey{}).(*sessionTitleTask)
+	// Text-only CLI calls must not trigger an extra billable request with
+	// tool_choice or submit_title. Execution-only disable_tools is independent.
 	if task == nil || ctx.Err() != nil || req.Metadata["session_id"] != task.sessionID ||
+		metadataBool(req.Metadata[MetadataKeyOmitTools]) ||
 		req.Metadata[MetadataKeyInternalOperation] != nil || req.Session.ParentThreadID != "" ||
 		!task.started.CompareAndSwap(false, true) {
 		return nil

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
 
 type ReplaySafety string
@@ -23,6 +25,7 @@ const (
 
 type AttemptOutcome struct {
 	Stage, Code, Terminal, Disposition, NextTransport string
+	ProxyRoute                                        httpclient.ProxyRoute
 	ErrorCode, Message                                string
 	TextReceived, Started, Output                     bool
 	Status, CloseCode                                 int
@@ -93,41 +96,26 @@ func (stream *codexWebSocketStream) acceptEvent(payload []byte, kind string) boo
 		return stream.outcome.Stage == "cancel"
 	case "response.in_progress":
 		stream.outcome.Started = true
-	case "error":
+	case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		info, ok := parseCodexTerminalError(payload)
 		if !ok {
-			return false
+			return kind != "error"
 		}
-		stream.outcome.Status = info.Status
 		now := time.Now()
 		if stream.lease != nil {
 			now = stream.lease.host.clock()
 		}
-		for _, headers := range info.Headers {
-			for name, value := range headers {
-				if strings.EqualFold(name, "retry-after") {
-					if delay, ok := parseRetryAfterHeaderValue(fmt.Sprint(value), now); ok && now.Add(delay).After(stream.outcome.RetryAfter) {
-						stream.outcome.RetryAfter = now.Add(delay)
-					}
-				}
-			}
+		stream.outcome.setTerminalInfo(info, now)
+		if kind != "error" {
+			break
 		}
-		code := sanitizeCodexTerminalErrorCode(info.Code)
-		switch code {
+		switch stream.outcome.ErrorCode {
 		case "websocket_connection_limit_reached", "previous_response_not_found":
-			stream.outcome.Code = code
+			stream.outcome.Code = stream.outcome.ErrorCode
 		default:
 			stream.outcome.Code = "upstream_error"
 		}
-		stream.outcome.ErrorCode = code
-		stream.outcome.Message = sanitizeCodexTerminalErrorMessage(info.Message)
 		stream.outcome.Safety = ReplayTerminal
-	case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-		if info, ok := parseCodexTerminalError(payload); ok {
-			stream.outcome.Status = info.Status
-			stream.outcome.ErrorCode = sanitizeCodexTerminalErrorCode(info.Code)
-			stream.outcome.Message = sanitizeCodexTerminalErrorMessage(info.Message)
-		}
 	default:
 		if strings.HasPrefix(kind, "response.output_") || strings.HasPrefix(kind, "response.reasoning") || strings.HasSuffix(kind, ".delta") || strings.HasPrefix(kind, "response.function_call") {
 			stream.outcome.Output = true
@@ -135,6 +123,21 @@ func (stream *codexWebSocketStream) acceptEvent(payload []byte, kind string) boo
 		}
 	}
 	return true
+}
+
+func (outcome *AttemptOutcome) setTerminalInfo(info codexTerminalErrorInfo, now time.Time) {
+	outcome.Status = info.Status
+	outcome.ErrorCode = sanitizeCodexTerminalErrorCode(info.Code)
+	outcome.Message = sanitizeCodexTerminalErrorMessage(info.Message)
+	for _, headers := range info.Headers {
+		for name, value := range headers {
+			if strings.EqualFold(name, "retry-after") {
+				if delay, ok := parseRetryAfterHeaderValue(fmt.Sprint(value), now); ok && now.Add(delay).After(outcome.RetryAfter) {
+					outcome.RetryAfter = now.Add(delay)
+				}
+			}
+		}
+	}
 }
 
 func ReplayBlocked(err error) bool {
@@ -184,7 +187,18 @@ func finishCodexAttempt(response *http.Response, err error) error {
 		return stream.Finish(err)
 	}
 	if fallback, ok := response.Body.(*codexFallbackBody); ok && err != nil {
-		return (AttemptOutcome{Stage: "http", NextTransport: "http", Status: response.StatusCode}).failure(fallback.ctx, "fallback_stream_failed", err)
+		outcome := AttemptOutcome{Stage: "http", NextTransport: "http", Status: response.StatusCode}
+		if r := CodexRecoveryFor(response); r != nil && r.FailedEvent != "" {
+			outcome.Terminal = "response.failed"
+			raw := []byte(r.FailedEvent)
+			if info, ok := parseCodexTerminalError(raw); ok {
+				outcome.setTerminalInfo(info, time.Now())
+			}
+			RecordDiscardedAttemptUsage(fallback.ctx, raw)
+		}
+		failure := outcome.failure(fallback.ctx, "fallback_stream_failed", err)
+		offerCodexResample(fallback.ctx, failure)
+		return failure
 	}
 	return err
 }
@@ -214,8 +228,10 @@ func (stream *codexWebSocketStream) Finish(err error) error {
 		}
 		if stream.prewarm {
 			stream.shared.clearPreviousID()
-		} else {
-			stream.lease.finish(reusable)
+		} else if stream.lease.finish(reusable) && !stream.explicit && !stream.drained {
+			if failure, ok := stream.err.(*AttemptOutcome); ok {
+				offerCodexResample(stream.ctx, failure)
+			}
 		}
 	})
 	return stream.err

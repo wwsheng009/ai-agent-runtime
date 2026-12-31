@@ -26,6 +26,13 @@ func ResolveModelCapabilitySpec(
 		return agentconfig.ModelCapabilitySpec{}, false
 	}
 	if exact, ok := modelCapabilities[strings.TrimSpace(model)]; ok {
+		if exact.UseResponsesLite == nil {
+			exact.UseResponsesLite = modelCapabilities["*"].UseResponsesLite
+		}
+		if strings.TrimSpace(exact.CompactSessionStrategy) == "" {
+			exact.CompactSessionStrategy = modelCapabilities["*"].CompactSessionStrategy
+			exact.CompactSessionMigrated = modelCapabilities["*"].CompactSessionMigrated
+		}
 		return CloneModelCapabilitySpec(exact), true
 	}
 	if wildcard, ok := modelCapabilities["*"]; ok {
@@ -34,16 +41,31 @@ func ResolveModelCapabilitySpec(
 	return agentconfig.ModelCapabilitySpec{}, false
 }
 
+func ResolveCodexWireCapability(requested, model string, cards map[string]agentconfig.ModelCapabilitySpec) (agentconfig.ModelCapabilitySpec, bool) {
+	spec, found := ResolveModelCapabilitySpec(model, cards)
+	requested = strings.TrimSpace(requested)
+	if requested != "" && requested != strings.TrimSpace(model) {
+		if lite := cards[requested].UseResponsesLite; lite != nil {
+			spec.UseResponsesLite = new(*lite)
+		}
+	}
+	return spec, found
+}
+
 // ResolveMappedModelCapability checks the requested name (including its
 // wildcard card) before following an explicit alias once. Wire-model
 // availability is a separate check; a "*" wire mapping is not a card.
 func ResolveMappedModelCapability(model string, mappings map[string]string, cards map[string]agentconfig.ModelCapabilitySpec) (string, agentconfig.ModelCapabilitySpec, bool) {
 	model = strings.TrimSpace(model)
+	return resolveModelCapabilityWithFallback(model, strings.TrimSpace(mappings[model]), cards)
+}
+
+func resolveModelCapabilityWithFallback(model, mapped string, cards map[string]agentconfig.ModelCapabilitySpec) (string, agentconfig.ModelCapabilitySpec, bool) {
 	if model != "" {
 		if card, ok := ResolveModelCapabilitySpec(model, cards); ok {
 			return model, card, true
 		}
-		if mapped := strings.TrimSpace(mappings[model]); mapped != "" && mapped != model {
+		if mapped != "" && mapped != model {
 			if card, ok := ResolveModelCapabilitySpec(mapped, cards); ok {
 				return mapped, card, true
 			}

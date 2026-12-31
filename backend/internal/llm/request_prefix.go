@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 )
 
 type requestPrefixKey struct{}
@@ -18,6 +20,7 @@ func WithRequestPrefixObserver(ctx context.Context, observe func(RequestPrefix))
 // RequestPrefix is immutable after serialization. The zero value denotes
 // absence of a usable baseline, not an empty or fully matching request.
 type RequestPrefix struct {
+	Codex  historyguard.CodexInput
 	field  string
 	route  string // local account/endpoint digest, never exported
 	items  []prefixItem

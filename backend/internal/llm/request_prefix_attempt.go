@@ -30,6 +30,9 @@ func (a *RequestPrefixAttempt) AddDiagnostics(dst map[string]any) {
 		return
 	}
 	p, prev := a.current, a.previous
+	if p.Codex.Items > 0 {
+		dst["codex_input"] = p.Codex
+	}
 	if p.route != prev.route {
 		prev = RequestPrefix{}
 	}

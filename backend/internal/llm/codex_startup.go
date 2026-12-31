@@ -18,7 +18,7 @@ func (r *LLMRuntime) StartCodexPrewarm(ctx context.Context, provider, model stri
 // StartCodexPrewarmWithEffort snapshots the user's model setting, not a
 // business turn. A subsequent change still invalidates the warm response ID.
 func (r *LLMRuntime) StartCodexPrewarmWithEffort(ctx context.Context, provider, model string, session SessionContext, cacheKey, effort string) bool {
-	if r == nil || ctx.Err() != nil || provider == "" || model == "" || session.ThreadID == "" ||
+	if r == nil || ctx.Err() != nil || provider == "" || model == "" || session.ThreadID == "" || session.CompactStrategy != "" ||
 		session.RootID != session.ThreadID || session.ParentThreadID != "" || session.TurnID != "" {
 		return false
 	}

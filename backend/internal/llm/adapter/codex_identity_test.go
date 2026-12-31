@@ -58,6 +58,40 @@ func TestCodexIdentityOverridesAndExtensions(t *testing.T) {
 	}
 }
 
+func TestCodexIdentityRootTurnOnWire(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session SessionContext
+		want    string
+	}{
+		{"root", SessionContext{ThreadID: "main", RootID: "main", TurnID: "first"}, "first"},
+		{"next_window", SessionContext{ThreadID: "main", RootID: "main", TurnID: "next", Epoch: 1}, "next"},
+		{"unverified", SessionContext{ThreadID: "main", TurnID: "first"}, ""},
+		{"resumed_child", SessionContext{ThreadID: "child", RootID: "main", ParentThreadID: "main", TurnID: "next"}, ""},
+		{"conflict", SessionContext{ThreadID: "main", RootID: "main", TurnID: "next", RootTurnID: "stale"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := NewCodexIdentity(tc.session, agentconfig.CodexConfig{IdentityMode: "full"}, nil, agentconfig.HeaderTemplateContext{})
+			client := &CodexAdapter{}
+			body := client.BuildRequest(RequestConfig{Identity: identity})
+			headers := client.BuildHeaders(AdapterConfig{RequestBody: body, Identity: identity})
+			metadata := body["client_metadata"].(map[string]string)
+			header := getHeaderValueCaseInsensitive(headers, "X-Codex-Turn-Metadata")
+			require.Equal(t, metadata["x-codex-turn-metadata"], header)
+			require.Equal(t, tc.want, metadata["root_turn_id"])
+			if tc.session.RootID == "" {
+				require.Empty(t, header)
+				return
+			}
+			var turn struct {
+				RootTurnID string `json:"root_turn_id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(header), &turn))
+			require.Equal(t, tc.want, turn.RootTurnID)
+		})
+	}
+}
+
 func TestCodexIdentityHeaderBudget(t *testing.T) {
 	for _, n := range []int{8095, 8096, 8097} {
 		h := codexTurnHeader(map[string]any{"x": strings.Repeat("a", n-8)})

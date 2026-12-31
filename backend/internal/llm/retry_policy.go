@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
 
 const (
@@ -949,14 +950,48 @@ func DiagnoseFailure(err error) FailureDiagnostic {
 	if isMissingToolOutputError(err) {
 		nextAction = "Repair the tool-call history by adding the matching tool output, then start a new request; do not retry the unchanged request."
 	}
-	if code == "PERMISSION_DENIED" && isCredentialExpiredError(err) {
-		nextAction = "Replace or refresh the expired provider credential, then retry; do not retry with the same credential."
+	if code == "PERMISSION_DENIED" {
+		if isCredentialExpiredError(err) {
+			nextAction = "Replace or refresh the expired provider credential, then retry; do not retry with the same credential."
+		} else if route, ok := webSocketHandshakeForbiddenRoute(err); ok {
+			nextAction = webSocketHandshakeForbiddenAction(route)
+		}
 	}
 	return FailureDiagnostic{
 		ErrorCode:  code,
 		Retryable:  decision.Retryable,
 		NextAction: nextAction,
 	}
+}
+
+func webSocketHandshakeForbiddenRoute(err error) (httpclient.ProxyRoute, bool) {
+	var outcome *AttemptOutcome
+	if !stderrs.As(err, &outcome) || outcome == nil || outcome.Stage != "handshake" || outcome.Status != http.StatusForbidden {
+		return "", false
+	}
+	return outcome.ProxyRoute.Safe(), true
+}
+
+// webSocketHandshakeForbiddenAction names the proxy path that was actually
+// selected before suggesting credential fixes. A 403 during Upgrade can come
+// from a proxy, egress filter or gateway long before model authorization.
+func webSocketHandshakeForbiddenAction(route httpclient.ProxyRoute) string {
+	var routing string
+	switch route.Safe() {
+	case httpclient.ProxyDirect:
+		routing = "The request connected direct without using a proxy; confirm whether this provider requires a proxy, then check the egress IP, region restrictions, and gateway WebSocket policy"
+	case httpclient.ProxyBypass:
+		routing = "NO_PROXY or a configured bypass rule skipped the proxy; confirm that the bypass is intended, then check the egress IP, region restrictions, and gateway WebSocket policy"
+	case httpclient.ProxyExplicit:
+		routing = "The request used the configured proxy; check that proxy's egress IP, region restrictions, and WebSocket Upgrade policy"
+	case httpclient.ProxyEnvironment:
+		routing = "The request used the environment proxy; check that proxy's egress IP, region restrictions, and WebSocket Upgrade policy"
+	case httpclient.ProxyInherited:
+		routing = "The request used the transport proxy; check that proxy's egress IP, region restrictions, and WebSocket Upgrade policy"
+	default:
+		routing = "The effective proxy route is unknown; verify which route the request actually used, then check the egress IP, region restrictions, and gateway WebSocket policy"
+	}
+	return routing + ". HTTP 403 rejected the WebSocket Upgrade handshake before model generation. Also verify provider credentials, model access, and account permissions. Retry with /retry after fixing the connection."
 }
 
 // exhaustionCause unwraps retryExhaustedError chains to the underlying failure

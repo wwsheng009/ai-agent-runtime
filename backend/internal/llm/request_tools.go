@@ -3,12 +3,22 @@ package llm
 import "strings"
 
 const (
+	HandoffOperation             = "file_handoff"
 	MetadataKeyInternalOperation = "internal_operation"
 	MetadataKeyDisableTools      = "disable_tools"
+	MetadataKeyOmitTools         = "omit_tool_surface"
 	MetadataKeyDisableMetaTools  = "disable_meta_tools"
 	MetadataKeyDisableRetries    = "disable_retries"
 	MetadataKeyParallelToolCalls = "parallel_tool_calls"
 )
+
+// OmitToolFields runs after protocol and compatibility defaults. A text-only
+// CLI call must not advertise even an empty tool list or a "none" choice.
+func OmitToolFields(body map[string]any) {
+	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "max_tool_calls", "max_parallel_tool_calls", "functions", "function_call", "toolConfig", "tool_config", "functionDeclarations"} {
+		delete(body, key)
+	}
+}
 
 func metadataDisablesTools(metadata map[string]interface{}) bool {
 	// Explicit disable_tools wins so compact can keep the chat tools prefix for

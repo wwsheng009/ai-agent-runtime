@@ -433,8 +433,8 @@ func TestRuntimeMessagesToProtocolMessages_CodexStripsVolatileReplayFields(t *te
 	if !ok || len(content) != 1 {
 		t.Fatalf("expected 1 message content part, got %#v", outputItems[1]["content"])
 	}
-	if _, exists := content[0]["logprobs"]; exists {
-		t.Fatalf("did not expect logprobs after canonicalization: %#v", content[0])
+	if logs, ok := content[0]["logprobs"].([]any); !ok || logs == nil || len(logs) != 0 {
+		t.Fatalf("lost native empty logprobs during replay: %#v", content[0])
 	}
 	if annotations, ok := content[0]["annotations"].([]map[string]interface{}); !ok || annotations == nil || len(annotations) != 0 {
 		t.Fatalf("lost native empty annotations during replay: %#v", content[0])

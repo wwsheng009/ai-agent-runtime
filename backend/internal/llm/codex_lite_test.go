@@ -14,6 +14,48 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
+func TestCodexResponsesFormatPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, model     string
+		exact, wildcard *bool
+		lite            bool
+	}{
+		{"builtin_lite", "mdkj/gpt-6.1-sol", nil, nil, true},
+		{"provider_standard", "mdkj/gpt-6.1-sol", nil, new(false), false},
+		{"provider_lite", "local-model", nil, new(true), true},
+		{"explicit_standard", "mdkj/gpt-6.1-sol", new(false), new(true), false},
+		{"explicit_lite", "local-model", new(true), new(false), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := RequestView{
+				Protocol: "codex", Model: tc.model, Stream: true, ReasoningEffort: "high",
+				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
+					"*":      {UseResponsesLite: tc.wildcard},
+					tc.model: {UseResponsesLite: tc.exact, ReasoningModel: true},
+				},
+				History: []types.Message{*types.NewUserMessage("question")},
+				Tools:   []types.ToolDefinition{{Name: "view"}},
+			}
+			config := view.Project()
+			require.NoError(t, config.ProjectionError)
+			client := &adapter.CodexAdapter{}
+			body := client.BuildRequest(config)
+			headers := client.BuildHeaders(adapter.AdapterConfig{RequestBody: body, UseResponsesLite: config.UseResponsesLite})
+			require.Equal(t, tc.lite, headers[adapter.CodexResponsesLiteHeader] == "true")
+			items := decodeSliceOfMaps(body["input"])
+			require.NotEmpty(t, items)
+			require.Equal(t, tc.lite, items[0]["type"] == "additional_tools")
+			require.Equal(t, !tc.lite, body["tools"] != nil)
+			wantReasoning := map[string]any{"effort": "high", "summary": "auto"}
+			if tc.lite {
+				wantReasoning = map[string]any{"effort": "high", "context": "all_turns"}
+			}
+			require.Equal(t, wantReasoning, body["reasoning"])
+			require.Equal(t, tc.exact, view.ModelCapabilities[tc.model].UseResponsesLite)
+		})
+	}
+}
+
 func TestCodexLiteCapabilityBudgetAndCache(t *testing.T) {
 	t.Setenv(EnvMaxOutputTokens, "")
 	t.Setenv(EnvAICLIMaxOutputTokens, "")

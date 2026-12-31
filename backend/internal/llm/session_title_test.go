@@ -80,6 +80,16 @@ func TestSessionTitleToolIsTerminalOnly(t *testing.T) {
 	}
 }
 
+func TestSessionTitleSkipsTextOnlyRequests(t *testing.T) {
+	ctx := WithSessionTitle(t.Context(), "s", "test", func(context.Context, string) {})
+	req := &LLMRequest{Metadata: map[string]any{
+		"session_id": "s", MetadataKeyDisableTools: true, MetadataKeyOmitTools: true,
+	}}
+	require.Nil(t, takeSessionTitle(ctx, req))
+	delete(req.Metadata, MetadataKeyOmitTools)
+	require.NotNil(t, takeSessionTitle(ctx, req), "execution-only disable must still allow a title")
+}
+
 func TestSessionTitleFailureKeepsFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

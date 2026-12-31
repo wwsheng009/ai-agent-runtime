@@ -136,11 +136,11 @@ func TestRemoteCompactReplayFeedsCompactionItemBackIntoCodexInput(t *testing.T) 
 	require.NotNil(t, response)
 
 	req := RemoteCompactRequest{History: response.ReplacementHistory, SessionID: "session-remote-compact-2"}
-	_, err = req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{})
+	_, err = req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{}, true)
 	require.ErrorContains(t, err, "no portable summary")
 	scope := NativeReplayScope("a", "gpt-5.4", "endpoint", "", "", "one")
 	response.bindReplayScope(scope)
-	request, err := req.buildBody("gpt-5.4", scope, adapter.CodexIdentityMetadata{})
+	request, err := req.buildBody("gpt-5.4", scope, adapter.CodexIdentityMetadata{}, true)
 	require.NoError(t, err)
 	inputItems := decodeSliceOfMaps(request["input"])
 	require.Len(t, inputItems, 1)
@@ -162,7 +162,12 @@ func TestCodexRemoteCompactPreservesNativeCheckpointOnlyForResponses(t *testing.
 			response.bindReplayScope(scope)
 			history := response.ReplacementHistory
 			req := RemoteCompactRequest{History: history, SessionID: "session"}
-			request, err := req.buildBody("gpt-test", scope, adapter.CodexIdentityMetadata{})
+			filtered, err := req.buildBody("gpt-test", scope, adapter.CodexIdentityMetadata{}, false)
+			require.NoError(t, err)
+			checkpoint := decodeSliceOfMaps(filtered["input"])[0]
+			require.NotContains(t, checkpoint, "internal_chat_message_metadata_passthrough")
+			require.Equal(t, "opaque-checkpoint", checkpoint["encrypted_content"])
+			request, err := req.buildBody("gpt-test", scope, adapter.CodexIdentityMetadata{}, true)
 			require.NoError(t, err)
 			input := decodeSliceOfMaps(request["input"])
 			require.Len(t, input, 2)
@@ -195,7 +200,7 @@ func TestCodexRemoteCompactPreservesNativeCheckpointOnlyForResponses(t *testing.
 
 func TestBuildCodexRemoteCompactRequestOmitsEmptyPromptCacheKey(t *testing.T) {
 	req := RemoteCompactRequest{History: remoteCompactTestHistory(), PromptCacheKey: "  "}
-	request, err := req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{})
+	request, err := req.buildBody("gpt-5.4", "", adapter.CodexIdentityMetadata{}, true)
 	require.NoError(t, err)
 	_, hasKey := request["prompt_cache_key"]
 	assert.False(t, hasKey)

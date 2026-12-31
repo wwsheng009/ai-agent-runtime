@@ -183,12 +183,13 @@ func (c *GatewayClient) ResolveModelCapability(requestedModel string) (string, a
 
 	resolvedModel := resolveGatewaySelectedModel(selected, model)
 	cards := selectedProviderModelCapabilities(selected)
-	capability, ok := ResolveModelCapabilitySpec(resolvedModel, cards)
-	if !ok && resolvedModel != model {
-		capability, ok = ResolveModelCapabilitySpec(model, cards)
-		if ok {
-			resolvedModel = model
-		}
+	isCodex := strings.EqualFold(gatewaySelectedProviderProtocol(selected), "codex")
+	var capability agentconfig.ModelCapabilitySpec
+	var ok bool
+	if isCodex {
+		_, capability, ok = resolveModelCapabilityWithFallback(model, resolvedModel, cards)
+	} else {
+		resolvedModel, capability, ok = resolveModelCapabilityWithFallback(resolvedModel, model, cards)
 	}
 	// The compact runtime passes the resolved name to RemoteCompact, so carry
 	// an explicit opt-out on the original alias across that boundary.
@@ -203,6 +204,13 @@ func (c *GatewayClient) ResolveModelCapability(requestedModel string) (string, a
 			}
 			ok = true
 		}
+	}
+	if isCodex {
+		if capability.CompactSessionStrategy == "" {
+			capability.CompactSessionStrategy = agentconfig.CompactSessionCodex
+		}
+	} else {
+		capability.CompactSessionStrategy = ""
 	}
 	return strings.TrimSpace(resolvedModel), capability, ok
 }
@@ -248,16 +256,20 @@ func (c *GatewayClient) RemoteCompact(ctx context.Context, req RemoteCompactRequ
 	if nativeCompactDisabled(selectedProviderModelCapabilities(selected), model, resolvedModel) {
 		return nil, ErrRemoteCompactUnsupported
 	}
-	identity := adapter.NewCodexIdentity(req.Session, codexFromSelected(selected), nil, agentconfig.HeaderTemplateContext{})
+	policy := codexFromSelected(selected)
+	if policy.RemoteCompaction == "v2" {
+		return c.remoteCompactV2(ctx, req, selected, model, resolvedModel)
+	}
+	identity := adapter.NewCodexIdentity(req.Session, policy, nil, agentconfig.HeaderTemplateContext{})
 	scope := selectedNativeReplayScope(selected, resolvedModel)
-	requestBody, err := req.buildBody(resolvedModel, scope, identity)
+	url := resolveCompactURL(selected.Provider.BaseURL, selected.Provider.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
+	requestBody, err := req.buildBody(resolvedModel, scope, identity, policy.InternalReplayEnabled(url, ""))
 	if err != nil {
 		return nil, err
 	}
 	// The Codex adapter derives Session-Id from the wire key. Apply the
 	// gateway's normal provider scope before deriving headers or logging.
 	scopeGatewayPromptCacheKey(requestBody, selected, protocol, resolvedModel)
-	url := resolveCompactURL(selected.Provider.BaseURL, selected.Provider.APIPath, (&adapter.CodexAdapter{}).GetAPIPath()+"/compact")
 	bodyBytes, marshalErr := MarshalOutboundRequest(ctx, protocol, requestBody, gatewayMessagePrivacy(selected, model, resolvedModel))
 	if marshalErr != nil {
 		return nil, fmt.Errorf("failed to marshal remote compact request body: %w", marshalErr)
@@ -562,9 +574,9 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 		return nil, err
 	}
 	requestBody := adpt.BuildRequest(adapterRequest)
-	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
+	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
-	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
+	scopeGatewayChatCacheKey(requestBody, selected, protocol, adapterRequest)
 	bodyBytes, err := marshalGatewayChatRequest(ctx, selected, adpt.Name(), model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
@@ -831,9 +843,9 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		return nil, err
 	}
 	requestBody := adpt.BuildRequest(adapterRequest)
-	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
+	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
-	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
+	scopeGatewayChatCacheKey(requestBody, selected, protocol, adapterRequest)
 	bodyBytes, err := marshalGatewayChatRequest(ctx, selected, adpt.Name(), model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
@@ -920,9 +932,8 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 	// a stuck connection would otherwise block the whole turn forever. Only
 	// idle (no data at all) trips the timeout; slow-but-active streams keep
 	// refreshing it, so long-running legitimate tasks are unaffected.
-	if c.streamReadTimeout > 0 {
-		httpResp.Body = wrapStreamIdleTimeout(httpResp.Body, c.streamReadTimeout)
-	}
+	// Keep the original body visible to CodexRecoveryFor and finishCodexAttempt.
+	reader := wrapStreamIdleTimeout(httpResp.Body, c.streamReadTimeout)
 
 	emissionState := &streamEmissionState{}
 	callbacks := adapter.StreamCallbacks{
@@ -987,8 +998,9 @@ func (c *GatewayClient) callProviderStreamingAggregate(ctx context.Context, sele
 		},
 	}
 	var responseBuffer bytes.Buffer
-	streamReader := normalizeGatewayStreamReadCloser(selected, protocol, adapterRequest.Model, newTeeReadCloser(httpResp.Body, &responseBuffer))
+	streamReader := normalizeGatewayStreamReadCloser(selected, protocol, adapterRequest.Model, newTeeReadCloser(reader, &responseBuffer))
 	defer streamReader.Close()
+	callbacks.CodexRecovery = CodexRecoveryFor(httpResp)
 	assistantMsg, err := adpt.HandleResponse(true, streamReader, callbacks)
 	_ = streamReader.Close()
 	responseBody := append([]byte(nil), responseBuffer.Bytes()...)
@@ -1175,9 +1187,9 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 		return nil, err
 	}
 	requestBody := adpt.BuildRequest(adapterRequest)
-	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest.Model, requestBody)
+	requestBody = prepareGatewayRequestBody(selected, protocol, adapterRequest, requestBody)
 	propagatePromptCacheKey(requestBody, req.Metadata, protocol)
-	scopeGatewayPromptCacheKey(requestBody, selected, protocol, adapterRequest.Model)
+	scopeGatewayChatCacheKey(requestBody, selected, protocol, adapterRequest)
 	bodyBytes, err := marshalGatewayChatRequest(ctx, selected, adpt.Name(), model, adapterRequest.Model, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request body: %w", err)
@@ -1264,12 +1276,12 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	}
 
 	// 创建流式响应通道
-	httpResp.Body = wrapStreamIdleTimeout(httpResp.Body, c.streamReadTimeout)
+	reader := wrapStreamIdleTimeout(httpResp.Body, c.streamReadTimeout)
 	ch := make(chan StreamChunk, 100)
 
 	// 启动 goroutine 处理流式响应
 	go func() {
-		defer httpResp.Body.Close()
+		defer reader.Close()
 		defer AbortCodexResponse(httpResp)
 		defer close(ch)
 		var responseBuffer bytes.Buffer
@@ -1331,8 +1343,9 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 		}
 
 		// 使用 adapter 处理流式响应
-		streamReader := normalizeGatewayStreamReadCloser(selected, protocol, adapterRequest.Model, newTeeReadCloser(httpResp.Body, &responseBuffer))
+		streamReader := normalizeGatewayStreamReadCloser(selected, protocol, adapterRequest.Model, newTeeReadCloser(reader, &responseBuffer))
 		defer streamReader.Close()
+		callbacks.CodexRecovery = CodexRecoveryFor(httpResp)
 		assistantMsg, err := adpt.HandleResponse(true, streamReader, callbacks)
 		_ = streamReader.Close()
 		responseBody := append([]byte(nil), responseBuffer.Bytes()...)
@@ -1390,6 +1403,9 @@ func (c *GatewayClient) doStreamingRequest(client *http.Client, req *http.Reques
 		if response, err := route.tryWebSocket(req, body, config, proxy, timeout); response != nil || err != nil {
 			return response, err
 		}
+	} else if sample, _ := req.Context().Value(codexSampleKey{}).(*codexSample); sample != nil && sample.limit > 0 {
+		// A different protocol cannot consume the continuation or check prior calls.
+		return nil, localFailure(req.Context(), "route_expired")
 	}
 	if client == nil {
 		client = http.DefaultClient
@@ -1505,6 +1521,10 @@ func gatewayPromptCacheKeySupported(protocol string) bool {
 // tool_choice is intentionally excluded so compact requests (choice=none) keep
 // sharing the same tools prefix as normal turns.
 func scopeGatewayPromptCacheKey(requestBody map[string]interface{}, selected *SelectedResource, protocol, model string) {
+	scopeGatewayChatCacheKey(requestBody, selected, protocol, adapter.RequestConfig{Model: model})
+}
+
+func scopeGatewayChatCacheKey(requestBody map[string]any, selected *SelectedResource, protocol string, config adapter.RequestConfig) {
 	if requestBody == nil || !gatewayPromptCacheKeySupported(protocol) {
 		return
 	}
@@ -1536,11 +1556,11 @@ func scopeGatewayPromptCacheKey(requestBody map[string]interface{}, selected *Se
 		BaseURL:      baseURL,
 		APIPath:      apiPath,
 		Protocol:     strings.ToLower(strings.TrimSpace(protocol)),
-		Model:        strings.TrimSpace(model),
+		Model:        strings.TrimSpace(config.Model),
 		Tools:        requestBody["tools"],
 	}
 	if scope.Protocol == "codex" {
-		scope.Tools = adapter.CodexToolDeclarations(requestBody)
+		scope.Tools = config.CodexCacheToolDeclarations(requestBody)
 	}
 	encoded, err := json.Marshal(scope)
 	if err != nil {
@@ -1577,6 +1597,7 @@ func (c *GatewayClient) buildAdapterRequest(model string, req *LLMRequest, selec
 		BaseURL:                 baseURLFromSelected(selected),
 		APIPath:                 apiPathFromSelected(selected),
 		CompatibilityProfile:    compatibilityProfileFromSelected(selected),
+		RequestedModel:          model,
 		Model:                   resolvedModel,
 		SupportsMaxOutputTokens: supportsMaxOutputTokens,
 		ModelCapabilities:       modelCapabilities,

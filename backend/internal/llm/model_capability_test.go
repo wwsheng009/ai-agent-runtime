@@ -56,6 +56,45 @@ func TestResolveModelCapabilitySpecFallsBackToWildcard(t *testing.T) {
 	require.Equal(t, 128000, capability.MaxContextTokens)
 }
 
+func TestGatewayCodexCompactSessionFollowsRequestedModel(t *testing.T) {
+	for _, test := range []struct {
+		name, alias, wildcard, target string
+	}{
+		{"isolate alias", agentconfig.CompactSessionNew, agentconfig.CompactSessionCodex, ""},
+		{"reuse alias", agentconfig.CompactSessionCodex, agentconfig.CompactSessionNew, ""},
+		{"explicit target", agentconfig.CompactSessionNew, "", agentconfig.CompactSessionCodex},
+		{"inherit wildcard", "", agentconfig.CompactSessionNew, agentconfig.CompactSessionCodex},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cards := map[string]agentconfig.ModelCapabilitySpec{
+				"alias": {CompactSessionStrategy: test.alias, AutoCompactMode: agentconfig.CompactModeCustom},
+			}
+			if test.wildcard != "" {
+				cards["*"] = agentconfig.ModelCapabilitySpec{CompactSessionStrategy: test.wildcard}
+			}
+			if test.target != "" {
+				cards["wire-model"] = agentconfig.ModelCapabilitySpec{CompactSessionStrategy: test.target}
+			}
+			direct := &ProviderWrapper{config: &ProviderConfig{
+				Type: "codex", ModelCapabilities: cards, ModelMappings: map[string]string{"alias": "wire-model"},
+			}}
+			gateway := NewGatewayClient(&gatewayTestResourceManager{selected: &SelectedResource{
+				Model:    "wire-model",
+				Provider: &ProviderResource{Type: "codex", ModelCapabilities: cards},
+			}}, "alias")
+			strategy, _ := agentconfig.ResolveCompactSession(cards, "alias")
+			_, expected, ok := direct.ResolveModelCapability("alias")
+			require.True(t, ok)
+			require.Equal(t, strategy, expected.CompactSessionStrategy)
+			resolved, actual, ok := gateway.ResolveModelCapability("alias")
+			require.True(t, ok)
+			require.Equal(t, "wire-model", resolved)
+			require.Equal(t, strategy, actual.CompactSessionStrategy)
+			require.Equal(t, expected.AutoCompactMode, actual.AutoCompactMode)
+		})
+	}
+}
+
 func TestProviderWrapperResolvesDefaultCapabilityOnce(t *testing.T) {
 	cfg := &ProviderConfig{
 		DefaultModel:  "friendly",

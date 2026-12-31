@@ -84,7 +84,7 @@ func IsCompactionMessage(message Message) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(message.Metadata.GetString("compact_mode", ""))) {
-	case "summary", "deterministic", "native":
+	case "summary", "deterministic", "native", "custom":
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(message.Metadata.GetString("summary_source", ""))) {

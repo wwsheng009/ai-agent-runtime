@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/providercompat"
 )
 
@@ -30,8 +31,12 @@ func (p *ProviderWrapper) normalizeAssistantMessage(model string, assistantMsg m
 	return providercompat.NormalizeAssistantMessage(ctx, assistantMsg)
 }
 
-func (p *ProviderWrapper) prepareRequestBody(model string, body map[string]interface{}) map[string]interface{} {
-	return providercompat.PrepareRequestBody(p.providerCompatContext(model), body)
+func prepareChatRequestBody(ctx providercompat.Context, config adapter.RequestConfig, body map[string]any) map[string]any {
+	body = providercompat.PrepareRequestBody(ctx, body)
+	if metadataBool(config.Metadata[MetadataKeyOmitTools]) {
+		OmitToolFields(body)
+	}
+	return body
 }
 
 func (p *ProviderWrapper) normalizeStreamReadCloser(model string, reader io.Reader) io.ReadCloser {
@@ -85,8 +90,8 @@ func normalizeGatewayAssistantMessage(selected *SelectedResource, protocol, mode
 	return providercompat.NormalizeAssistantMessage(ctx, assistantMsg)
 }
 
-func prepareGatewayRequestBody(selected *SelectedResource, protocol, model string, body map[string]interface{}) map[string]interface{} {
-	return providercompat.PrepareRequestBody(gatewayProviderCompatContext(selected, protocol, model), body)
+func prepareGatewayRequestBody(selected *SelectedResource, protocol string, config adapter.RequestConfig, body map[string]any) map[string]any {
+	return prepareChatRequestBody(gatewayProviderCompatContext(selected, protocol, config.Model), config, body)
 }
 
 func normalizeGatewayStreamReadCloser(selected *SelectedResource, protocol, model string, reader io.Reader) io.ReadCloser {

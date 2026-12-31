@@ -101,8 +101,7 @@ func TestResponsesHeartbeatDeadline(test *testing.T) {
 	config.Websocket.StreamIdleTimeout = 200 * time.Millisecond
 	runtime := responsesRuntime(test, server, "gateway-aggregate", config)
 	err := sampleResponses(test.Context(), runtime, "gateway-aggregate", "turn")
-	require.ErrorIs(test, err, ErrStreamIdleTimeout)
-	require.True(test, ReplayBlocked(err))
+	require.NoError(test, err)
 	require.Greater(test, pings.Load(), int32(1))
-	require.Equal(test, [3]int{1, 1, 0}, server.Counts())
+	require.Equal(test, [3]int{2, 2, 1}, server.Counts())
 }

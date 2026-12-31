@@ -296,6 +296,45 @@ func TestBuildProviderAdapterRequest_AnthropicDropsTrailingAssistantPrefill(t *t
 	}
 }
 
+func TestTextOnlyWireBodyDoesNotChangeNextToolRequest(t *testing.T) {
+	for _, protocol := range []string{"openai", "codex", "anthropic", "gemini"} {
+		t.Run(protocol, func(t *testing.T) {
+			a, err := adapter.NewAdapter(protocol)
+			require.NoError(t, err)
+			wrapper := &ProviderWrapper{config: &ProviderConfig{Type: protocol}, adapter: a}
+			view := RequestView{
+				Protocol: protocol, Model: "test",
+				History: []types.Message{*types.NewUserMessage("test")},
+				Tools: []types.ToolDefinition{{
+					Name: "view", Parameters: map[string]any{"type": "object"},
+				}},
+				Metadata: map[string]any{
+					MetadataKeyDisableTools: true, MetadataKeyOmitTools: true,
+					"tool_choice": "auto", MetadataKeyParallelToolCalls: true,
+				},
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				req := view.Project()
+				require.NoError(t, req.ProjectionError)
+				require.Nil(t, req.Functions)
+				require.Nil(t, req.ToolChoice)
+				body := wrapper.buildChatBody(req)
+				require.NotEmpty(t, body)
+				for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "max_tool_calls",
+					"max_parallel_tool_calls", "functions", "function_call", "toolConfig", "tool_config", "functionDeclarations"} {
+					require.NotContains(t, body, key, "text-only attempt %d", attempt)
+				}
+			}
+			delete(view.Metadata, MetadataKeyOmitTools)
+			delete(view.Metadata, MetadataKeyDisableTools)
+			next := view.Project()
+			require.NoError(t, next.ProjectionError)
+			require.Equal(t, "auto", next.ToolChoice)
+			require.NotEmpty(t, wrapper.buildChatBody(next)["tools"])
+		})
+	}
+}
+
 func TestBuildProviderAdapterRequest_AllProtocolsRetainFrozenToolsWhenDisabled(t *testing.T) {
 	protocols := []string{"openai", "codex", "anthropic", "gemini"}
 	for _, protocol := range protocols {

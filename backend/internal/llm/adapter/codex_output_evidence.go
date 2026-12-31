@@ -10,11 +10,12 @@ import (
 )
 
 type CodexOutputEvidence struct {
-	done      []map[string]any
-	refs      map[int]codexOutputRef
-	bytes     int
-	invalid   bool
-	rejection string
+	StripInternal bool
+	done          []map[string]any
+	refs          map[int]codexOutputRef
+	bytes         int
+	invalid       bool
+	rejection     string
 }
 
 // RejectionReason is a bounded diagnostic for a missing output snapshot.
@@ -234,6 +235,9 @@ func (evidence *CodexOutputEvidence) Observe(kind string, payload []byte, budget
 		replay := ensureCodexInputItemID(item)
 		if id != "" && replay["id"] != id {
 			return nil, 0
+		}
+		if evidence.StripInternal {
+			replay = stripCodexInternalFields(replay)
 		}
 		output[index] = CodexContinuationItem(replay)
 	}

@@ -5,13 +5,106 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func IsStableSessionPolicy(row types.Message) bool {
+	return (row.Role == "system" || row.Role == "developer") && types.InstructionScopeOf(row) != types.InstructionScopeTurn &&
+		strings.TrimSpace(row.Metadata.GetString(types.MetadataKeyContextStage, "")) == "" && !types.IsRequestScopedContextMessage(row)
+}
+
+func codexWindowInput(history []types.Message) []types.Message {
+	checkpoint := len(history) - 1
+	for checkpoint >= 0 && history[checkpoint].Metadata.GetString(types.MetadataKeyContextStage, "") != "compaction" {
+		checkpoint--
+	}
+	if checkpoint <= 0 {
+		return history
+	}
+	strategy := history[checkpoint].Metadata.GetString(CompactStrategyKey, "")
+	switch strategy {
+	case agentconfig.CompactSessionNew:
+		view := make([]types.Message, 0, len(history))
+		for _, row := range history[:checkpoint] {
+			if IsStableSessionPolicy(row) || prompt.IsSessionUserContext(row) {
+				view = append(view, row)
+			}
+		}
+		return append(view, history[checkpoint:]...)
+	case agentconfig.CompactSessionCodex:
+		anchor := checkpoint
+		for index := checkpoint - 1; index >= 0; index-- {
+			if types.ConversationRole(history[index]) == "user" {
+				anchor = index
+				break
+			}
+		}
+		var initial []types.Message
+		view := make([]types.Message, 0, len(history))
+		for _, row := range history[:anchor] {
+			if prompt.IsSessionUserContext(row) || types.InstructionScopeOf(row) == types.InstructionScopeSession {
+				initial = append(initial, row)
+			} else {
+				view = append(view, row)
+			}
+		}
+		view = append(view, initial...)
+		return append(view, history[anchor:]...)
+	default:
+		return history
+	}
+}
 
 type SessionContext = adapter.SessionContext
 type CompactionContext = adapter.CompactionContext
+
+const (
+	HandoffThreadKey   = "handoff_thread_id"
+	HandoffSourceKey   = "handoff_source_id"
+	HandoffEpochKey    = "handoff_start_epoch"
+	CompactStrategyKey = "compact_session_strategy"
+	CompactCacheKey    = "compact_base_cache_key"
+)
+
+func HandoffSession(session SessionContext, sessionID string, history []types.Message) SessionContext {
+	for index := len(history) - 1; index >= 0; index-- {
+		message := history[index]
+		mode := message.Metadata.GetString("compact_mode", "")
+		strategy, valid := agentconfig.NormalizeCompactSessionStrategy(message.Metadata.GetString(CompactStrategyKey, ""))
+		if !valid || (strategy == "" && mode != agentconfig.CompactModeCustom) ||
+			message.Metadata.GetString(types.MetadataKeyContextStage, "") != "compaction" ||
+			message.Metadata.GetString(HandoffSourceKey, "") != sessionID {
+			continue
+		}
+		thread, err := uuid.Parse(message.Metadata.GetString(HandoffThreadKey, ""))
+		if err == nil && thread != uuid.Nil {
+			start, _ := strconv.Atoi(message.Metadata.GetString(HandoffEpochKey, ""))
+			turn := session.TurnID
+			if strategy != "" && turn != "" && thread.String() != session.ThreadID {
+				turn = uuid.NewSHA1(thread, []byte(turn)).String()
+			}
+			session = SessionContext{ThreadID: thread.String(), RootID: thread.String(), TurnID: turn, Epoch: max(0, session.Epoch-start)}
+		}
+		if strategy != "" {
+			session.CompactStrategy = strategy
+			session.CompactCacheKey = message.Metadata.GetString(CompactCacheKey, "")
+		}
+		return session
+	}
+	return session
+}
+
+func SessionPromptCacheKey(session SessionContext, fallback string) string {
+	if session.CompactCacheKey != "" {
+		return session.CompactCacheKey
+	}
+	return PromptCacheKeyForEpoch(fallback, session.Epoch)
+}
 
 // PromptCacheKeyForEpoch derives the base key before gateway tool/route
 // scoping. Both summary and native attempts use the frozen source epoch.

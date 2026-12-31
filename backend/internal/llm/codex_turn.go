@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -46,6 +47,9 @@ func codexRouteFor(req *http.Request, protocol, provider, model string) codexTur
 		return codexTurnRoute{}
 	}
 	stable := req.Header.Clone()
+	if stable.Get("Accept") == "text/event-stream" {
+		stable.Del("Accept")
+	}
 	for _, key := range []string{"X-Codex-Turn-Metadata", "X-Client-Request-Id", "Traceparent", "Tracestate", "Content-Length", "Thread-Id", "X-Codex-Window-Id", "Originator", "X-Codex-Parent-Thread-Id", "X-Openai-Subagent"} {
 		stable.Del(key)
 	}
@@ -53,6 +57,9 @@ func codexRouteFor(req *http.Request, protocol, provider, model string) codexTur
 	var owner string
 	if sample != nil && sample.session.HasBusinessTurn() {
 		owner = sample.session.ThreadID + "\x00" + sample.session.TurnID
+		if sample.session.CompactStrategy != "" {
+			owner += "\x00" + strconv.Itoa(sample.session.Epoch)
+		}
 	}
 	var revision uint64
 	if sample != nil && sample.host != nil && req.Context().Value(codexKeyID{}) == nil {

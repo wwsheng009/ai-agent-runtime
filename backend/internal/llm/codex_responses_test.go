@@ -321,7 +321,7 @@ func TestResponsesSingleUse(test *testing.T) {
 	}
 }
 
-func TestResponsesNoReplay(test *testing.T) {
+func TestResponsesRecoveryBoundaries(test *testing.T) {
 	for _, mode := range []string{"single", "reuse"} {
 		config := singleUseConfig()
 		if mode == "reuse" {
@@ -343,12 +343,20 @@ func TestResponsesNoReplay(test *testing.T) {
 					}
 					err := sampleResponses(ctx, runtime, path, "turn")
 					want := [3]int{1, 1, 0}
+					recoverable := kind == "empty" || kind == "created" || kind == "text"
+					if recoverable {
+						want = [3]int{2, 2, 1}
+					}
 					if kind == "partial" {
 						want[1] = 0
 					}
 					require.Eventually(test, func() bool { return server.Counts() == want }, time.Second, time.Millisecond)
-					require.Error(test, err)
-					require.True(test, ReplayBlocked(err), "%v", err)
+					if recoverable {
+						require.NoError(test, err)
+					} else {
+						require.Error(test, err)
+						require.True(test, ReplayBlocked(err), "%v", err)
+					}
 					require.LessOrEqual(test, tracker.Attempts(), 1)
 					if kind == "rejected" {
 						require.Equal(test, 1, tracker.Attempts())

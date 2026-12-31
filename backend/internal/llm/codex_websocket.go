@@ -44,6 +44,7 @@ type codexWebSocketRoute struct {
 	idle                              time.Duration
 	prewarm                           bool
 	responsesLite                     bool
+	stripInternal                     bool
 	client                            *http.Client
 	keyID                             string
 	lease                             *codexLease
@@ -87,6 +88,7 @@ var codexWriteBuffers sync.Pool
 
 func (route codexWebSocketRoute) tryWebSocket(req *http.Request, body []byte, config agentconfig.CodexConfig, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*http.Response, error) {
 	route.endpoint, route.config = req.URL.String(), config.Websocket
+	route.stripInternal = !config.InternalReplayEnabled(route.endpoint, "")
 	return route.execute(req, body, config, proxy, timeout)
 }
 
@@ -117,11 +119,14 @@ func (route codexWebSocketRoute) openWebSocket(ctx context.Context, body []byte,
 }
 
 func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, proxy *agentconfig.ProxyConfig, timeout time.Duration) (*websocket.Conn, *http.Response, error) {
-	outcome := AttemptOutcome{Stage: "handshake", Safety: ReplayTerminal}
+	outcome := AttemptOutcome{Stage: "handshake", Safety: ReplayTerminal, ProxyRoute: runtimehttpclient.ProxyUnknown}
 	route.reportTransport(ctx, "attempt", HTTPDebugEvent{Method: http.MethodGet, TransportReason: route.dialReason})
 	wsURL, err := websocketURL(route.endpoint)
 	if err != nil {
-		route.reportTransport(ctx, "fallback", HTTPDebugEvent{Error: "invalid WebSocket URL"})
+		route.reportTransport(ctx, "fallback", HTTPDebugEvent{
+			Error: "invalid WebSocket URL", FailureStage: outcome.Stage,
+			ErrorCode: "websocket_invalid_url", ProxyRoute: outcome.ProxyRoute,
+		})
 		return nil, nil, outcome.failure(ctx, "invalid_url", err)
 	}
 	connect := route.config.ConnectTimeout
@@ -133,6 +138,10 @@ func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, 
 	}
 	dialer, err := runtimehttpclient.ProviderWebSocketDialer(route.client, proxy, connect)
 	if err != nil {
+		route.reportTransport(ctx, "failed", HTTPDebugEvent{
+			FailureStage: outcome.Stage, ErrorCode: "websocket_network_policy",
+			ProxyRoute: outcome.ProxyRoute, Error: "WebSocket network policy rejected",
+		})
 		return nil, nil, outcome.failure(ctx, "network_policy", err)
 	}
 	if dial, ok := ctx.Value(codexDialKey{}).(func(context.Context, string, string) (net.Conn, error)); ok {
@@ -170,14 +179,21 @@ func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, 
 			return raw, err
 		}
 	}
-	conn, response, err := dialer.DialContext(ctx, wsURL, handshakeHeaders)
+	conn, response, trace, err := runtimehttpclient.DialWebSocketWithRoute(ctx, dialer, wsURL, handshakeHeaders)
 	if stopClose != nil {
 		stopClose()
+	}
+	outcome.ProxyRoute = trace.Route.Safe()
+	if outcome.ProxyRoute == "" {
+		outcome.ProxyRoute = runtimehttpclient.ProxyUnknown
 	}
 	if err != nil {
 		// Do not log raw dial errors, status text from the peer or response
 		// bodies: they can contain credentials, query strings or other data.
-		event := HTTPDebugEvent{Method: http.MethodGet, Error: "WebSocket handshake failed"}
+		event := HTTPDebugEvent{
+			Method: http.MethodGet, Error: "WebSocket handshake failed",
+			FailureStage: outcome.Stage, ProxyRoute: outcome.ProxyRoute,
+		}
 		if response != nil {
 			outcome.Status = response.StatusCode
 			now := route.now()
@@ -196,9 +212,22 @@ func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, 
 		if outcome.Status == http.StatusUpgradeRequired {
 			lifecycle = "fallback"
 		}
-		route.reportTransport(ctx, lifecycle, event)
 		var verification *tls.CertificateVerificationError
-		if errors.As(err, &verification) {
+		tlsFailed := errors.As(err, &verification)
+		switch {
+		case trace.ResolutionFailed:
+			event.ErrorCode = "websocket_proxy_resolution_failed"
+		case tlsFailed:
+			event.ErrorCode = "websocket_tls_verification_failed"
+		case outcome.Status == http.StatusForbidden:
+			event.ErrorCode = "websocket_handshake_forbidden"
+		case outcome.Status != 0:
+			event.ErrorCode = "websocket_upgrade_rejected"
+		default:
+			event.ErrorCode = "websocket_dial_failed"
+		}
+		route.reportTransport(ctx, lifecycle, event)
+		if tlsFailed {
 			return nil, nil, outcome.failure(ctx, "tls_verification_failed", err)
 		}
 		if outcome.Status == http.StatusUpgradeRequired || retryableCodexUpgrade(outcome.Status) {
@@ -212,7 +241,9 @@ func (route codexWebSocketRoute) dial(ctx context.Context, headers http.Header, 
 	// Gorilla returns a validated 101 response on a successful dial. Record
 	// its real status before the SSE bridge maps it to 200 for the adapter.
 	handshakeStatus := response.StatusCode
-	route.reportTransport(ctx, "handshake_succeeded", HTTPDebugEvent{Method: http.MethodGet, ResponseStatusCode: handshakeStatus})
+	route.reportTransport(ctx, "handshake_succeeded", HTTPDebugEvent{
+		Method: http.MethodGet, ResponseStatusCode: handshakeStatus, ProxyRoute: outcome.ProxyRoute,
+	})
 	// The first response.create frame can already use the token returned
 	// by the upgrade, even when the handshake request had no token yet.
 	if !route.prewarm {
@@ -302,6 +333,12 @@ func (route codexWebSocketRoute) send(ctx context.Context, shared *codexSharedCo
 		_ = conn.Close()
 		route.reportTransport(ctx, "failed", HTTPDebugEvent{ResponseStatusCode: handshakeStatus, Error: "send response.create failed"})
 		return nil, (AttemptOutcome{Stage: "write"}).failure(ctx, "create_write_unknown", err)
+	}
+	if attempt, _ := ctx.Value(prefixAttemptKey{}).(*RequestPrefixAttempt); !route.prewarm && attempt != nil && attempt.current.Codex.Items > 0 {
+		stats := &attempt.current.Codex
+		stats.WebSocketBytes = len(frame)
+		stats.WebSocketItems = len(decodeSliceOfMaps(payload["input"]))
+		stats.Incremental = hasPreviousID
 	}
 	route.reportTransport(ctx, "write_succeeded", HTTPDebugEvent{
 		TransportEventName: "response.create", TransportFrameType: "text", TransportFrameBytes: len(frame),
@@ -410,7 +447,7 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 	// Each reported event can produce a file. Count every message, but only
 	// report the first read of each known kind, never a file per token.
 	seen := make(map[string]bool)
-	var evidence adapter.CodexOutputEvidence
+	evidence := adapter.CodexOutputEvidence{StripInternal: route.stripInternal}
 	stats := HTTPDebugEvent{ResponseStatusCode: handshakeStatus}
 	for {
 		payload, err := s.next(timer.C)

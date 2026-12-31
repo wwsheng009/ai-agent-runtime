@@ -673,7 +673,13 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 		}
 		response, err := provider.Call(attemptCtx, req)
 		if ReplayBlocked(err) {
-			return nil, err
+			next, retryErr := RetryCodexSample(attemptCtx, req, attempt, err)
+			if next == nil {
+				return nil, retryErr
+			}
+			req = next
+			attempt = codexRetryAttempt(ctx, attempt)
+			continue
 		}
 		if err == nil {
 			return response, nil
@@ -799,7 +805,13 @@ func openStreamWithRetry(ctx context.Context, provider Provider, policy retryPol
 		attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
 		stream, err := provider.Stream(attemptCtx, req)
 		if ReplayBlocked(err) {
-			return nil, attempt, err
+			next, retryErr := RetryCodexSample(attemptCtx, req, attempt, err)
+			if next == nil {
+				return nil, attempt, retryErr
+			}
+			req = next
+			attempt = codexRetryAttempt(ctx, attempt)
+			continue
 		}
 		if err == nil && stream != nil {
 			return stream, attempt, nil
@@ -858,11 +870,19 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 		retrying := false
 
 		for chunk := range stream {
-			if ReplayBlocked(chunk.Cause) {
-				sendStreamChunk(ctx, out, chunk)
-				return
-			}
 			markRuntimeStreamEmission(emissionState, chunk)
+			if ReplayBlocked(chunk.Cause) {
+				attemptCtx := withHTTPDebugRetryAttempt(ctx, attempt, activeMaxAttempts)
+				next, retryErr := RetryCodexSample(attemptCtx, req, attempt, chunk.Cause)
+				if next == nil {
+					chunk.Cause, chunk.Error = retryErr, retryErr.Error()
+					sendStreamChunk(ctx, out, chunk)
+					return
+				}
+				req, retrying = next, true
+				attempt = codexRetryAttempt(ctx, attempt)
+				break
+			}
 			// Partial-output replay policy: transient stream errors keep
 			// retrying even when partial text was already emitted (duplicated
 			// partial output is accepted; the llm.retry event carries the
@@ -895,13 +915,6 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 					return
 				}
 				if retryResult.Retry {
-					nextStream, nextAttempt, openErr := openStreamWithRetry(ctx, provider, policy, startedAt, attempt+1, retryResult.MaxAttempts, req, meta)
-					if openErr != nil {
-						sendStreamChunk(ctx, out, StreamChunk{Type: EventTypeError, Error: openErr.Error(), Cause: openErr, Done: true})
-						return
-					}
-					stream = nextStream
-					attempt = nextAttempt
 					activeMaxAttempts = retryResult.MaxAttempts
 					retrying = true
 					break
@@ -917,6 +930,12 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 		}
 
 		if !retrying {
+			return
+		}
+		var openErr error
+		stream, attempt, openErr = openStreamWithRetry(ctx, provider, policy, startedAt, attempt+1, activeMaxAttempts, req, meta)
+		if openErr != nil {
+			sendStreamChunk(ctx, out, StreamChunk{Type: EventTypeError, Error: openErr.Error(), Cause: openErr, Done: true})
 			return
 		}
 	}

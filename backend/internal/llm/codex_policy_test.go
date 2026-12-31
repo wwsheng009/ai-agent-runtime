@@ -39,14 +39,22 @@ func writeTerminalFixture(conn *websocket.Conn, index int, kind string) bool {
 
 func checkTerminalFixture(test *testing.T, server *llmtest.Responses, kind string) {
 	config := fullResponsesConfig()
-	config.Websocket.StreamIdleTimeout = 200 * time.Millisecond
+	// Only the silent peer should consume a retry on an idle timeout. A
+	// scheduling delay must not turn a first-frame rejection into attempt 2.
+	config.Websocket.StreamIdleTimeout = 5 * time.Second
+	if kind == "timeout" {
+		config.Websocket.StreamIdleTimeout = 200 * time.Millisecond
+	}
 	runtime := responsesRuntime(test, server, "direct-aggregate", config)
 	runtime.config.RetryTuning.Schedule = []time.Duration{time.Millisecond}
 	err := sampleResponses(test.Context(), runtime, "direct-aggregate", "turn")
 	counts := [3]int{1, 1, 0}
 	switch kind {
-	case "limit":
+	case "timeout":
 		require.NoError(test, err)
+		counts = [3]int{2, 2, 1}
+	case "limit":
+		require.NoError(test, err, "upgrades/creates/posts: %v", server.Counts())
 		counts = [3]int{2, 2, 0}
 	case "too-large":
 		require.NoError(test, err)
@@ -59,7 +67,7 @@ func checkTerminalFixture(test *testing.T, server *llmtest.Responses, kind strin
 	require.Equal(test, counts, server.Counts())
 }
 
-func TestResponsesFallbackNoReplay(test *testing.T) {
+func TestResponsesFallbackRetryBudget(test *testing.T) {
 	for _, path := range responsesPaths {
 		test.Run(path, func(test *testing.T) {
 			server := llmtest.NewResponses(test, nil)
@@ -72,10 +80,13 @@ func TestResponsesFallbackNoReplay(test *testing.T) {
 				writer.WriteHeader(http.StatusServiceUnavailable)
 			}
 			runtime := responsesRuntime(test, server, path, fullResponsesConfig())
+			runtime.config.RetryTuning.Schedule = []time.Duration{time.Millisecond}
 			err := sampleResponses(test.Context(), runtime, path, "turn")
 			require.True(test, ReplayBlocked(err), "%v", err)
-			require.Equal(test, [3]int{1, 0, 1}, server.Counts())
-			require.True(test, <-captured)
+			require.Equal(test, [3]int{1, 0, 3}, server.Counts())
+			for range 3 {
+				require.True(test, <-captured)
+			}
 		})
 	}
 }
@@ -87,10 +98,15 @@ func TestResponsesFallbackFailures(test *testing.T) {
 				server := llmtest.NewResponses(test, nil)
 				server.FailFallback(kind)
 				runtime := responsesRuntime(test, server, path, fullResponsesConfig())
+				runtime.config.RetryTuning.Schedule = []time.Duration{time.Millisecond}
 				ctx, cancel := context.WithTimeout(test.Context(), 4*time.Second)
 				defer cancel()
 				err := sampleResponses(ctx, runtime, path, "turn")
-				require.Equal(test, [3]int{1, 0, 1}, server.Counts())
+				want := [3]int{1, 0, 1}
+				if kind == "truncated" {
+					want[2] = 3
+				}
+				require.Equal(test, want, server.Counts())
 				require.True(test, ReplayBlocked(err), "%v", err)
 			})
 		}

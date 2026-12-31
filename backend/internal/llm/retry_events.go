@@ -20,9 +20,11 @@ type RetryEvent struct {
 	ProviderRequestID string `json:"provider_request_id,omitempty"`
 	StreamID          string `json:"stream_id,omitempty"`
 	// PartialOutput marks a retry issued after the previous streaming attempt
-	// already emitted user-visible content. The replay regenerates the full
-	// response; consumers may use the flag to annotate or clear partial text.
+	// already emitted user-visible content.
 	PartialOutput bool `json:"partial_output,omitempty"`
+	// ContinueOutput preserves the displayed prefix. The next attempt emits
+	// only the continuation, rather than regenerating the whole response.
+	ContinueOutput bool `json:"continue_output,omitempty"`
 }
 
 // RetryEventReporter consumes structured retry events emitted by runtime LLM providers.

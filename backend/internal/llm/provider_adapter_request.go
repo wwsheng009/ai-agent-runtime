@@ -29,6 +29,7 @@ type RequestView struct {
 	BaseURL                 string
 	APIPath                 string
 	CompatibilityProfile    string
+	RequestedModel          string
 	Model                   string
 	SupportsMaxOutputTokens *bool
 	ModelCapabilities       map[string]agentconfig.ModelCapabilitySpec
@@ -73,7 +74,7 @@ func ConfigureCodexResponses(config *adapter.RequestConfig, spec agentconfig.Mod
 		lite = card.UseResponsesLite
 	}
 	config.UseResponsesLite = lite != nil && *lite
-	if !config.UseResponsesLite {
+	if !config.UseResponsesLite && !config.CodexCLIProfile {
 		return
 	}
 	if strings.TrimSpace(config.ReasoningEffort) == "" {
@@ -102,10 +103,19 @@ func (input RequestView) Project() adapter.RequestConfig {
 		ConfiguredCapabilities:  input.ModelCapabilities,
 	}
 	modelCapabilities := providercompat.MergeCapabilities(compatCtx, input.ModelCapabilities)
-	capability, hasCapability := ResolveModelCapabilitySpec(input.Model, modelCapabilities)
+	var capability agentconfig.ModelCapabilitySpec
+	var hasCapability bool
+	if protocol == "codex" {
+		capability, hasCapability = ResolveCodexWireCapability(input.RequestedModel, input.Model, modelCapabilities)
+	} else {
+		capability, hasCapability = ResolveModelCapabilitySpec(input.Model, modelCapabilities)
+	}
 	compat := providercompat.NewChain(compatCtx)
 
 	messages := input.Messages
+	if protocol == "codex" {
+		input.History = codexWindowInput(input.History)
+	}
 	if input.History != nil {
 		// Legacy protocol maps keep their historical sanitizers, but a
 		// canonical request must not silently lose calls or invent results.
@@ -123,6 +133,9 @@ func (input RequestView) Project() adapter.RequestConfig {
 		var geminiResults []map[string]any
 		var geminiIDs []string
 		for i, msg := range input.History {
+			if protocol == "codex" && codexContextStage(msg) == "correction" {
+				continue
+			}
 			if msg.Metadata.GetString("compact_mode", "") == "native" && msg.Metadata.GetString(types.MetadataKeyContextStage, "") == "compaction" {
 				scope := msg.Metadata.GetString("compact_replay_scope", "")
 				// Two missing scopes are not proof of a shared account.
@@ -200,7 +213,11 @@ func (input RequestView) Project() adapter.RequestConfig {
 	// per-request execution decision (compact/disable_tools/tool_choice) to remove
 	// or rewrite that prefix. Callers that need a no-tool operation must express
 	// it through tool_choice while retaining the frozen session surface.
-	if metadataDisablesTools(metadata) {
+	omitTools := metadataBool(metadata[MetadataKeyOmitTools])
+	if omitTools {
+		input.Tools = nil
+		OmitToolFields(metadata)
+	} else if metadataDisablesTools(metadata) {
 		if _, exists := metadata["tool_choice"]; !exists {
 			metadata["tool_choice"] = "none"
 		}
@@ -218,7 +235,9 @@ func (input RequestView) Project() adapter.RequestConfig {
 		if protocol == "codex" && input.Session.ThreadSource == titleOperation && len(input.Tools) == 1 && input.Tools[0].Name == titleTool {
 			tools = BuildToolDefinitionsForRequest(input.Tools, protocol, input.Model, nil, false)
 		}
-	} else if len(input.Tools) > 0 || CodexImageGenerationEnabled(input.Protocol, input.Model, modelCapabilities) {
+	} else if !omitTools && metadata[MetadataKeyInternalOperation] == HandoffOperation {
+		tools = BuildToolDefinitionsForRequest(input.Tools, protocol, input.Model, nil, false)
+	} else if !omitTools && (len(input.Tools) > 0 || CodexImageGenerationEnabled(input.Protocol, input.Model, modelCapabilities)) {
 		tools = BuildToolDefinitionsForRequestWithImageOptions(
 			input.Tools,
 			input.Protocol,
@@ -286,6 +305,8 @@ func (input RequestView) Project() adapter.RequestConfig {
 		Metadata:               metadata,
 	}
 	if protocol == "codex" {
+		config.CodexCLIProfile = input.Codex.RequestProfile == "cli"
+		config.StripCodexInternal = !input.Codex.InternalReplayEnabled(input.BaseURL, input.APIPath)
 		ConfigureCodexResponses(&config, capability, input.SupportsMaxOutputTokens, implicitBudget)
 	}
 	return config

@@ -12,7 +12,8 @@ type retryExecutionMeta struct {
 	Model    string
 	// PartialOutput flags retries issued after a prior streaming attempt
 	// already emitted user-visible content (partial-output replay).
-	PartialOutput bool
+	PartialOutput  bool
+	ContinueOutput bool
 }
 
 type retryExecutionResult struct {
@@ -51,7 +52,10 @@ func prepareRetry(ctx context.Context, policy retryPolicy, startedAt time.Time, 
 	if !policy.canRetryAfter(startedAt, time.Now(), result.Delay) {
 		return result, nil
 	}
+	return reportAndWaitRetry(ctx, attempt, err, meta, result)
+}
 
+func reportAndWaitRetry(ctx context.Context, attempt int, err error, meta retryExecutionMeta, result retryExecutionResult) (retryExecutionResult, error) {
 	reportHTTPDebug(ctx, HTTPDebugEvent{
 		Source:       meta.Source,
 		Phase:        "retry",
@@ -66,17 +70,18 @@ func prepareRetry(ctx context.Context, policy retryPolicy, startedAt time.Time, 
 		RetryDelayMS: result.Delay.Milliseconds(),
 	})
 	retryEvent := RetryEvent{
-		Source:        meta.Source,
-		Provider:      meta.Provider,
-		Protocol:      meta.Protocol,
-		Model:         meta.Model,
-		Attempt:       attempt,
-		MaxAttempts:   result.MaxAttempts,
-		Error:         err.Error(),
-		RetryReason:   result.Decision.Reason,
-		ErrorCode:     classifyLLMFailureCode(err, result.Decision),
-		RetryDelayMS:  result.Delay.Milliseconds(),
-		PartialOutput: meta.PartialOutput,
+		Source:         meta.Source,
+		Provider:       meta.Provider,
+		Protocol:       meta.Protocol,
+		Model:          meta.Model,
+		Attempt:        attempt,
+		MaxAttempts:    result.MaxAttempts,
+		Error:          err.Error(),
+		RetryReason:    result.Decision.Reason,
+		ErrorCode:      classifyLLMFailureCode(err, result.Decision),
+		RetryDelayMS:   result.Delay.Milliseconds(),
+		PartialOutput:  meta.PartialOutput,
+		ContinueOutput: meta.ContinueOutput,
 	}
 	if state, ok := retryAttemptStateFromContext(ctx); ok {
 		retryEvent.LogicalTurnID = state.LogicalTurnID

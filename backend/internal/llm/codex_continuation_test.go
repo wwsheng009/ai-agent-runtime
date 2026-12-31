@@ -81,12 +81,12 @@ func TestResponsesContinuationRecovery(test *testing.T) {
 				request.Messages[0].Content = "other"
 			}
 			err := runSample(test.Context(), runtime, "direct-stream", request)
-			if mode == "recover" {
+			if mode == "recover" || mode == "unknown" {
 				require.NoError(test, err)
 			} else {
 				require.True(test, ReplayBlocked(err), "%v", err)
 			}
-			if mode == "recover" || mode == "repeat" {
+			if mode == "recover" || mode == "repeat" || mode == "unknown" {
 				require.Equal(test, [3]int{2, 3, 0}, server.Counts())
 				frames := server.Frames()
 				require.Equal(test, "first", frames[1].Body["previous_response_id"])

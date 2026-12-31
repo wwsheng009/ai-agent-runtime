@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
 
 func TestParseRetryAfterFromMessage_ParsesFractionalSeconds(t *testing.T) {
@@ -150,8 +151,44 @@ func TestDiagnoseFailureSeparatesQuotaAndTransientFailures(t *testing.T) {
 	assert.Contains(t, transient.NextAction, "bounded backoff")
 }
 
+func TestDiagnoseFailureWebSocketForbidden(t *testing.T) {
+	for route, hint := range map[httpclient.ProxyRoute]string{
+		"direct": "direct", "bypass": "NO_PROXY", "unknown": "route",
+		"environment": "environment", "explicit": "configured proxy", "inherited": "transport proxy",
+	} {
+		t.Run(string(route), func(t *testing.T) {
+			outcome := &AttemptOutcome{Stage: "handshake", Code: "upgrade_rejected", Status: 403, Safety: ReplayTerminal, ProxyRoute: route}
+			d := DiagnoseFailure(fmt.Errorf("provider: %w", outcome))
+			assert.Equal(t, "PERMISSION_DENIED", d.ErrorCode)
+			assert.False(t, d.Retryable)
+			assert.Contains(t, d.NextAction, "WebSocket")
+			assert.Contains(t, d.NextAction, "403")
+			assert.Contains(t, d.NextAction, hint)
+			assert.Contains(t, d.NextAction, "Upgrade")
+			assert.Contains(t, d.NextAction, "model access")
+			if route == "direct" {
+				assert.Contains(t, d.NextAction, "proxy")
+				assert.Contains(t, d.NextAction, "egress")
+				assert.Less(t, strings.Index(d.NextAction, "proxy"), strings.Index(d.NextAction, "Upgrade"))
+			} else {
+				assert.NotContains(t, d.NextAction, "direct")
+			}
+		})
+	}
+	for _, err := range []error{
+		newProviderHTTPError(403, "Forbidden", nil),
+		&AttemptOutcome{Stage: "handshake", Status: 401, Safety: ReplayTerminal},
+		&AttemptOutcome{Stage: "read", Status: 403, Safety: ReplayTerminal},
+	} {
+		d := DiagnoseFailure(err)
+		assert.Equal(t, "PERMISSION_DENIED", d.ErrorCode)
+		assert.Equal(t, "Verify provider credentials and model access before retrying.", d.NextAction)
+	}
+}
+
 func TestDiagnoseFailureFailsFastForExpiredProviderCredential(t *testing.T) {
 	tests := []error{
+		&AttemptOutcome{Stage: "handshake", Status: 403, Safety: ReplayTerminal, ErrorCode: "API_KEY_EXPIRED"},
 		newProviderHTTPError(http.StatusForbidden, `{"error":{"code":"API_KEY_EXPIRED","message":"API key expired"}}`, nil),
 		fmt.Errorf("provider rejected request: API_KEY_EXPIRED"),
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
 	"net/url"
 	"sort"
 	"strconv"
@@ -147,16 +148,46 @@ func NewCodexStreamState() *CodexStreamState {
 
 func (a *CodexAdapter) requestInput(config RequestConfig) (string, []map[string]any) {
 	stripReasoningItems, _ := requestMetadataBool(config.Metadata, codexStripReasoningClientStateMetadataKey)
-	if config.UseResponsesLite {
-		// Lite keeps developer instructions in input, after additional_tools.
-		return "", a.convertMessagesToCodexInputWithOptions(config.Messages, codexInputOptions{StripReasoningItems: stripReasoningItems})
+	if config.UseResponsesLite || config.CodexCLIProfile {
+		options := codexInputOptions{StripReasoningItems: stripReasoningItems}
+		if config.CodexCLIProfile {
+			options.IDs = newCodexInputIDs(a.resolvePromptCacheKey(config), config.Identity.thread)
+			options.Summary = config.codexCLISummary()
+		}
+		return "", a.convertMessagesToCodexInputWithOptions(config.Messages, options)
 	}
 	return a.buildCodexInstructionsAndInput(config.Messages, stripReasoningItems)
+}
+
+func stripCodexInternalFields(item map[string]any) map[string]any {
+	const internal = "internal_chat_message_metadata_passthrough"
+	_, hasMetadata := item[internal]
+	_, hasArgs := item["encrypted_function_args"]
+	_, hasContent := item["encrypted_content"]
+	switch item["type"] {
+	case "reasoning", "compaction", "compaction_summary", "context_compaction":
+		hasContent = false
+	}
+	if !hasMetadata && !hasArgs && !hasContent {
+		return item
+	}
+	clean := maps.Clone(item)
+	delete(clean, internal)
+	delete(clean, "encrypted_function_args")
+	if hasContent {
+		delete(clean, "encrypted_content")
+	}
+	return clean
 }
 
 // BuildRequest converts chat messages to a Responses request.
 func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{} {
 	instructions, input := a.requestInput(config)
+	if config.StripCodexInternal {
+		for index, item := range input {
+			input[index] = stripCodexInternalFields(item)
+		}
+	}
 	promptCacheKey := a.resolvePromptCacheKey(config)
 
 	request := map[string]interface{}{
@@ -193,7 +224,7 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 			request["max_output_tokens"] = explicit
 		} else if config.MaxTokens > 0 {
 			request["max_output_tokens"] = config.MaxTokens
-		} else if !config.UseResponsesLite {
+		} else if !config.UseResponsesLite && !config.CodexCLIProfile {
 			request["max_output_tokens"] = 4096
 		}
 	}
@@ -201,6 +232,8 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 	applyCodexResponseTextFormat(request, config)
 	if config.UseResponsesLite {
 		applyCodexLiteControls(request, config)
+	} else if config.CodexCLIProfile {
+		applyCodexCLIControls(request, config)
 	} else if effort := NormalizeCodexReasoningEffort(config.ReasoningEffort); effort != "" {
 		request["reasoning"] = map[string]interface{}{
 			"effort":  effort,
@@ -210,11 +243,21 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 	}
 
 	// Only project the frozen tool surface; never inject additional callables.
-	tools := mergeCodexTools(config.Functions)
+	var tools []map[string]any
+	if config.codexCLISummary() {
+		request["tools"] = []map[string]any{}
+		request["tool_choice"] = "auto"
+		request["parallel_tool_calls"] = false
+	} else {
+		tools = mergeCodexTools(config.Functions)
+	}
 	if len(tools) > 0 {
 		if config.UseResponsesLite {
 			declaration := map[string]any{
 				"type": "additional_tools", "role": "developer", "tools": codexLiteTools(tools),
+			}
+			if config.CodexCLIProfile {
+				newCodexInputIDs(promptCacheKey, config.Identity.thread).assign(declaration)
 			}
 			request["input"] = append([]map[string]any{declaration}, input...)
 		} else {
@@ -230,15 +273,23 @@ func (a *CodexAdapter) BuildRequest(config RequestConfig) map[string]interface{}
 			request["parallel_tool_calls"] = false
 		} else if parallel, ok := requestMetadataBool(config.Metadata, "parallel_tool_calls"); ok {
 			request["parallel_tool_calls"] = parallel
+		} else if config.CodexCLIProfile {
+			extra, _ := openAICompatibleMetadataObject(config.Metadata, "extra_body")
+			if _, specified := extra["parallel_tool_calls"]; !specified {
+				request["parallel_tool_calls"] = request["tool_choice"] != "none"
+			}
 		}
 	}
-
 	applyCodexSamplingParams(request, config)
 	applyCodexStreamOptions(request, config)
 	applyCodexStop(request, config)
 	applyCodexUser(request, config)
 	applyCodexTruncation(request, config)
 	applyCodexExtraBody(request, config)
+	if config.Identity.compacted {
+		request["store"] = false
+		delete(request, "previous_response_id")
+	}
 	if !config.Identity.full {
 		applyCodexResponseMetadata(request, config)
 	}
@@ -659,6 +710,9 @@ func NormalizeCodexReasoningEffort(effort string) string {
 
 // codexInputOptions carries per-request input assembly switches.
 type codexInputOptions struct {
+	IDs     *codexInputIDs
+	Summary bool
+
 	// StripReasoningItems drops replayed reasoning items, which are the items
 	// carrying upstream-issued encrypted_content. The one-shot recovery for
 	// HTTP 400 invalid_encrypted_content sets it so the next attempt does not
@@ -671,7 +725,7 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 	input := make([]map[string]interface{}, 0, len(messages))
 	toolCallKinds := make(map[string]string)
 
-	for _, msg := range messages {
+	for index, msg := range messages {
 		if outputItems := decodeSliceOfMaps(msg[codexResponseOutputItemsKey]); len(outputItems) > 0 {
 			registerCodexToolKindsFromOutputItems(toolCallKinds, outputItems)
 			for _, item := range outputItems {
@@ -758,6 +812,9 @@ func (a *CodexAdapter) convertMessagesToCodexInputWithOptions(messages []map[str
 				} else {
 					// Skip empty residual instruction messages.
 					continue
+				}
+				if options.IDs != nil && !(options.Summary && index == len(messages)-1 && role == "user") {
+					options.IDs.assign(inputItem)
 				}
 				input = append(input, inputItem)
 			}
@@ -938,6 +995,9 @@ func (a *CodexAdapter) BuildHeaders(cfg AdapterConfig) map[string]string {
 	headers := map[string]string{
 		"Content-Type":  "application/json",
 		"Authorization": "Bearer " + cfg.APIKey,
+	}
+	if stream, _ := cfg.RequestBody["stream"].(bool); stream {
+		headers["Accept"] = "text/event-stream"
 	}
 	// Match Responses session affinity using the final wire key. In gateway
 	// mode this is already scoped; never substitute the raw runtime session ID.
@@ -1187,6 +1247,14 @@ func looksLikeCodexSSEResponse(body []byte) bool {
 //	data: {"type":"response.completed","response":{"id":"resp_xxx","status":"completed","stop_reason":"end_turn"}}
 func (a *CodexAdapter) handleCodexStreamResponse(respBody io.Reader, callbacks StreamCallbacks) (map[string]interface{}, error) {
 	state := NewCodexStreamState()
+	recovery := callbacks.CodexRecovery
+	if recovery != nil {
+		recovery.Reset()
+		if recovery.Prefix != "" && callbacks.OnText != nil {
+			flush := recovery.filterText(&callbacks)
+			defer flush()
+		}
+	}
 	if err := scanSSEFrames(respBody, func(frame SSEFrame) (bool, error) {
 		data := strings.TrimSpace(frame.Data)
 		frameEvent := strings.ToLower(strings.TrimSpace(frame.Event))
@@ -1222,18 +1290,52 @@ func (a *CodexAdapter) handleCodexStreamResponse(respBody io.Reader, callbacks S
 		}
 
 		eventType := resolveCodexEventType(frame.Event, event)
+		if recovery != nil {
+			if !recovery.acceptEvent(eventType, event) {
+				recovery = nil
+			} else if eventType == "response.failed" {
+				recovery.FailedEvent = data
+			}
+		}
 		a.processCodexEvent(state, eventType, event, callbacks)
 		return eventType == "error" || !CodexTerminalEvent(eventType), nil
 	}); err != nil {
+		if recovery != nil {
+			recovery.capture(state)
+		}
 		return state.ToMap(), err
+	}
+
+	// EOF is not completion. In particular never pass unfinished tool calls
+	// from a truncated HTTP fallback to the executor.
+	if callbacks.CodexRecovery != nil && state.FinishReason == "" {
+		if recovery != nil {
+			recovery.capture(state)
+		}
+		return state.ToMap(), io.ErrUnexpectedEOF
 	}
 
 	if err := state.StreamError(); err != nil {
+		if recovery != nil {
+			recovery.capture(state)
+		}
 		return state.ToMap(), err
 	}
 
-	// 转换为最终结果
-	return state.ToMap(), nil
+	result := state.ToMap()
+	// Unsafe events veto another retry, not the merge of an already
+	// accepted prefix into a successful continuation (which may call tools).
+	if callbacks.CodexRecovery != nil {
+		if err := callbacks.CodexRecovery.finish(result); err != nil {
+			// A continuation may echo a completed call. Never return it to
+			// the executor; the sampling owner must prove a matching result.
+			if recovery != nil && len(recovery.observed) != 0 {
+				recovery.capture(state)
+			}
+			return nil, err
+		}
+	}
+	return result, nil
 }
 
 func CodexTerminalEvent(kind string) bool {

@@ -19,6 +19,8 @@ type SessionContext struct {
 	ThreadSource                     string
 	SubagentKind                     string
 	Epoch                            int
+	CompactStrategy                  string
+	CompactCacheKey                  string
 	Compaction                       CompactionContext
 }
 
@@ -41,6 +43,7 @@ func (s SessionContext) HasBusinessTurn() bool {
 // CodexIdentityMetadata is built once after model selection. Private maps are
 // read-only; both the header and body builders return independent copies.
 type CodexIdentityMetadata struct {
+	compacted       bool
 	thread          string
 	full            bool
 	headers, client map[string]string
@@ -84,9 +87,9 @@ func NewCodexTitleIdentity(s SessionContext, policy agentconfig.CodexConfig, tem
 
 func NewCodexIdentity(s SessionContext, policy agentconfig.CodexConfig, templates map[string]string, ctx agentconfig.HeaderTemplateContext) CodexIdentityMetadata {
 	if !validIdentityID(s.ThreadID) || policy.IdentityMode == "" || policy.IdentityMode == "legacy" {
-		return CodexIdentityMetadata{}
+		return CodexIdentityMetadata{compacted: s.CompactStrategy != ""}
 	}
-	id := CodexIdentityMetadata{thread: s.ThreadID, full: policy.IdentityMode == "full"}
+	id := CodexIdentityMetadata{thread: s.ThreadID, full: policy.IdentityMode == "full", compacted: s.CompactStrategy != ""}
 	if id.err = policy.Validate("codex", templates); id.err != nil {
 		return id
 	}
@@ -156,7 +159,7 @@ func (id *CodexIdentityMetadata) project(s SessionContext) {
 	client["session_id"] = s.RootID
 	if validIdentityID(s.TurnID) {
 		client["turn_id"], turn["turn_id"] = s.TurnID, s.TurnID
-		if s.ThreadSource != "" && s.RootID == s.ThreadID && s.RootTurnID == s.TurnID {
+		if s.RootID == s.ThreadID && s.ParentThreadID == "" && s.SubagentKind == "" && (s.RootTurnID == "" || s.RootTurnID == s.TurnID) {
 			client["root_turn_id"], turn["root_turn_id"] = s.TurnID, s.TurnID
 		}
 		for k, v := range map[string]string{"parent_turn_id": s.ParentTurnID, "root_turn_id": s.RootTurnID} {

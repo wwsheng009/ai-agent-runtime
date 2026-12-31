@@ -47,6 +47,8 @@ type RemoteCompactRequest struct {
 	Provider           string
 	Model              string
 	History            []types.Message
+	Tools              []types.ToolDefinition
+	OmitTools          bool
 	KeepRecentMessages int
 	Phase              string
 	TriggerTokenLimit  int
@@ -152,13 +154,14 @@ func compactBody(config adapter.RequestConfig) map[string]interface{} {
 	return request
 }
 
-func (req RemoteCompactRequest) buildBody(model, scope string, identity adapter.CodexIdentityMetadata) (map[string]any, error) {
+func (req RemoteCompactRequest) buildBody(model, scope string, identity adapter.CodexIdentityMetadata, internalReplay bool) (map[string]any, error) {
 	key := strings.TrimSpace(req.PromptCacheKey)
 	if key == "" {
 		key = PromptCacheKeyForEpoch(req.SessionID, req.Session.Epoch)
 	}
 	config := codexRemoteCompactAdapterRequest(model, req.History, key, scope)
 	config.Identity = identity
+	config.StripCodexInternal = !internalReplay
 	if err := validateCodexRequest(&adapter.CodexAdapter{}, config); err != nil {
 		return nil, err
 	}

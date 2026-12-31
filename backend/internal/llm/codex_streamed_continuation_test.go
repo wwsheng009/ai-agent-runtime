@@ -54,6 +54,8 @@ func TestResponsesStreamedContinuation(t *testing.T) {
 				item["metadata"] = map[string]any{"turn_id": "server"}
 				item["internal_chat_message_metadata_passthrough"] = map[string]any{"turn_id": "server", "create_time": 123, "content_token_count": 2}
 			}
+			items[1]["encrypted_content"] = "private-output"
+			items[2]["encrypted_function_args"] = []any{"private-args"}
 			if mode == "changed_metadata" {
 				items[2]["metadata"].(map[string]any)["extension"] = "must match"
 			}
@@ -100,9 +102,20 @@ func TestResponsesStreamedContinuation(t *testing.T) {
 				Format: "openai_responses", Visibility: types.ReasoningVisibilityOpaque,
 				Metadata: map[string]any{"response_output_items": replay, "native_replay_scope": scope},
 			}).ToMap()
-			require.NoError(t, runSample(t.Context(), rt, "direct-stream", req))
+			ctx, attempt := WithRequestPrefixAttempt(t.Context(), RequestPrefix{}, "")
+			require.NoError(t, runSample(ctx, rt, "direct-stream", req))
+			stats := attempt.Snapshot().Codex
+			require.Equal(t, 5, stats.Items)
+			require.Equal(t, 1, stats.AssistantText)
+			require.Equal(t, 1, stats.Commentary)
+			require.Equal(t, 1, stats.Reasoning)
+			require.Equal(t, 1, stats.FunctionCalls)
+			require.Equal(t, 1, stats.ToolResults)
+			require.Positive(t, stats.WebSocketBytes)
 			require.Equal(t, [3]int{1, 2, 0}, server.Counts())
 			frame := server.Frames()[1].Body
+			require.Len(t, frame["input"], stats.WebSocketItems)
+			require.Equal(t, frame["previous_response_id"] != nil, stats.Incremental)
 			if mode == "empty" || mode == "complete" {
 				require.Equal(t, "first", frame["previous_response_id"])
 				require.Len(t, frame["input"], 1)
@@ -110,6 +123,13 @@ func TestResponsesStreamedContinuation(t *testing.T) {
 			} else {
 				require.NotContains(t, frame, "previous_response_id")
 				require.Len(t, frame["input"], 5)
+				full := decodeSliceOfMaps(frame["input"])
+				require.Equal(t, replay[0]["encrypted_content"], full[1]["encrypted_content"])
+				require.NotContains(t, full[2], "encrypted_content")
+				require.NotContains(t, full[3], "encrypted_function_args")
+				for _, item := range full {
+					require.NotContains(t, item, "internal_chat_message_metadata_passthrough")
+				}
 			}
 		})
 	}

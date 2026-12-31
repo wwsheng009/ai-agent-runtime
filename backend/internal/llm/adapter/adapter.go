@@ -13,6 +13,8 @@ type RequestConfig struct {
 	ProjectionError        error                 `json:"-"`
 	Identity               CodexIdentityMetadata `json:"-"`
 	UseResponsesLite       bool                  `json:"-"`
+	CodexCLIProfile        bool                  `json:"-"`
+	StripCodexInternal     bool                  `json:"-"`
 	Model                  string
 	Messages               []map[string]interface{} // 支持复杂消息格式（Function Call 等）
 	Stream                 bool
@@ -50,6 +52,8 @@ type StreamCallbacks struct {
 	// 只承载"模型已开始产出"的时序信号（首字时间打点），内容仍由适配器累积在
 	// 最终消息里；纯 tool-call 轮次没有文本/思考增量，缺了它首字时间就没法观测。
 	OnToolCall func()
+	// CodexRecovery belongs to one sampling loop, never to the shared adapter.
+	CodexRecovery *CodexRecovery
 }
 
 // EmitText 发出正文增量。

@@ -68,6 +68,15 @@ func marshalProtocolRequestBody(ctx context.Context, protocol string, body map[s
 		memory, _ = ctx.Value(projectMemoryKey{}).(*ProjectMemoryAttempt)
 		observePrefix, _ = ctx.Value(requestPrefixKey{}).(func(RequestPrefix))
 	}
+	if observePrefix != nil && strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+		record := observePrefix
+		observePrefix = func(snapshot RequestPrefix) {
+			if snapshot.field == "input" && len(snapshot.items) > 0 {
+				snapshot.Codex = measureCodexInput(body["input"], len(snapshot.items))
+			}
+			record(snapshot)
+		}
+	}
 	return marshalOrderedRequestBody(body, prefix, observe, memory, observePrefix)
 }
 
