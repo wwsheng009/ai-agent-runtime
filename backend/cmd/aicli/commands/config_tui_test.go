@@ -176,7 +176,13 @@ func TestConfigTUI_EditProviderCommonFields(t *testing.T) {
 }
 
 func TestConfigTUI_LoginProviderUsesProviderLoginTemplates(t *testing.T) {
+	oldInteractive := chatIsInteractiveTerminal
+	chatIsInteractiveTerminal = func() bool { return true }
+	t.Cleanup(func() { chatIsInteractiveTerminal = oldInteractive })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			t.Errorf("unexpected POST after default answer: %s", r.URL.Path)
+		}
 		if r.URL.Path != "/v1/models" {
 			// Allow best-effort site-detect probes without failing the models-focused test.
 			http.NotFound(w, r)
@@ -208,6 +214,7 @@ func TestConfigTUI_LoginProviderUsesProviderLoginTemplates(t *testing.T) {
 		"2",        // protocol openai
 		server.URL, // base url
 		"test-key", // api key
+		"",         // Enter skips potentially billable probes
 		"b",        // back providers
 		"q",
 		"",
@@ -216,6 +223,9 @@ func TestConfigTUI_LoginProviderUsesProviderLoginTemplates(t *testing.T) {
 
 	if err := runConfigTUI(input, &output, cfg); err != nil {
 		t.Fatalf("runConfigTUI: %v\noutput:\n%s", err, output.String())
+	}
+	if !strings.Contains(output.String(), "可能产生费用") || !strings.Contains(output.String(), "已跳过协议探测") {
+		t.Fatalf("missing confirmation or skip feedback: %s", output.String())
 	}
 	loaded, err := config.InitGlobalConfig(path)
 	if err != nil {

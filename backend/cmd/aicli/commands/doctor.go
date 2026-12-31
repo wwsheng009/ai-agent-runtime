@@ -24,6 +24,8 @@ type doctorProviderReport struct {
 	Protocol       string                     `json:"protocol"`
 	Model          string                     `json:"model"`
 	RequestedModel string                     `json:"requested_model,omitempty"`
+	ProviderSource string                     `json:"provider_source"`
+	ModelSource    string                     `json:"model_source"`
 	ModelMapped    bool                       `json:"model_mapped,omitempty"`
 	Endpoint       string                     `json:"endpoint"`
 	HasAPIKey      bool                       `json:"has_api_key"`
@@ -118,11 +120,14 @@ func NewDoctorCommand(getCfg func() *config.Config) *cobra.Command {
 		Use:   "provider",
 		Short: "对指定 provider 执行可复现调用矩阵",
 		Long: `对指定 provider 执行可复现调用矩阵，用于排查 401、超时、默认模型、tools/skills 暴露等问题。
+默认只执行三项无工具调用（直连、exec、chat），均为真实请求，可能产生费用。任一项失败，输出报告后非零退出。
+未指定目标时依次使用工作区偏好、聊天配置和服务商默认值，不猜测首项。
+--include-tool-chat 增加带工具的聊天；--include-yolo 增加免审批执行，可能修改本地文件。
 
 示例：
   aicli doctor provider
   aicli doctor provider --provider openai --model gpt-4.1
-  aicli doctor provider --provider local --include-yolo=false --json`,
+  aicli doctor provider --provider local --json`,
 		Run: func(cmd *cobra.Command, args []string) {
 			outputOptions, err := resolveStructuredOutputOptions(cmd, "text", "text", "json")
 			if err != nil {
@@ -149,17 +154,22 @@ func NewDoctorCommand(getCfg func() *config.Config) *cobra.Command {
 				exitCommandError("doctor provider", outputOptions.Format, err, details)
 			}
 			renderDoctorProviderReport(report, outputOptions)
+			for _, item := range report.Cases {
+				if !item.OK {
+					os.Exit(1)
+				}
+			}
 		},
 	}
-	providerCmd.Flags().StringP("provider", "p", "", "指定 provider 名称，留空使用默认 provider")
-	providerCmd.Flags().StringP("model", "m", "", "指定模型名称，留空使用 provider.default_model")
-	providerCmd.Flags().StringP("message", "M", "查看当前日期，只输出日期", "诊断请求的用户消息")
+	providerCmd.Flags().StringP("provider", "p", "", "指定 provider 名称，覆盖工作区偏好和默认配置")
+	providerCmd.Flags().StringP("model", "m", "", "指定模型名称，覆盖工作区偏好和默认配置")
+	providerCmd.Flags().StringP("message", "M", "只回复 OK", "诊断请求的用户消息")
 	providerCmd.Flags().String("request-timeout", "30s", "传给 exec/chat 的单次 LLM 请求超时")
 	providerCmd.Flags().Duration("timeout", 45*time.Second, "每个诊断用例的进程级超时")
 	providerCmd.Flags().String("output", "", "输出格式（text|json）")
 	providerCmd.Flags().Bool("json", false, "以 JSON 格式输出")
-	providerCmd.Flags().Bool("include-yolo", true, "包含 exec --yolo 用例，用于观察工具调用链")
-	providerCmd.Flags().Bool("include-tool-chat", true, "包含 chat 暴露 tools/skills 的用例")
+	providerCmd.Flags().Bool("include-yolo", false, "额外执行 exec --yolo，允许免审批工具调用")
+	providerCmd.Flags().Bool("include-tool-chat", false, "额外执行 chat 暴露 tools/skills 的用例")
 	cmd.AddCommand(providerCmd)
 	cmd.AddCommand(newDoctorBalanceCommand(getCfg))
 	cmd.AddCommand(newDoctorSearchCommand())
@@ -177,9 +187,9 @@ func runDoctorProvider(cfg *config.Config, opts doctorProviderOptions) (*doctorP
 		opts.RequestTimeout = "30s"
 	}
 	if strings.TrimSpace(opts.Message) == "" {
-		opts.Message = "查看当前日期，只输出日期"
+		opts.Message = "只回复 OK"
 	}
-	resolved, details, err := resolveProviderExecutionContext(cfg, opts.ProviderFlag, opts.ModelFlag)
+	resolved, details, err := resolveDiagnosticTarget(cfg, opts.ProviderFlag, opts.ModelFlag)
 	if err != nil {
 		return nil, details, err
 	}
@@ -199,6 +209,8 @@ func runDoctorProvider(cfg *config.Config, opts doctorProviderOptions) (*doctorP
 		Protocol:       resolved.Provider.GetProtocol(),
 		Model:          resolved.Model,
 		RequestedModel: resolved.RequestedModel,
+		ProviderSource: fmt.Sprint(details["provider_source"]),
+		ModelSource:    fmt.Sprint(details["model_source"]),
 		ModelMapped:    resolved.ModelMapped,
 		Endpoint:       endpoint,
 		HasAPIKey:      strings.TrimSpace(resolved.Provider.GetAPIKey()) != "",
@@ -208,7 +220,10 @@ func runDoctorProvider(cfg *config.Config, opts doctorProviderOptions) (*doctorP
 		StartedAt:      time.Now().Format(time.RFC3339Nano),
 	}
 
-	for _, spec := range doctorProviderCases(configPath, resolved.ProviderName, resolved.Model, opts) {
+	cases := doctorProviderCases(configPath, resolved.ProviderName, resolved.RequestedModel, opts)
+	fmt.Fprintf(os.Stderr, "%s / %s：%d 项诊断，重试可能增加请求和费用；工具聊天=%t，免审批执行=%t\n",
+		resolved.ProviderName, resolved.Model, len(cases), opts.IncludeToolChat, opts.IncludeYolo)
+	for _, spec := range cases {
 		report.Cases = append(report.Cases, runDoctorProviderCase(exe, spec, opts.Timeout))
 	}
 	report.FinishedAt = time.Now().Format(time.RFC3339Nano)

@@ -295,12 +295,13 @@ func (t *configTUI) loginProvider() error {
 		return err
 	}
 	result, err := runProviderLogin(providerLoginRequest{
-		Context:     context.Background(),
-		Config:      t.cfg,
-		ConfigPath:  t.cfg.ConfigFilePath,
-		SetDefault:  setDefault,
-		Interactive: true,
-		Prompter:    configTUILoginPrompter{tui: t},
+		Context:        context.Background(),
+		Config:         t.cfg,
+		ConfigPath:     t.cfg.ConfigFilePath,
+		SetDefault:     setDefault,
+		Interactive:    true,
+		SkipModelProbe: !chatIsInteractiveTerminal(),
+		Prompter:       configTUILoginPrompter{tui: t},
 	})
 	if err != nil {
 		return err

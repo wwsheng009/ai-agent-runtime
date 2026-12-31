@@ -1,6 +1,10 @@
 package commands
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +13,51 @@ import (
 
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 )
+
+func TestDirectDiagnosticTimeoutCoversResponseBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+		}
+	}))
+	defer server.Close()
+	cfg := &config.Config{}
+	cfg.Providers.Items = map[string]config.Provider{
+		"local": {Enabled: true, Protocol: "openai", BaseURL: server.URL, DefaultModel: "local-model", APIKey: "local-placeholder"},
+	}
+	_, _, err := runTestCommand(cfg, "local", "", testCommandOptions{Message: "test", TimeoutSec: 1})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected body read deadline, got %v", err)
+	}
+}
+
+func TestDoctorProviderOptionalModes(t *testing.T) {
+	for _, toolChat := range []bool{false, true} {
+		for _, yolo := range []bool{false, true} {
+			cases := doctorProviderCases("", "local", "test", doctorProviderOptions{
+				IncludeToolChat: toolChat, IncludeYolo: yolo,
+			})
+			names := make([]string, 0, len(cases))
+			for _, c := range cases {
+				names = append(names, c.Name)
+			}
+			want := 3
+			if toolChat {
+				want++
+			}
+			if yolo {
+				want++
+			}
+			if len(names) != want || containsDoctorString(names, "chat-with-tools") != toolChat ||
+				containsDoctorString(names, "exec-yolo") != yolo {
+				t.Fatalf("toolChat=%t yolo=%t: %v", toolChat, yolo, names)
+			}
+		}
+	}
+}
 
 func TestDoctorProviderCasesUseExplicitConfigAndModes(t *testing.T) {
 	opts := doctorProviderOptions{

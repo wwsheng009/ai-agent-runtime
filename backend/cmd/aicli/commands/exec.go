@@ -20,11 +20,13 @@ func NewExecCommand(getCfg func() *config.Config) *cobra.Command {
   aicli exec resume [SESSION_ID] [PROMPT]
   aicli exec review [--uncommitted|--base|--commit] [指令]
 
-使用前请先完成 provider 登录（aicli login）并可用 aicli doctor provider 做连通性检查。
+用 aicli login --set-default 设置默认服务商，或显式传入 --provider 和 --model。
+未确定目标时非零退出，不会自动选择首个服务商。aicli doctor provider 会发起真实请求，可能产生费用。
+普通文本任务默认不向模型提供工具，也不执行工具。可用 --disable-tools 明确禁用，或用 --enable-tools 按权限策略启用。
 输出契约、退出码与 CI 示例见 docs/aicli/exec.md；排错见 docs/aicli/faq.md。`,
-		Example: `  aicli exec "解释这段代码的作用"
+		Example: `  aicli exec "解释什么是幂等性"
   cat main.go | aicli exec -p "分析代码质量"
-  aicli exec --provider openai --model gpt-4.1 "生成变更摘要"
+  git diff --stat | aicli exec --provider openai --model gpt-4.1 -p "概括变更范围"
   aicli exec --json "创建一个 Hello World 程序"
   aicli exec resume --last
   aicli exec review --uncommitted`,

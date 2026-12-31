@@ -682,6 +682,8 @@ func chatProviderRefreshFlagCandidates() []chatSlashCompletionCandidate {
 	return []chatSlashCompletionCandidate{
 		{Command: "--all", Summary: "刷新配置中的全部 provider", Group: group},
 		{Command: "--dry-run", Summary: "只预览变更，不写配置", Group: group},
+		{Command: "--skip-model-probe", Summary: "跳过新模型协议探测", Group: group},
+		{Command: "--probe-models", Summary: "同意探测新模型协议（可能计费）", Group: group},
 		{Command: "--models-path", Summary: "覆盖 models 端点路径（可选）", Group: group, AcceptsArgs: true},
 		{Command: "--timeout", Summary: "单次请求超时秒数（可选）", Group: group, AcceptsArgs: true},
 	}
@@ -758,6 +760,8 @@ func completeLoginSlashArgs(session *ChatSession, argsText string, cursor int) [
 		{Command: "--model-cards", Summary: "额外模型卡片 catalog 文件", Group: string(chatSlashCommandGroupModel), AcceptsArgs: true},
 		{Command: "--set-default", Summary: "设为默认 provider", Group: string(chatSlashCommandGroupModel)},
 		{Command: "--dry-run", Summary: "只校验不写配置", Group: string(chatSlashCommandGroupModel)},
+		{Command: "--skip-model-probe", Summary: "跳过协议探测", Group: string(chatSlashCommandGroupModel)},
+		{Command: "--probe-models", Summary: "同意探测模型协议（可能计费）", Group: string(chatSlashCommandGroupModel)},
 		{Command: "--switch", Summary: "登录后切换当前会话", Group: string(chatSlashCommandGroupModel)},
 		{Command: "--no-model-cards", Summary: "禁用模型卡片补齐", Group: string(chatSlashCommandGroupModel)},
 		{Command: "--model-cards-strict", Summary: "模型卡片错误时中止登录", Group: string(chatSlashCommandGroupModel)},

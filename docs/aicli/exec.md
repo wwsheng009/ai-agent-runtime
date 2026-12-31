@@ -41,7 +41,7 @@
 ### 发送单条提示词
 
 ```bash
-aicli exec "解释这个仓库的启动流程"
+aicli exec "解释什么是幂等性"
 ```
 
 默认 stdout 只输出最终 assistant 文本。配置摘要、warning、debug 日志应走 stderr。
@@ -63,14 +63,18 @@ cat main.go | aicli exec -p "分析这段代码的风险"
 ### 指定 provider 和 model
 
 ```bash
-aicli exec --provider nvidia --model gpt-4.1 "生成变更摘要"
+git diff --stat | aicli exec --provider openai --model gpt-4.1 -p "概括变更范围"
 ```
 
 短参数：
 
 ```bash
-aicli exec -P nvidia -m gpt-4.1 "生成变更摘要"
+git diff --stat | aicli exec -P openai -m gpt-4.1 -p "概括变更范围"
 ```
+
+把示例中的服务商和模型换成你有权使用的目标。`exec` 优先使用显式参数，其次是恢复的会话（如适用）、工作区偏好、`aicli.chat` 偏好，最后才是配置中的默认服务商及其默认模型。
+
+**旧脚本迁移**：不再按列表顺序猜测服务商。即便只启用了一项，未确定目标时也会非零退出，不发模型请求。可在脚本里同时指定 `--provider`、`--model`，或登录时用 `--set-default` 设置默认服务商。`aicli doctor provider` 使用相同的非交互目标选择规则；默认做三项无工具的真实调用，可能计费。[诊断结果和退出码](./faq.md#9-doctor-相关怎么用)
 
 ### 使用 profile 或 agent
 
@@ -83,8 +87,8 @@ aicli exec --agent explore --enable-tools "Locate the subagent_spawn entrypoint"
 
 说明：
 
-- 纯文本 `aicli exec "…"` 默认常关闭 tools/skills（headless 安全默认），**不是** skills 未安装。
-- 需要工具时：`--enable-tools`、`--yolo`、非 default `--permission-mode`，或带 `--profile` / `--agent`。
+- 纯文本 `aicli exec "…"` 默认关闭工具和技能。要分析本地内容，可以通过 stdin 提供输入。
+- 需要工具时用 `--enable-tools`，仍受权限策略约束。指定 `--profile`、`--agent` 或非默认权限模式时，不要依赖纯文本任务的默认值。
 - 角色定义与 agents 三层见 [`agents.md`](./agents.md)。
 
 `exec` 会复用 `chat` 的 profile/agent 解析逻辑，因此 profile 中的 system prompt、runtime config、tool policy、skills 目录等会继续生效。
@@ -473,6 +477,8 @@ aicli exec --approval-reuse session_readonly_shell "运行只读检查"
 | `team_readonly_shell` | team 范围内复用只读 shell 审批 |
 
 ### 禁用工具
+
+`--disable-tools` 不仅阻止本地执行，也不在模型请求中提供工具定义或选择字段（如 `tools`、`tool_choice`）。普通无工具的 `exec` 也如此。不要与 `--enable-tools` 同时使用。
 
 ```bash
 aicli exec --disable-tools "只用模型回答，不暴露工具"

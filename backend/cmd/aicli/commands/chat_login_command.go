@@ -27,6 +27,7 @@ type chatLoginCommandRequest struct {
 	Switch            bool
 	NoModelCards      bool
 	ModelCardsStrict  bool
+	ProbeModels       bool
 	SkipModelProbe    bool
 	TimeoutSec        int
 	OAuthTimeout      int
@@ -47,6 +48,13 @@ func chatSessionOperationContext(session *ChatSession) context.Context {
 		return session.cancelCtx
 	}
 	return context.Background()
+}
+
+// --script keeps the chat session interactive even on a real terminal. Never
+// wait for a reply or treat scripted input as consent for paid requests.
+func chatCanPromptModelProbe(session *ChatSession) bool {
+	return chatHostSessionInteractive(session) && session.ScriptedInput == nil &&
+		(chatSessionSurfaceUsable(session) || chatIsInteractiveTerminal())
 }
 
 func handleLoginCommand(session *ChatSession, command string, noInteractive bool) bool {
@@ -90,7 +98,7 @@ func handleLoginCommand(session *ChatSession, command string, noInteractive bool
 		DefaultModel:         parsed.DefaultModel,
 		SetDefault:           parsed.SetDefault,
 		DryRun:               parsed.DryRun,
-		Interactive:          !noInteractive,
+		Interactive:          !noInteractive && chatHostSessionInteractive(session),
 		Timeout:              timeout,
 		AuthRef:              parsed.AuthRef,
 		OAuthIssuer:          parsed.OAuthIssuer,
@@ -99,7 +107,8 @@ func handleLoginCommand(session *ChatSession, command string, noInteractive bool
 		ModelCardCatalogPath: parsed.ModelCardsPath,
 		DisableModelCards:    parsed.NoModelCards,
 		ModelCardsStrict:     parsed.ModelCardsStrict,
-		SkipModelProbe:       parsed.SkipModelProbe,
+		ProbeModels:          parsed.ProbeModels,
+		SkipModelProbe:       parsed.SkipModelProbe || (!parsed.ProbeModels && !chatCanPromptModelProbe(session)),
 		SiteType:             parsed.SiteType,
 		SkipSiteDetect:       parsed.SkipSiteDetect,
 		SkipAccount:          parsed.SkipAccount,
@@ -309,6 +318,8 @@ func parseChatLoginCommandRequest(command string) (chatLoginCommandRequest, erro
 			req.NoModelCards = true
 		case token == "--model-cards-strict":
 			req.ModelCardsStrict = true
+		case token == "--probe-models":
+			req.ProbeModels = true
 		case token == "--skip-model-probe":
 			req.SkipModelProbe = true
 		default:
@@ -322,7 +333,7 @@ func parseChatLoginCommandRequest(command string) (chatLoginCommandRequest, erro
 			return req, fmt.Errorf("无法解析 /login 参数: %s", token)
 		}
 	}
-	return req, nil
+	return req, validateModelProbeFlags(req.ProbeModels, req.SkipModelProbe)
 }
 
 func consumeChatLoginValue(tokens []string, index int) (string, int, error) {

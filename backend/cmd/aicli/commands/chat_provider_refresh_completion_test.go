@@ -24,7 +24,7 @@ func TestProviderRefreshArgumentDomain(t *testing.T) {
 		{
 			name:     "第一个取值位给 provider 名与 refresh flag",
 			argsText: "refresh ",
-			want:     []string{"anthropic", "openai", "--all", "--dry-run", "--models-path", "--timeout"},
+			want:     []string{"anthropic", "openai", "--all", "--dry-run", "--skip-model-probe", "--probe-models", "--models-path", "--timeout"},
 		},
 		{
 			name:     "按前缀过滤 provider",
@@ -39,7 +39,7 @@ func TestProviderRefreshArgumentDomain(t *testing.T) {
 		{
 			name:     "第二个取值位输入 flag 前缀只给 refresh flag",
 			argsText: "refresh openai --",
-			want:     []string{"--all", "--dry-run", "--models-path", "--timeout"},
+			want:     []string{"--all", "--dry-run", "--skip-model-probe", "--probe-models", "--models-path", "--timeout"},
 		},
 		{
 			name:     "provider 之后的空位不再弹候选",

@@ -46,6 +46,9 @@ func TestExecuteStructuredLoginCommandNilSession(t *testing.T) {
 func TestBuildChatLoginResultDocumentCoversKeyFields(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	result := &providerLoginResult{
+		ConfigWritten:   true,
+		ListVerified:    true,
+		CallStatus:      "unverified",
 		ProviderName:    "alpha",
 		Protocol:        "openai",
 		LoginProtocol:   "openai",
@@ -59,7 +62,7 @@ func TestBuildChatLoginResultDocumentCoversKeyFields(t *testing.T) {
 	}
 	doc := buildChatLoginResultDocument(result)
 	text := strings.TrimSpace(ui.RenderDocumentPlain(doc))
-	for _, want := range []string{"Provider 登录成功", "Provider:", "alpha", "Protocol:", "openai", "Auth mode:", "api_key", "API key:", "Base URL:", "Default model:", "gpt-test", "Config:", "/tmp/aicli.yaml"} {
+	for _, want := range []string{"模型列表已读取，调用未验证，配置已写入", "Provider:", "alpha", "Protocol:", "openai", "Auth mode:", "api_key", "API key:", "Base URL:", "Default model:", "gpt-test", "Config:", "/tmp/aicli.yaml"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("login result document missing %q, got:\n%s", want, text)
 		}

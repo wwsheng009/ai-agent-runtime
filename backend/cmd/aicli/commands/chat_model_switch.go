@@ -59,6 +59,9 @@ func handleProviderCommand(session *ChatSession, command string, noInteractive b
 	// 直写点收敛在 handleLegacyProviderRefreshCommand 内（本文件的直写点计数被
 	// chat_command_result_test.go 冻结，不在此处新增 fmt.Print）。
 	if refreshRequest, ok, refreshErr := parseChatProviderRefreshCommand(command); ok {
+		if noInteractive && !refreshRequest.ProbeModels {
+			refreshRequest.SkipModelProbe = true
+		}
 		return handleLegacyProviderRefreshCommand(session, refreshRequest, refreshErr)
 	}
 

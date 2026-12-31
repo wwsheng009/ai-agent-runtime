@@ -294,7 +294,7 @@ func TestBootstrapChatSession_DoesNotPersistStartupPreferencesOnFailure(t *testi
 	}
 
 	opts := &chatCommandOptions{
-		InputReader: bufio.NewReader(strings.NewReader("1\n1\n1\n")),
+		InputReader: bufio.NewReader(strings.NewReader("alpha\n1\n1\n")),
 	}
 
 	runtimeState, _, err := prepareChatRuntimeState(cfg, opts, nil)

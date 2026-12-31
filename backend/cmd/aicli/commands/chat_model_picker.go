@@ -7,6 +7,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/providerops"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -159,7 +160,7 @@ func openChatModelPicker(session *ChatSession, request ModelPickerRequest) {
 						// 与添加/删除同构：刷新把新清单写回配置文件并同步会话，然后
 						// 重开列表，让新模型出现在原位（刷新行仍在首行）。回执同时挂
 						// 到 header 与刷新行 preview 上，副屏里立刻可见。
-						result, receipt := refreshChatPickerProviderModelsWithReceipt(session, providerName)
+						result, receipt := refreshChatPickerProviderModelsWithReceipt(session, providerName, pickerModelProbePrompt(session, lease))
 						_ = renderChatCommandResult(session, result, false)
 						stageSummary, stageDetail = receipt.Summary, receipt.Detail
 						if reloadedCtx, _, reloadErr := resolveModelCommandExecutionContext(session, providerName, ""); reloadErr == nil {
@@ -461,6 +462,26 @@ func chatModelRemovalGuard(provider config.Provider, currentModel, target string
 		}
 	}
 	return fmt.Errorf("模型 %s 不在 provider 的受管模型列表（supported_models）中，无法删除", target)
+}
+
+// The model picker already owns stdin. Reuse its lease instead of opening a
+// nested picker or routing a prompt through the hidden chat composer.
+func pickerModelProbePrompt(session *ChatSession, lease ui.ScreenLease) providerops.ProbeConfirmation {
+	if !chatCanPromptModelProbe(session) {
+		return nil
+	}
+	return func(provider string, models, requests int) (bool, error) {
+		picked, err := chatPickerStageResult(chatSessionOperationContext(session), session, lease, ui.FullScreenListOptions{
+			Title:        "探测新模型协议？可能产生费用",
+			Subtitle:     fmt.Sprintf("%s · %d 个新模型 · %d 次补全请求", provider, models, requests),
+			ConfirmLabel: "确认选择",
+			Items: []ui.FullScreenListItem{
+				{Title: "跳过探测（默认，未验证的新模型不加入列表）", SearchText: "no skip 跳过"},
+				{Title: "同意发送补全请求（可能产生费用）", SearchText: "yes probe 同意"},
+			},
+		})
+		return err == nil && !picked.Cancelled && picked.Index == 1, err
+	}
 }
 
 // confirmChatModelDeletion asks for explicit confirmation on the alternate

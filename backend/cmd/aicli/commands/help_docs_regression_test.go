@@ -37,6 +37,11 @@ func TestLoginCommandHelpMentionsOnboardingAndDocs(t *testing.T) {
 		"/login",
 		"docs/aicli/faq.md",
 		"--set-default",
+		"--dry-run",
+		"可能产生费用",
+		"--probe-models",
+		"--yes",
+		"--skip-model-probe",
 		"codex-oauth",
 	} {
 		if !strings.Contains(text, want) {
@@ -77,7 +82,11 @@ func TestDoctorCommandHelpMentionsProviderMatrixAndDocs(t *testing.T) {
 	providerText := providerCmd.Long + "\n" + providerCmd.Example
 	for _, want := range []string{
 		"aicli doctor provider",
-		"--include-yolo=false",
+		"默认只执行三项无工具调用",
+		"--include-tool-chat",
+		"--include-yolo",
+		"免审批",
+		"非零退出",
 		"--json",
 	} {
 		if !strings.Contains(providerText, want) {
@@ -110,7 +119,12 @@ func TestExecCommandHelpMentionsHeadlessPathAndDocs(t *testing.T) {
 	for _, want := range []string{
 		"aicli exec resume",
 		"aicli exec review",
-		"aicli login",
+		"aicli login --set-default",
+		"--provider",
+		"--model",
+		"非零退出",
+		"--disable-tools",
+		"--enable-tools",
 		"aicli doctor provider",
 		"docs/aicli/exec.md",
 		"docs/aicli/faq.md",

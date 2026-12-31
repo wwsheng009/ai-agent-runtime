@@ -51,13 +51,24 @@ type ClassificationProbeResult struct {
 // 实际请求结果是协议支持的唯一强证据；模型卡只用于跳过图片模型、决定是否
 // 补充测试 gemini，以及在探测无法定性时作为回退提示。
 func ProbeModelsForClassification(req ClassificationProbeRequest) ClassificationProbeResult {
+	result, _ := ProbeModelsForClassificationWithConfirmation(req, nil)
+	return result
+}
+
+// ProbeConfirmation is called once per non-empty batch, after filtering and
+// capping the targets but before starting any completion requests.
+type ProbeConfirmation func(provider string, models, requests int) (bool, error)
+
+// ProbeModelsForClassificationWithConfirmation allows the caller to decline
+// the entire batch (nil evidence). A nil callback means already authorized.
+func ProbeModelsForClassificationWithConfirmation(req ClassificationProbeRequest, confirm ProbeConfirmation) (ClassificationProbeResult, error) {
 	result := ClassificationProbeResult{Evidence: make(map[string]ProtocolEvidence)}
 	ctx := req.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return result
+		return result, err
 	}
 
 	currentRuntime := RuntimeProtocolForLoginProtocol(req.CurrentLoginProtocol)
@@ -138,12 +149,23 @@ func ProbeModelsForClassification(req ClassificationProbeRequest) Classification
 	}
 
 	targets := make([]ModelProbeTarget, 0, len(candidates))
+	requests := 0
 	for _, item := range candidates {
 		targets = append(targets, ModelProbeTarget{Model: item.model, Protocols: item.protocols})
+		requests += len(item.protocols)
 		result.ProbedModelIDs = append(result.ProbedModelIDs, item.model)
 	}
 	if len(targets) == 0 {
-		return result
+		return result, nil
+	}
+	if confirm != nil {
+		ok, err := confirm(req.ProviderName, len(targets), requests)
+		if err != nil || !ok {
+			return ClassificationProbeResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return ClassificationProbeResult{}, err
+		}
 	}
 
 	budget := req.Budget
@@ -183,7 +205,7 @@ func ProbeModelsForClassification(req ClassificationProbeRequest) Classification
 			))
 		}
 	}
-	return result
+	return result, nil
 }
 
 func classificationModelIsImage(ctx modelcard.Context, catalog *modelcard.Catalog, modelID string) bool {

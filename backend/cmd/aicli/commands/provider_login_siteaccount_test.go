@@ -56,7 +56,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncSuccess(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "sub2",
 		LoginProtocol:     "openai",
@@ -130,7 +130,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncBestEffortOnUsageFailure(t *testing.
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "sub2_soft",
 		LoginProtocol:     "openai",
@@ -184,7 +184,7 @@ func TestRunProviderLogin_Sub2APIAccountSyncRequireAccountFails(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	_, err := runProviderLogin(providerLoginRequest{
+	_, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "sub2_strict",
 		LoginProtocol:     "openai",
@@ -249,7 +249,7 @@ func TestRunProviderLogin_DetectsSub2APIFromStatusAndSyncsAccount(t *testing.T) 
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "sub2_auto",
 		LoginProtocol:     "openai",
@@ -324,7 +324,7 @@ func TestRunProviderLogin_NewAPIAccountSyncSuccess(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "newapi",
 		LoginProtocol:     "openai",
@@ -427,7 +427,7 @@ func TestRunProviderLogin_NewAPIAccountSyncSkippedWithoutToken(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "newapi_soft",
 		LoginProtocol:     "openai",
@@ -487,7 +487,7 @@ func TestRunProviderLogin_NewAPIAccountSyncRequireAccountFails(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	_, err := runProviderLogin(providerLoginRequest{
+	_, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "newapi_strict",
 		LoginProtocol:     "openai",

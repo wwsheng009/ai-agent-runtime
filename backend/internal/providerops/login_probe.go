@@ -27,6 +27,7 @@ type LoginProbeRequest struct {
 	Catalog       *modelcard.Catalog
 	DefaultModel  string
 	Timeout       time.Duration
+	Confirm       ProbeConfirmation
 }
 
 type LoginProbeResult struct {
@@ -72,7 +73,7 @@ func ProbeLoginModels(ctx context.Context, req LoginProbeRequest) (LoginProbeRes
 	if req.Timeout > 0 && req.Timeout < budget {
 		budget = req.Timeout
 	}
-	probed := ProbeModelsForClassification(ClassificationProbeRequest{
+	probed, err := ProbeModelsForClassificationWithConfirmation(ClassificationProbeRequest{
 		Context:              ctx,
 		Config:               req.Config,
 		ProviderName:         req.ProviderName,
@@ -85,11 +86,18 @@ func ProbeLoginModels(ctx context.Context, req LoginProbeRequest) (LoginProbeRes
 		Budget:               budget,
 		RequestTimeout:       min(loginProbeTimeout, budget),
 		MaxConcurrency:       ClassificationProbeDefaultConcurrency,
-	})
+	}, req.Confirm)
+	if err != nil {
+		return result, err
+	}
 	// An explicit caller cancellation must stop login before credentials/config
 	// are saved. Our own bounded discovery timeout is merely inconclusive.
 	if err := ctx.Err(); err != nil {
 		return result, err
+	}
+	if probed.Evidence == nil {
+		// Declining must be identical to skipping, including --no-model-cards.
+		return LoginProbeResult{Catalog: req.Catalog, Models: req.Models}, nil
 	}
 	result.Probes = probed.Matrix
 	result.Evidence = probed.Evidence

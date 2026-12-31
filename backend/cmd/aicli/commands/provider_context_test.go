@@ -11,6 +11,70 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 )
 
+func TestDiagnosticTargetMatchesHeadlessStartup(t *testing.T) {
+	isolateWorkspacePrefsForTest(t)
+	cfg := &config.Config{}
+	type selection struct {
+		provider, requested, model  string
+		providerSource, modelSource chatPreferenceSource
+	}
+	check := func(name, provider, model string, want *selection) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			target, details, diagErr := resolveDiagnosticTarget(cfg, provider, model)
+			startup, _, execErr := prepareChatRuntimeState(cfg, &chatCommandOptions{
+				ProviderFlag: provider, ModelFlag: model, Headless: true, NoInteractive: true,
+			}, nil)
+			if want == nil {
+				if diagErr == nil || execErr == nil || target != nil || startup != nil {
+					t.Fatalf("expected both to reject: doctor=%v exec=%v", diagErr, execErr)
+				}
+				return
+			}
+			if diagErr != nil || execErr != nil {
+				t.Fatalf("doctor=%v exec=%v", diagErr, execErr)
+			}
+			if target.ProviderName != want.provider || target.RequestedModel != want.requested || target.Model != want.model ||
+				details["provider_source"] != want.providerSource || details["model_source"] != want.modelSource {
+				t.Fatalf("unexpected diagnostic target: %v", details)
+			}
+			if startup.providerName != want.provider || startup.requestedModel != want.requested || startup.modelName != want.model ||
+				startup.providerSource != want.providerSource || startup.modelSource != want.modelSource {
+				t.Fatalf("exec: %s (%s) %s -> %s (%s)", startup.providerName, startup.providerSource,
+					startup.requestedModel, startup.modelName, startup.modelSource)
+			}
+		})
+	}
+
+	check("empty", "", "", nil)
+	cfg.Providers.Items = map[string]config.Provider{
+		"alpha": {Enabled: true, Protocol: "openai"},
+	}
+	check("no model selected", "alpha", "", nil)
+	cfg.Providers.Items["alpha"] = config.Provider{Enabled: true, Protocol: "openai", DefaultModel: "alpha-default"}
+	check("single without default", "", "", nil)
+	cfg.Providers.Items["beta"] = config.Provider{
+		Enabled: true, Protocol: "openai", DefaultModel: "beta-default",
+		ModelMappings: map[string]string{"alias": "wire", "wire": "double-mapped"},
+	}
+	check("multiple without default", "", "", nil)
+	cfg.Providers.DefaultProvider = "beta"
+	check("provider default", "", "", &selection{"beta", "beta-default", "beta-default", "default", "default"})
+	cfg.AICLI = &config.AICLIConfig{Chat: &config.AICLIChatConfig{DefaultProvider: "alpha", DefaultModel: "global"}}
+	check("chat preference", "", "", &selection{"alpha", "global", "global", "config", "config"})
+	if err := config.SaveWorkspaceChatPreferences(config.AICLIChatPreferenceUpdate{
+		DefaultProvider: stringValuePtr("beta"), DefaultModel: stringValuePtr("alias"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("workspace alias", "", "", &selection{"beta", "alias", "wire", "workspace", "workspace"})
+	check("different provider", "alpha", "", &selection{"alpha", "global", "global", "flag", "config"})
+	check("explicit alias", "beta", "alias", &selection{"beta", "alias", "wire", "flag", "flag"})
+	cfg.Providers.Items["disabled"] = config.Provider{DefaultModel: "off"}
+	check("disabled", "disabled", "", nil)
+	check("unknown", "missing", "", nil)
+}
+
 func TestResolveProviderExecutionContext(t *testing.T) {
 	cfg := &config.Config{
 		Providers: config.ProvidersConfig{

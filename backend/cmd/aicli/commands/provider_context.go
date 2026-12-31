@@ -82,6 +82,21 @@ func resolveProviderExecutionContext(cfg *config.Config, providerFlag, modelFlag
 	return resolveProviderContextWithModel(cfg, providerFlag, modelFlag, false)
 }
 
+// Diagnostics use the same preference chain as headless chat/exec. Pass the
+// original alias, not its expansion, to child commands.
+func resolveDiagnosticTarget(cfg *config.Config, providerFlag, modelFlag string) (*providerExecutionContext, map[string]interface{}, error) {
+	opts := &chatCommandOptions{ProviderFlag: providerFlag, ModelFlag: modelFlag, Headless: true, NoInteractive: true}
+	name, source := resolveChatProviderChoice(cfg, opts, nil)
+	provider, details, err := resolveProviderContextAllowMissingModel(cfg, name)
+	if err != nil {
+		return nil, details, err
+	}
+	model, modelSource := resolveChatModelChoice(cfg, provider.Provider, source, opts, nil)
+	target, details, err := resolveProviderExecutionContext(cfg, name, model)
+	details["provider_source"], details["model_source"] = source, modelSource
+	return target, details, err
+}
+
 // resolveProviderContextAllowMissingModel is the chat-bootstrap variant of
 // resolveProviderExecutionContext: the provider must exist and be enabled,
 // but an absent model is tolerated. The chat path resolves the model from
@@ -103,7 +118,13 @@ func resolveProviderContextWithModel(cfg *config.Config, providerFlag, modelFlag
 		providerName = cfg.Providers.DefaultProvider
 	}
 	if providerName == "" {
-		return nil, details, fmt.Errorf("no provider specified and no default provider configured")
+		names := listEnabledProviderNames(cfg)
+		details["available_providers"] = names
+		hint := ""
+		if len(names) > 0 {
+			hint = " (available: " + strings.Join(names, ", ") + ")"
+		}
+		return nil, details, fmt.Errorf("no provider specified and no default provider configured; use --provider or login --set-default%s", hint)
 	}
 	details["provider"] = providerName
 
@@ -124,7 +145,7 @@ func resolveProviderContextWithModel(cfg *config.Config, providerFlag, modelFlag
 		modelName = provider.DefaultModel
 	}
 	if modelName == "" && !allowMissingModel {
-		return nil, details, fmt.Errorf("no model specified and no default model configured for provider '%s'", providerName)
+		return nil, details, fmt.Errorf("no model specified and no default model configured for provider '%s'; use --model", providerName)
 	}
 	requestedModel := modelName
 	mappedModel := config.ApplyModelMapping(&provider, modelName)

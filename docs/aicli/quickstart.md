@@ -16,15 +16,16 @@
 |---|---|---|---|
 | 0. 安装 | 安装脚本 / Release / `make install-aicli` | 得到可执行的 `aicli` | `aicli version` 打印版本号 |
 | 1. 初始化配置 | `aicli init --global` | 写入用户级 `~/.aicli/config.yaml` | `aicli config` 能读到配置路径 |
-| 2. 登录 provider | `aicli login ... --set-default`（见下） | 校验 models endpoint 并写回凭证/默认 provider | `aicli provider list` 可见该 provider；`aicli doctor provider` 不报致命错误 |
+| 2. 登录 provider | `aicli login ... --set-default`（见下） | 选择默认服务商，保存配置 | 核对“配置已写入”；跳过探测时显示“调用未验证”，不影响保存 |
 | 3. 开始使用 | `aicli` | 进入默认交互式 chat | 模型能回复；`/model status` 显示当前 provider/model |
 
-可选加固检查：
+查看配置不调用模型。需要实际诊断时，按需选择一个 `doctor provider` 示例；每次默认做三项真实调用，可能计费：
 
 ```bash
-aicli doctor provider
-aicli doctor provider --provider openai --model gpt-4.1
 aicli config --models
+aicli doctor provider
+# 或指定你有权限使用的模型
+aicli doctor provider --provider openai --model gpt-4.1
 ```
 
 失败时优先看 [faq.md](./faq.md)（空 providers、login models 校验、HTTP 401、Windows PATH）。
@@ -102,11 +103,14 @@ aicli config
 
 ### 最小示例（OpenAI 兼容 API Key）
 
-建议 API key 走环境变量，避免写进 shell 历史：
+API key 登录先拉取模型列表，**默认不发送补全请求**。交互时会提示本次探测的模型数、请求数和计费风险。输入 `y` 或 `yes` 才探测；直接回车跳过，仍可保存配置。
+
+- `--probe-models`：明确同意本次探测，不再询问。即使使用 `--dry-run`，补全请求也可能计费。
+- `--skip-model-probe`：不询问，直接跳过探测。非交互、JSON 输出和 `--yes` 默认也跳过，除非指定 `--probe-models`。
+
+交互使用可省略 `--api-key`，按提示输入；脚本可引用预先设置的环境变量：
 
 ```bash
-export OPENAI_API_KEY=sk-...
-
 aicli login \
   --provider openai \
   --protocol openai \
@@ -118,7 +122,6 @@ aicli login \
 **Windows PowerShell**
 
 ```powershell
-$env:OPENAI_API_KEY = 'sk-...'
 aicli login `
   --provider openai `
   --protocol openai `
@@ -127,18 +130,17 @@ aicli login `
   --set-default
 ```
 
-登录会校验 models endpoint，并把凭证写回配置。
+“模型列表已读取”“默认模型调用已验证”“配置已写入”分别表示三件事。显示“调用未验证”时，不能据此判断模型可用。默认模型在选定协议上探测失败时，登录会返回非零退出码且不覆盖配置。
 
 **成功信号**
 
 ```bash
 aicli provider list
-aicli doctor provider
-# 可选：指定模型再探活
+# 可选：要检查实际调用时，明确指定目标
 aicli doctor provider --provider openai --model gpt-4.1
 ```
 
-能看到 provider，且 doctor 不报致命错误即可。
+`provider list` 确认已登记；`doctor provider` 的直连、脚本和聊天三项都通过才返回 0。默认不调用工具。
 
 ### 其他常见场景
 
@@ -232,14 +234,15 @@ aicli --prompt "总结这个仓库的目录结构，并指出入口命令"
 aicli chat --no-interactive --prompt "用 bullet 总结当前目录 README 的要点"
 
 # 3) Headless / CI 风格
-aicli exec "解释 backend/cmd/aicli 的职责"
+git diff --stat | aicli exec -p "根据下列统计概括变更范围"
 ```
 
-## 6. 卡住了？先跑这三连
+## 6. 卡住了？先确认目标
 
 ```bash
 aicli config
-aicli doctor provider
+aicli config --models
+# 确认目标后再发真实请求
 aicli doctor provider --provider openai --model gpt-4.1
 ```
 

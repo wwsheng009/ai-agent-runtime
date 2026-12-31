@@ -195,7 +195,7 @@ func executeStructuredLoginCommand(session *ChatSession, command string) (Comman
 		DefaultModel:         parsed.DefaultModel,
 		SetDefault:           parsed.SetDefault,
 		DryRun:               parsed.DryRun,
-		Interactive:          true,
+		Interactive:          chatHostSessionInteractive(session),
 		Timeout:              timeout,
 		AuthRef:              parsed.AuthRef,
 		OAuthIssuer:          parsed.OAuthIssuer,
@@ -204,7 +204,8 @@ func executeStructuredLoginCommand(session *ChatSession, command string) (Comman
 		ModelCardCatalogPath: parsed.ModelCardsPath,
 		DisableModelCards:    parsed.NoModelCards,
 		ModelCardsStrict:     parsed.ModelCardsStrict,
-		SkipModelProbe:       parsed.SkipModelProbe,
+		ProbeModels:          parsed.ProbeModels,
+		SkipModelProbe:       parsed.SkipModelProbe || (!parsed.ProbeModels && !chatCanPromptModelProbe(session)),
 		SiteType:             parsed.SiteType,
 		SkipSiteDetect:       parsed.SkipSiteDetect,
 		SkipAccount:          parsed.SkipAccount,
@@ -234,7 +235,7 @@ func executeStructuredLoginCommand(session *ChatSession, command string) (Comman
 // buildChatLoginResultDocument is the terminal-neutral projection of the legacy
 // renderLoginCommandResult text path.
 func buildChatLoginResultDocument(result *providerLoginResult) render.Document {
-	lines := []string{"Provider 登录成功"}
+	lines := []string{loginStatusLine(result)}
 	lines = append(lines, formatChatSessionMetaRow("Provider:", chatDebugValueOrNone(result.ProviderName)))
 	protocol := strings.TrimSpace(result.Protocol)
 	if strings.TrimSpace(result.LoginProtocol) != "" {

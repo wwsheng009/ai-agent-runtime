@@ -59,33 +59,36 @@ aicli login \
 ### `--protocol auto` 如何确认 Responses 等协议
 
 `/v1/models` 返回成功只证明模型列表可读取，不证明某个模型支持
-`/v1/chat/completions` 或 `/v1/responses`。API key 模式下，登录会先对所有
-非图片模型发送最小补全探测，以**实际请求结果**决定协议支持；`model_cards.yaml`
-只作为模型能力/信息补充，并在探测无法定性时提供回退提示：
+`/v1/chat/completions` 或 `/v1/responses`。`aicli login` 和 `/login` 默认按模型卡与列表协议分类，
+不发送补全请求。交互时会先显示模型数和计划发送的请求数，输入 `y` 或 `yes` 才同意，回车跳过。
+`--yes` 不授权探测；`aicli chat --script` 中的 `/login`、管道输入和 JSON 输出需显式传 `--probe-models` 才会探测。
+`--skip-model-probe` 跳过询问和探测，不能与 `--probe-models` 同用。
+
+同意后，API key 登录用**实际请求结果**判断协议支持；模型卡补充能力信息，并在探测无法定性时提供回退提示：
 
 - 检查 OpenAI Chat、Codex Responses、Anthropic Messages；当前协议、模型 ID
   或模型卡提示涉及 Gemini 时也检查 Gemini。图片模型与 `openai_image` 协议
   不做对话补全探测。
 - 一个模型可同时命中多个实测支持的协议；能力卡片（上下文、推理档位等）仍保留。
-- 鉴权、配额、限流、超时等结果为 `unknown`：保留原兜底分类并显示警告，
-  **不代表该协议或 API key 已验证通过**。所有已测协议均被明确拒绝的模型
-  不会自动导入；全部被排除时登录失败，不写凭据。
+- 协议发现阶段，鉴权、配额、限流、超时等结果为 `unknown`，不能据此判断协议是否支持。所有已测协议均被明确拒绝的模型不会自动导入；全部被排除时登录失败，不写凭据。
+- 写入前单独核对**最终默认模型和协议**。该组合实测返回 401（检查凭据）、403（检查模型权限）、429（稍后重试）、服务错误、超时或无效响应时，普通登录和 `--dry-run` 都非零退出，不覆盖配置。其他备选协议失败不否定目标组合的成功。
 - 每轮最多探测 32 个模型，优先覆盖指定的默认模型；默认并发 6，单请求最多
   15 秒，整轮最多 `min(--timeout, 30)` 秒。超出数量/时间预算会明确提示未验证。
-- 探测会产生真实补全请求，可能消耗少量额度。`--dry-run` 仍进行探测，但不写
-  provider、auth store 或用户模型卡；探测映射只在本次登录中使用。非 dry-run
+- **探测可能计费**。`--dry-run` 不写 provider、auth store 或用户模型卡，确认后仍会发送请求。
+  探测映射只在本次登录中使用。非 dry-run
   将最终协议和模型分组按正常登录流程保存。
 
-可先查看证据再正式登录：
+如接受计费风险，可先查看探测结果再正式登录：
 
 ```bash
-aicli login --provider gateway --protocol auto --base-url https://gateway.example.com --api-key "$GATEWAY_API_KEY" --dry-run --json
+aicli login --provider gateway --protocol auto --base-url https://gateway.example.com --api-key "$GATEWAY_API_KEY" --probe-models --dry-run --json
 ```
 
-JSON 中 `model_probes` 包含模型 × 协议的判定，`model_probe_warnings` 包含未确认、
-跳过或排除的说明。使用 `--skip-model-probe` 可禁用补全探测，恢复仅根据模型卡
-和列表协议分类的行为；chat 内 `/login` 同样支持此参数。OAuth 登录不自动探测；
-`--no-model-cards` 只禁用能力元数据补齐，不关闭探测。
+JSON 中 `list_verified` 表示是否读取了列表，`call_status` 表示默认模型调用状态（`verified`、`unverified`、`failed`），`config_written` 表示是否写入。目标调用失败时查看 `details.failure_category`。成功报告的 `model_probes` 包含模型 × 协议的判定，`model_probe_warnings` 包含未确认、
+跳过或排除的说明。OAuth 登录不做补全探测；`--no-model-cards` 只禁用能力元数据补齐，不代表同意或拒绝探测。
+
+TUI 的 `/provider refresh` 和 `/model` 刷新列表时，只对新模型询问是否探测。跳过后仍刷新列表和能力数据，
+但不会自动加入需要验证的新模型。`/provider refresh` 也支持 `--probe-models` 和 `--skip-model-probe`。
 
 ## 3. chat 里 `/model` 切换失败
 
@@ -222,7 +225,7 @@ aicli init
 ## 9. doctor 相关怎么用
 
 ```bash
-# 复现 provider 调用链
+# 复现 provider 调用链（真实调用，可能付费；按需二选一）
 aicli doctor provider
 aicli doctor provider --provider openai --model gpt-4.1 --json
 
@@ -234,7 +237,9 @@ aicli doctor shell
 aicli doctor shell --json
 ```
 
-- `doctor provider`：对指定 provider 跑可复现调用矩阵，适合排查 401、超时、工具链是否暴露
+- `doctor provider`：默认只测直连、无工具 `exec`、无工具 `chat`。三项都是实际请求，重试可能增加费用。任意已选项失败，先输出完整报告，再非零退出。`aicli test` 的调用失败也返回非零；脚本不要仅以“收到了 JSON”判成功。
+- 仅当需要验证工具兼容性时加 `--include-tool-chat`。`--include-yolo` 另加一次**免审批**的工具执行检查，可能修改本地文件。两者互相独立，默认都关闭。
+- `doctor provider` 与普通 `exec` 优先采用显式参数，其次查工作区偏好、`aicli.chat` 偏好、服务商默认配置。没有明确目标时，即使只有一个已启用服务商，也不会猜测或发起调用。给旧脚本补上 `--provider`、`--model`，或登录时使用 `--set-default`。
 - `doctor subagent-route`：只 dry-run 路由结果，不会真正调模型
 - `doctor shell`：只读探测本地 shell 候选链，不改配置
 

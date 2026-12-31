@@ -18,8 +18,10 @@ func NewLoginCommand(configProvider func() *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "新增或更新 provider 登录凭证",
-		Long: `新增 provider 或修改现有 provider 的 base_url/API key/OAuth 凭证，校验 models endpoint 后写回当前配置文件。
-auto + API key 模式会对缺少协议映射的模型发送最小补全探测（可能产生费用）；--skip-model-probe 可跳过。
+		Long: `新增或更新 provider。分别报告模型列表、默认模型调用和配置写入结果。
+API key 登录先读取模型列表。仅在交互确认或指定 --probe-models 后发送补全请求，即使 --dry-run 也可能产生费用。
+回车、--yes 或非交互模式（含 JSON）默认不探测。--probe-models 与 --skip-model-probe 互斥。
+默认模型在选定协议上探测失败时不写配置，并返回非零退出码。--skip-model-probe 跳过探测，调用状态为未验证。
 
 首次使用常见流程：
   aicli init --global
@@ -48,17 +50,18 @@ chat 内也可使用 /login，与本命令共用同一套登录逻辑。
 	cmd.Flags().String("models-path", "", "覆盖模型列表 endpoint")
 	cmd.Flags().String("default-model", "", "登录成功后写入的默认模型")
 	cmd.Flags().Bool("set-default", false, "登录成功后同步更新 providers.default_provider")
-	cmd.Flags().Bool("dry-run", false, "只校验凭证和 models，不写配置")
-	cmd.Flags().BoolP("yes", "y", false, "跳过确认；不会跳过 models 校验")
+	cmd.Flags().Bool("dry-run", false, "不写配置；同意探测后仍可能产生费用")
+	cmd.Flags().BoolP("yes", "y", false, "跳过确认，但不授权补全探测；仍校验模型列表")
 	cmd.Flags().String("model-cards", "", "额外模型卡片 catalog 文件路径")
 	cmd.Flags().Bool("no-model-cards", false, "禁用模型卡片元数据补齐")
 	cmd.Flags().Bool("model-cards-strict", false, "模型卡片加载或校验失败时中止登录")
-	cmd.Flags().Bool("skip-model-probe", false, "跳过 auto 模式的模型协议补全探测，仅按模型卡片和列表协议分类")
+	cmd.Flags().Bool("probe-models", false, "同意发送可能计费的补全请求以探测模型协议，不再询问")
+	cmd.Flags().Bool("skip-model-probe", false, "不询问、不发送补全请求，仅按模型卡片和列表协议分类")
 	cmd.Flags().String("auth-ref", "", "OAuth auth store 引用名")
 	cmd.Flags().String("oauth-issuer", "", "Codex OAuth issuer（默认 https://auth.openai.com）")
 	cmd.Flags().String("oauth-client-id", "", "Codex OAuth client id")
 	cmd.Flags().Int("oauth-timeout", 900, "Codex OAuth device-code 等待秒数")
-	cmd.Flags().Int("timeout", 60, "models 校验请求超时秒数；自动补全探测总预算不超过此值和 30 秒")
+	cmd.Flags().Int("timeout", 60, "模型列表与补全探测的网络超时秒数；探测最多 30 秒")
 	cmd.Flags().String("site-type", "auto", "站点类型（auto|new-api|sub2api|unknown）")
 	cmd.Flags().Bool("skip-site-detect", false, "跳过站点类型自动探测")
 	cmd.Flags().Bool("skip-account", false, "跳过账户余额/订阅同步")
@@ -103,6 +106,7 @@ func HandleLogin(cmd *cobra.Command, configProvider func() *config.Config) {
 		ModelCardCatalogPath: stringFlag(cmd, "model-cards"),
 		DisableModelCards:    boolFlag(cmd, "no-model-cards"),
 		ModelCardsStrict:     boolFlag(cmd, "model-cards-strict"),
+		ProbeModels:          boolFlag(cmd, "probe-models"),
 		SkipModelProbe:       boolFlag(cmd, "skip-model-probe"),
 		SiteType:             stringFlag(cmd, "site-type"),
 		SkipSiteDetect:       boolFlag(cmd, "skip-site-detect"),
@@ -112,6 +116,11 @@ func HandleLogin(cmd *cobra.Command, configProvider func() *config.Config) {
 		NewAPIUserID:         stringFlag(cmd, "newapi-user-id"),
 	}
 	if req.Interactive {
+		// Piped input can still supply credentials. Never consume its next
+		// line as authorization for a potentially billable request.
+		if !req.ProbeModels && !ui.IsInteractiveTerminal() {
+			req.SkipModelProbe = true
+		}
 		authStorePath := strings.TrimSpace(req.AuthStorePath)
 		if authStorePath == "" {
 			authStorePath = config.DefaultAuthStorePath()
@@ -121,8 +130,30 @@ func HandleLogin(cmd *cobra.Command, configProvider func() *config.Config) {
 
 	executeCommand("login", outputOptions, func() (*providerLoginResult, map[string]interface{}, error) {
 		result, err := runProviderLogin(req)
+		if err != nil && result != nil {
+			return nil, map[string]any{
+				"list_verified": result.ListVerified, "call_status": result.CallStatus, "config_written": result.ConfigWritten,
+				"failure_category": result.FailureCategory, "model": result.DefaultModel, "protocol": result.Protocol,
+			}, err
+		}
 		return result, nil, err
 	}, renderLoginCommandResult)
+}
+
+func loginStatusLine(result *providerLoginResult) string {
+	status := "模型列表已读取"
+	if !result.ListVerified {
+		status = "手动指定模型，列表未验证"
+	}
+	if result.CallStatus == "verified" {
+		status += "，默认模型调用已验证"
+	} else {
+		status += "，调用未验证"
+	}
+	if result.ConfigWritten {
+		return status + "，配置已写入"
+	}
+	return status + "，未写入配置"
 }
 
 func renderLoginCommandResult(result *providerLoginResult, outputOptions structuredOutputOptions) {
@@ -133,7 +164,7 @@ func renderLoginCommandResult(result *providerLoginResult, outputOptions structu
 		printCommandJSONOutput("login", outputOptions.Envelope, result)
 		return
 	}
-	fmt.Println("Provider 登录成功")
+	fmt.Println(loginStatusLine(result))
 	fmt.Printf("  Provider:        %s\n", result.ProviderName)
 	fmt.Printf("  Protocol:        %s (%s)\n", result.Protocol, result.LoginProtocol)
 	fmt.Printf("  Auth mode:       %s\n", result.AuthMode)

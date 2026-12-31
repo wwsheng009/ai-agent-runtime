@@ -147,12 +147,7 @@ func resolveChatProviderChoice(cfg *config.Config, opts *chatCommandOptions, loa
 		if defaultProvider := strings.TrimSpace(cfg.Providers.DefaultProvider); defaultProvider != "" {
 			return defaultProvider, chatPreferenceSourceDefault
 		}
-		// 无默认 provider 时兜底选第一个可用 provider，避免启动期阻塞在
-		// 交互选择器上（headless/非交互场景是硬需求；交互场景下选择器
-		// 分支已在前置分支返回，走到这里意味着用户会直接得到可用 provider）。
-		if enabled := listEnabledProviderNames(cfg); len(enabled) > 0 {
-			return enabled[0], chatPreferenceSourceDefault
-		}
+		// 启用某个服务商不代表用户同意将提示发往该目标。
 	}
 	return "", chatPreferenceSourceDefault
 }
@@ -175,14 +170,16 @@ func resolveChatModelChoice(cfg *config.Config, provider config.Provider, provid
 	// was NOT freshly chosen interactively and the saved model still belongs to
 	// the resolved provider — same guard the global aicli.chat default gets.
 	if providerSource != chatPreferenceSourceInteractive {
-		preferred := strings.TrimSpace(resolveWorkspaceChatPreferences(opts, loadedRuntimeSession).DefaultModel)
-		if modelBelongsToProvider(provider, preferred) {
+		prefs := resolveWorkspaceChatPreferences(opts, loadedRuntimeSession)
+		preferred := strings.TrimSpace(prefs.DefaultModel)
+		if preferenceMatchesProvider(cfg, opts, loadedRuntimeSession, prefs.DefaultProvider) && modelBelongsToProvider(provider, preferred) {
 			return preferred, chatPreferenceSourceWorkspace
 		}
 	}
 
 	if cfg != nil && cfg.AICLI != nil && cfg.AICLI.Chat != nil && providerSource != chatPreferenceSourceInteractive {
-		if preferred := strings.TrimSpace(cfg.AICLI.Chat.DefaultModel); preferred != "" {
+		if preferred := strings.TrimSpace(cfg.AICLI.Chat.DefaultModel); preferred != "" &&
+			preferenceMatchesProvider(cfg, opts, loadedRuntimeSession, cfg.AICLI.Chat.DefaultProvider) && modelBelongsToProvider(provider, preferred) {
 			return preferred, chatPreferenceSourceConfig
 		}
 	}
@@ -197,6 +194,14 @@ func resolveChatModelChoice(cfg *config.Config, provider config.Provider, provid
 		return defaultModel, chatPreferenceSourceDefault
 	}
 	return "", chatPreferenceSourceDefault
+}
+
+func preferenceMatchesProvider(cfg *config.Config, opts *chatCommandOptions, loaded *runtimechat.Session, saved string) bool {
+	if opts == nil || (!opts.Headless && !opts.NoInteractive) || strings.TrimSpace(saved) == "" {
+		return true
+	}
+	selected, _ := resolveChatProviderChoice(cfg, opts, loaded)
+	return strings.EqualFold(strings.TrimSpace(saved), selected)
 }
 
 func resolveChatReasoningChoice(cfg *config.Config, provider config.Provider, modelName string, opts *chatCommandOptions, loadedRuntimeSession *runtimechat.Session) (string, string, chatPreferenceSource, string, error) {

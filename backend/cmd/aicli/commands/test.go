@@ -3,6 +3,7 @@ package commands
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	httpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
+	"github.com/wwsheng009/ai-agent-runtime/internal/providerops"
 )
 
 type testCommandOptions struct {
@@ -69,11 +71,39 @@ func HandleTest(cmd *cobra.Command, cfg *config.Config) {
 		})
 	}, func(result *testCommandResult, outputOptions structuredOutputOptions) {
 		renderTestCommandResult(result, outputOptions, saveDir)
+		if !validTestCompletion(result.StatusCode, result.ResponseBody, result.Provider.GetProtocol()) {
+			fmt.Fprintf(os.Stderr, "模型调用未通过 (HTTP %d)，请检查认证、权限和响应格式\n", result.StatusCode)
+			os.Exit(1)
+		}
 	})
 }
 
+func validTestCompletion(status int, body []byte, protocol string) bool {
+	if status < 200 || status >= 300 {
+		return false
+	}
+	if json.Valid(body) {
+		verdict, _ := providerops.ClassifyProviderModelProbeResponse(status, body, protocol)
+		return verdict == providerops.ProbeVerdictSupported
+	}
+	valid := false
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+		if !ok || string(bytes.TrimSpace(data)) == "[DONE]" {
+			continue
+		}
+		var frame map[string]any
+		if json.Unmarshal(data, &frame) != nil || frame["error"] != nil || frame["type"] == "error" || frame["type"] == "response.failed" {
+			return false
+		}
+		valid = valid || providerops.ProbeResponseLooksSuccessful(protocol, frame) ||
+			frame["type"] == "response.completed" || frame["type"] == "content_block_delta"
+	}
+	return valid
+}
+
 func runTestCommand(cfg *config.Config, providerFlag, modelFlag string, opts testCommandOptions) (*testCommandResult, map[string]interface{}, error) {
-	ctx, details, err := resolveProviderExecutionContext(cfg, providerFlag, modelFlag)
+	ctx, details, err := resolveDiagnosticTarget(cfg, providerFlag, modelFlag)
 	if err != nil {
 		return nil, details, err
 	}
@@ -95,12 +125,20 @@ func runTestCommand(cfg *config.Config, providerFlag, modelFlag string, opts tes
 
 	requestBody := ctx.Adapter.BuildRequest(requestConfig)
 	requestBody = prepareProviderRequestBody(ctx.ProviderName, ctx.Provider, ctx.Model, requestBody)
+	runtimellm.OmitToolFields(requestBody)
 	bodyBytes, err := runtimellm.MarshalProviderRequestBody(requestBody)
 	if err != nil {
 		return nil, details, fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", fullURL, bytes.NewReader(bodyBytes))
+	// Adapter timeouts alone do not bound the shared client's dial or body read.
+	requestCtx := context.Background()
+	if requestConfig.Timeout > 0 {
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithTimeout(requestCtx, requestConfig.Timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, fullURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, details, fmt.Errorf("failed to create request: %w", err)
 	}

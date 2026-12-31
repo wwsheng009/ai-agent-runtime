@@ -42,6 +42,13 @@ func seedTestAPIKeyAuth(t *testing.T, dir, ref, apiKey string) {
 	}
 }
 
+// These fixtures expose /models, not inference. Exercise the explicit
+// list-only workflow; inference outcomes are covered in provider_login_probe_test.
+func loginWithModelListOnly(req providerLoginRequest) (*providerLoginResult, error) {
+	req.SkipModelProbe = true
+	return runProviderLogin(req)
+}
+
 func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
@@ -64,7 +71,7 @@ func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "alpha",
 		LoginProtocol: "openai",
@@ -74,6 +81,9 @@ func TestRunProviderLogin_CreatesProviderAfterModelsValidation(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("runProviderLogin: %v", err)
+	}
+	if !result.ListVerified || !result.ConfigWritten || result.CallStatus != "unverified" {
+		t.Fatalf("list-only login should not imply inference: %+v", result)
 	}
 	if !result.Created || result.ProviderName != "alpha" || result.DefaultModel != "gpt-4.1-mini" {
 		t.Fatalf("unexpected result: %+v", result)
@@ -134,7 +144,7 @@ func TestRunProviderLogin_AddsDefaultCodexReasoningEfforts(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "codex",
 		LoginProtocol:     "codex-apikey",
@@ -190,7 +200,7 @@ func TestRunProviderLogin_AppliesBuiltinModelCard(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "codex",
 		LoginProtocol: "codex-apikey",
@@ -286,6 +296,7 @@ func TestRunProviderLogin_GPTModelsUseOpenAIChatAndCodexTemplates(t *testing.T) 
 		Config:        cfg,
 		ProviderName:  "superapi",
 		LoginProtocol: "openai",
+		ProbeModels:   true,
 		BaseURL:       server.URL,
 		APIKey:        "test-key",
 	})
@@ -381,7 +392,7 @@ func TestRunProviderLogin_CodexOnlyModelUsesCodexTemplate(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "codex_only",
 		LoginProtocol: "openai",
@@ -415,7 +426,7 @@ func TestRunProviderLogin_DisableModelCardsKeepsDiscoveryOnly(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:            cfg,
 		ProviderName:      "codex",
 		LoginProtocol:     "codex-apikey",
@@ -452,7 +463,7 @@ func TestRunProviderLogin_AppliesAnthropicModelCard(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "anthropic",
 		LoginProtocol: "anthropic",
@@ -501,7 +512,7 @@ func TestRunProviderLogin_ExplicitAnthropicKeepsAnthropicEndpointForDeepSeekMode
 	cfg := &config.Config{ConfigFilePath: path}
 	baseURL := server.URL + "/anthropic"
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "deepseek_anthropic",
 		LoginProtocol: "anthropic",
@@ -540,7 +551,7 @@ func TestRunProviderLogin_GroupsModelsByProviderTemplate(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "mixed",
 		LoginProtocol: "openai",
@@ -678,7 +689,7 @@ func TestRunProviderLogin_AutoGroupsModelsByMetadata(t *testing.T) {
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "auto_mix",
 		LoginProtocol: "auto",
@@ -730,7 +741,7 @@ func TestRunProviderLogin_AutoGroupsImageKeywordModelsToOpenAIImage(t *testing.T
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "auto_image_mix",
 		LoginProtocol: "auto",
@@ -790,7 +801,7 @@ func TestRunProviderLogin_AutoImageKeywordDoesNotOverrideExplicitModelCard(t *te
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "auto_card_image",
 		LoginProtocol: "auto",
@@ -833,7 +844,7 @@ func TestRunProviderLogin_OpenAIProtocolDoesNotUseAutoImageKeywordHeuristic(t *t
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "openai_image_name",
 		LoginProtocol: "openai",
@@ -877,7 +888,7 @@ func TestRunProviderLogin_AutoGroupsGrokAcrossCompatibleProtocols(t *testing.T) 
 	}
 	cfg := &config.Config{ConfigFilePath: path}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "auto_grok",
 		LoginProtocol: "auto",
@@ -979,7 +990,7 @@ providers:
 		}},
 	}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "alpha",
 		LoginProtocol: "anthropic",
@@ -1145,7 +1156,7 @@ providers:
 		}},
 	}
 
-	_, err := runProviderLogin(providerLoginRequest{
+	_, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "codex",
 		LoginProtocol: "codex-apikey",
@@ -1187,7 +1198,7 @@ func TestRunProviderLogin_ModelCardWarningsNonStrict(t *testing.T) {
 		t.Fatalf("write cards: %v", err)
 	}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:               &config.Config{ConfigFilePath: path},
 		ProviderName:         "alpha",
 		LoginProtocol:        "openai",
@@ -1315,7 +1326,7 @@ func TestRunProviderLogin_InteractiveManualModelsWhenEndpointReturnsHTML(t *test
 		"模型列表（逗号分隔）": "manual-model, manual-model-2",
 	}}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "manual_html",
 		LoginProtocol: "openai",
@@ -1361,7 +1372,7 @@ func TestRunProviderLogin_AutoInteractivePromptsExplicitProtocolAndManualModels(
 		"模型列表（逗号分隔）": "manual-auto-model",
 	}}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "manual_auto",
 		LoginProtocol: "auto",
@@ -1448,7 +1459,7 @@ providers:
 		}},
 	}
 
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "alpha",
 		LoginProtocol: "openai",
@@ -1524,7 +1535,7 @@ providers:
 	prompter := &testLoginPrompter{text: map[string]string{
 		"Base URL": server.URL,
 	}}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:       cfg,
 		ProviderName: "alpha",
 		Interactive:  true,
@@ -1577,7 +1588,7 @@ func TestRunProviderLogin_InteractiveProviderSelectionByNumber(t *testing.T) {
 		"Provider 名称/编号/搜索（/关键词, n下一页, p上一页）": "1",
 		"Base URL": server.URL,
 	}}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:      cfg,
 		Interactive: true,
 		Prompter:    prompter,
@@ -1807,7 +1818,7 @@ func TestRunProviderLogin_InteractiveFilterAndPageSelect(t *testing.T) {
 			"Provider 名称/编号/搜索（/关键词, n下一页, p上一页）": {"/open", "1"},
 		},
 	}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:      cfg,
 		Interactive: true,
 		Prompter:    prompter,
@@ -1867,7 +1878,7 @@ func TestRunProviderLogin_InteractiveRejectsGhostDefaultAndInvalidNumber(t *test
 			"Provider 名称/编号/搜索（/关键词, n下一页, p上一页）": {"99", "2"},
 		},
 	}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:      cfg,
 		Interactive: true,
 		Prompter:    prompter,
@@ -1908,7 +1919,7 @@ func TestRunProviderLogin_CodexAPIKeyWritesCodexProtocol(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	cfg := &config.Config{ConfigFilePath: path}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:        cfg,
 		ProviderName:  "codex_key",
 		LoginProtocol: "codex-apikey",
@@ -2207,7 +2218,7 @@ func TestRunProviderLogin_PresetTemplatePrefillsNewProvider(t *testing.T) {
 		},
 		secrets: map[string]string{"API key": "sk-from-template"},
 	}
-	result, err := runProviderLogin(providerLoginRequest{
+	result, err := loginWithModelListOnly(providerLoginRequest{
 		Config:      cfg,
 		Interactive: true,
 		Prompter:    prompter,

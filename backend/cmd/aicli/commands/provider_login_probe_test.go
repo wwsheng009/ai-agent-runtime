@@ -29,7 +29,7 @@ func autoProbeLoginTestRequest(t *testing.T, baseURL string) providerLoginReques
 	return providerLoginRequest{
 		Context: context.Background(), Config: cfg, ProviderName: "sol", LoginProtocol: "auto",
 		BaseURL: baseURL, APIKey: "sk-test", AuthStorePath: filepath.Join(dir, "auth.json"),
-		DryRun: true, SkipSiteDetect: true, SkipAccount: true, ModelCardsStrict: true,
+		DryRun: true, SkipSiteDetect: true, SkipAccount: true, ModelCardsStrict: true, ProbeModels: true,
 	}
 }
 
@@ -122,12 +122,20 @@ func TestRunProviderLogin_ProbeOptOutAndKnownModels(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost {
 					posts.Add(1)
+					if tc.wantProtocol == "codex" && r.URL.Path == "/v1/responses" {
+						_, _ = w.Write([]byte(`{"id":"resp_test","object":"response","output":[]}`))
+					} else if tc.wantProtocol == "openai" && r.URL.Path == "/v1/chat/completions" {
+						_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`))
+					} else {
+						http.NotFound(w, r)
+					}
+					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": []map[string]string{{"id": tc.model}}})
 			}))
 			defer server.Close()
 			req := autoProbeLoginTestRequest(t, server.URL)
-			req.LoginProtocol, req.SkipModelProbe = tc.protocol, tc.skip
+			req.LoginProtocol, req.SkipModelProbe, req.ProbeModels = tc.protocol, tc.skip, !tc.skip
 			result, err := runProviderLogin(req)
 			if err != nil {
 				t.Fatal(err)
@@ -135,12 +143,15 @@ func TestRunProviderLogin_ProbeOptOutAndKnownModels(t *testing.T) {
 			if posts.Load() != tc.wantProbes || (len(result.ModelProbes) > 0) != (tc.wantProbes > 0) || result.Protocol != tc.wantProtocol {
 				t.Fatalf("unexpected probe/classification: calls=%d result=%+v", posts.Load(), result)
 			}
+			if (result.CallStatus == "verified") != (tc.wantProbes > 0) {
+				t.Fatalf("incorrect inference status: %s", result.CallStatus)
+			}
 		})
 	}
 }
 
 func TestRunProviderLogin_ProbeUnknownAndRejection(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest} {
+	for _, status := range []int{200, 401, 403, 429, 503, http.StatusBadRequest} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
@@ -148,7 +159,7 @@ func TestRunProviderLogin_ProbeUnknownAndRejection(t *testing.T) {
 					return
 				}
 				w.WriteHeader(status)
-				if status == http.StatusUnauthorized {
+				if status != http.StatusBadRequest {
 					_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
 				} else {
 					_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
@@ -156,17 +167,19 @@ func TestRunProviderLogin_ProbeUnknownAndRejection(t *testing.T) {
 			}))
 			defer server.Close()
 			req := autoProbeLoginTestRequest(t, server.URL)
+			req.DryRun = false
 			result, err := runProviderLogin(req)
 			if status == http.StatusBadRequest {
 				if err == nil || !strings.Contains(err.Error(), "no models remain after auto protocol probes") {
 					t.Fatalf("explicit rejection must not persist an unusable fallback: result=%+v err=%v", result, err)
 				}
 			} else {
-				if err != nil || result.Protocol != "openai" || len(result.ModelProbeWarnings) != 1 {
-					t.Fatalf("unknown should retain fallback with warning: result=%+v err=%v", result, err)
+				want := map[int]string{200: "invalid_response", 401: "authentication", 403: "permission", 429: "rate_limit", 503: "service"}
+				if err == nil || result == nil || result.FailureCategory != want[status] || result.ConfigWritten {
+					t.Fatalf("failed call must block persistence: result=%+v err=%v", result, err)
 				}
 				encoded, err := json.Marshal(result)
-				if err != nil || !strings.Contains(string(encoded), `"model_probes"`) || !strings.Contains(string(encoded), `"model_probe_warnings"`) {
+				if err != nil || !strings.Contains(string(encoded), `"call_status":"failed"`) || !strings.Contains(string(encoded), `"list_verified":true`) {
 					t.Fatalf("probe evidence missing from JSON: %s err=%v", encoded, err)
 				}
 			}

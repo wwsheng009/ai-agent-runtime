@@ -42,7 +42,10 @@ func TestChatWorkspaceProfileStartup(t *testing.T) {
 	check(&chatCommandOptions{workspacePath: a}, "coding")
 	check(&chatCommandOptions{workspacePath: b}, "minimal")
 	check(&chatCommandOptions{workspacePath: a, ProfileFlag: "minimal"}, "minimal")
-	check(&chatCommandOptions{workspacePath: a, ResumeFlag: true}, "minimal")
+	if state, err := resolveChatStartupProfileState(cfg, &chatCommandOptions{workspacePath: a, ResumeFlag: true}); err != nil || state != nil {
+		t.Fatalf("resume must wait for the saved binding, not select a workspace/config default: %+v, %v", state, err)
+	}
+	check(&chatCommandOptions{workspacePath: a, ResumeFlag: true, ProfileFlag: "minimal"}, "minimal")
 	child := &chatCommandOptions{workspacePath: filepath.Join(a, "subdir")}
 	check(child, "coding")
 	persistChatStartupPreferences(cfg, child, nil, &chatRuntimeState{})

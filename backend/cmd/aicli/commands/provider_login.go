@@ -97,6 +97,7 @@ type providerLoginRequest struct {
 	ModelCardCatalogPath string
 	DisableModelCards    bool
 	ModelCardsStrict     bool
+	ProbeModels          bool
 	SkipModelProbe       bool
 
 	// Site type / account snapshot options (best-effort unless RequireAccount).
@@ -119,6 +120,10 @@ type providerLoginRequest struct {
 }
 
 type providerLoginResult struct {
+	ConfigWritten           bool                                      `json:"config_written"`
+	ListVerified            bool                                      `json:"list_verified"`
+	CallStatus              string                                    `json:"call_status"`
+	FailureCategory         string                                    `json:"failure_category,omitempty"`
 	ProviderName            string                                    `json:"provider"`
 	Protocol                string                                    `json:"protocol"`
 	LoginProtocol           string                                    `json:"login_protocol"`
@@ -194,7 +199,34 @@ type providerLoginModelCardWarning struct {
 	Message string `json:"message"`
 }
 
+func validateModelProbeFlags(probe, skip bool) error {
+	if probe && skip {
+		return fmt.Errorf("--probe-models 与 --skip-model-probe 不能同时使用")
+	}
+	return nil
+}
+
+func promptModelProbe(p providerLoginPrompter) providerops.ProbeConfirmation {
+	return func(provider string, models, requests int) (bool, error) {
+		label := fmt.Sprintf("协议探测可能产生费用：%s，%d 个模型，%d 次补全请求。发送？(y/N，回车跳过)", provider, models, requests)
+		answer, err := p.PromptText(label, "", false)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			return true, nil
+		default:
+			p.PrintLine("已跳过协议探测，未发送补全请求。")
+			return false, nil
+		}
+	}
+}
+
 func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
+	if err := validateModelProbeFlags(req.ProbeModels, req.SkipModelProbe); err != nil {
+		return nil, err
+	}
 	ctx := req.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -286,13 +318,14 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 	if modelsTimeout <= 0 {
 		modelsTimeout = 60 * time.Second
 	}
-	// Model-list validation and protocol probing are one discovery operation.
-	// Sharing a deadline prevents a slow /models response from being followed
-	// by a second full probe budget, which otherwise makes login latency vary
-	// substantially with the number of protocol fallbacks.
+	// Share the network budget across listing and probing, but don't charge
+	// time spent waiting for the user's confirmation against it.
 	modelsCtx, cancelModels := context.WithTimeout(ctx, modelsTimeout)
-	defer cancelModels()
+	deadline, _ := modelsCtx.Deadline()
 	modelsResult, modelsPath, validationLoginProtocol, err := validateProviderLoginModels(modelsCtx, cfg, providerName, candidate, loginProtocol, req.ModelsPath, modelsTimeout)
+	probeTimeout := time.Until(deadline)
+	cancelModels()
+	listVerified := err == nil
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -319,10 +352,14 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 	var modelProbes []providerops.ModelProbeMatrix
 	var modelProbeWarnings []string
 	var modelProbeEvidence map[string]providerops.ProtocolEvidence
-	if authMode == providerAuthModeAPIKey && !req.SkipModelProbe &&
+	var confirm providerops.ProbeConfirmation
+	if !req.ProbeModels && !req.Yes && req.Interactive && req.Prompter != nil {
+		confirm = promptModelProbe(req.Prompter)
+	}
+	if authMode == providerAuthModeAPIKey && !req.SkipModelProbe && (req.ProbeModels || confirm != nil) &&
 		!strings.EqualFold(runtimeProtocol, providerLoginProtocolOpenAIImage) {
-		if req.Interactive && req.Prompter != nil {
-			req.Prompter.PrintLine("协议实测：对所有非图片模型发送最小补全探测（可能产生少量费用；--skip-model-probe 可跳过）。")
+		if probeTimeout <= 0 {
+			return nil, fmt.Errorf("protocol probe: %w", context.DeadlineExceeded)
 		}
 		probeProvider := candidate
 		if exists && strings.TrimSpace(existing.Protocol) != "" {
@@ -332,10 +369,10 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 		} else if strings.TrimSpace(probeProvider.Protocol) == "" || isAutoLoginProtocol(probeProvider.Protocol) {
 			probeProvider.Protocol = runtimeProtocolForLoginProtocol(groupingProtocol)
 		}
-		discovery, err := providerops.ProbeLoginModels(modelsCtx, providerops.LoginProbeRequest{
+		discovery, err := providerops.ProbeLoginModels(ctx, providerops.LoginProbeRequest{
 			Config: cfg, ProviderName: providerName, LoginProtocol: groupingProtocol,
 			Provider: probeProvider, Models: modelsResult.Models, Catalog: modelCardCatalog,
-			DefaultModel: firstNonEmptyText(req.DefaultModel, candidate.DefaultModel), Timeout: modelsTimeout,
+			DefaultModel: firstNonEmptyText(req.DefaultModel, candidate.DefaultModel), Timeout: probeTimeout, Confirm: confirm,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("protocol probe: %w", err)
@@ -389,6 +426,17 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 	defaultModel, err := resolveLoginDefaultModel(req, candidate, supportedModels)
 	if err != nil {
 		return nil, err
+	}
+	callStatus, failure, hint := loginCallStatus(modelProbes, defaultModel, runtimeProtocol)
+	if failure != "" {
+		listStatus := "模型列表读取成功"
+		if !listVerified {
+			listStatus = "手动指定模型"
+		}
+		return &providerLoginResult{
+			ListVerified: listVerified, CallStatus: callStatus, FailureCategory: failure,
+			ProviderName: providerName, DefaultModel: defaultModel, Protocol: runtimeProtocol, DryRun: req.DryRun,
+		}, fmt.Errorf("%s，但 %s / %s 调用失败：%s；未写入配置", listStatus, defaultModel, runtimeProtocol, hint)
 	}
 	candidate.SupportedModels = supportedModels
 	candidate.DefaultModel = defaultModel
@@ -506,6 +554,9 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 	}
 
 	return &providerLoginResult{
+		ConfigWritten:           !req.DryRun,
+		ListVerified:            listVerified,
+		CallStatus:              callStatus,
 		ProviderName:            providerName,
 		Protocol:                runtimeProtocol,
 		LoginProtocol:           loginProtocol,
@@ -543,6 +594,37 @@ func runProviderLogin(req providerLoginRequest) (*providerLoginResult, error) {
 		BalanceLine:             siteAccount.BalanceLine,
 		SiteAccountWarnings:     append([]string(nil), siteAccount.Warnings...),
 	}, nil
+}
+
+func loginCallStatus(matrix []providerops.ModelProbeMatrix, model, protocol string) (string, string, string) {
+	for _, row := range matrix {
+		if !strings.EqualFold(row.Model, model) {
+			continue
+		}
+		for _, probe := range row.Probes {
+			if !strings.EqualFold(probe.Protocol, protocol) {
+				continue
+			}
+			if probe.Verdict == "supported" {
+				return "verified", "", ""
+			}
+			switch probe.HTTPStatus {
+			case 401:
+				return "failed", "authentication", "HTTP 401 鉴权失败，请检查凭据"
+			case 403:
+				return "failed", "permission", "HTTP 403 权限不足，请检查模型访问权限"
+			case 429:
+				return "failed", "rate_limit", "HTTP 429 限流，请稍后重试"
+			case 0:
+				return "failed", "transport", "连接失败或超时，请检查网络及超时设置"
+			}
+			if probe.HTTPStatus >= 500 {
+				return "failed", "service", fmt.Sprintf("HTTP %d 服务错误，请稍后重试", probe.HTTPStatus)
+			}
+			return "failed", "invalid_response", fmt.Sprintf("HTTP %d 未返回有效补全，请检查模型和协议", probe.HTTPStatus)
+		}
+	}
+	return "unverified", "", ""
 }
 
 func firstNonNilStringIntMap(values ...map[string]int) map[string]int {

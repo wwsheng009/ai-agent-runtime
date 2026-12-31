@@ -38,11 +38,14 @@ const chatProviderRefreshToken = "refresh"
 
 // chatProviderRefreshRequest 是 /provider refresh 的解析结果。
 type chatProviderRefreshRequest struct {
-	Names      []string
-	All        bool
-	DryRun     bool
-	ModelsPath string
-	TimeoutSec int
+	Names          []string
+	All            bool
+	DryRun         bool
+	ModelsPath     string
+	TimeoutSec     int
+	ProbeModels    bool
+	SkipModelProbe bool
+	ConfirmProbe   providerops.ProbeConfirmation
 }
 
 // parseChatProviderRefreshCommand 只识别 `/provider refresh ...`。第一个 token
@@ -69,6 +72,10 @@ func parseChatProviderRefreshCommand(command string) (chatProviderRefreshRequest
 			request.All = true
 		case token == "--dry-run":
 			request.DryRun = true
+		case token == "--probe-models":
+			request.ProbeModels = true
+		case token == "--skip-model-probe":
+			request.SkipModelProbe = true
 		case token == "--models-path":
 			value, next, err := consumeModelCommandValue(tokens, i)
 			if err != nil {
@@ -102,7 +109,7 @@ func parseChatProviderRefreshCommand(command string) (chatProviderRefreshRequest
 			request.Names = append(request.Names, token)
 		}
 	}
-	return request, true, nil
+	return request, true, validateModelProbeFlags(request.ProbeModels, request.SkipModelProbe)
 }
 
 // chatProviderRefreshProviderOutcome 是单个 provider 的刷新结果，用于渲染。
@@ -178,11 +185,9 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 		if discoveryTimeout <= 0 {
 			discoveryTimeout = 30 * time.Second
 		}
-		// /models retrieval and protocol probes are one discovery operation.
-		// Keep a single per-provider deadline so a slow list request cannot be
-		// followed by a fresh, full probe timeout.
+		// Share the per-provider network budget, excluding confirmation time.
 		providerCtx, cancelProvider := context.WithTimeout(operationCtx, discoveryTimeout)
-		defer cancelProvider()
+		deadline, _ := providerCtx.Deadline()
 		loginProtocol := loginProtocolFromProvider(item.Provider, item.Provider.AuthMode)
 		provider := item.Provider
 		// A key pool may rotate on every GetAPIKey call. Pin one key for the
@@ -203,11 +208,12 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 			ModelsPath:    request.ModelsPath,
 			Timeout:       timeout,
 		})
+		remaining := time.Until(deadline)
+		cancelProvider()
 		if fetchErr != nil {
 			if err := operationCtx.Err(); err != nil {
 				return chatProviderRefreshRun{}, warnings, err
 			}
-			cancelProvider()
 			outcome.Reason = "fetch_failed: " + fetchErr.Error()
 			warnings = append(warnings, fmt.Errorf("%s: 拉取模型列表失败: %v", item.Name, fetchErr))
 			outcomes = append(outcomes, outcome)
@@ -218,7 +224,10 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 		outcome.Category = providerops.ModelListCategoryName(fetch.Category)
 		outcome.VerifiedAt = strings.TrimSpace(fetch.VerifiedAt)
 
-		fetchedIDs, unconfirmed := chatProviderRefreshVerifiedModelIDs(providerCtx, item.Name, provider, loginProtocol, fetch.Models, cfg)
+		fetchedIDs, unconfirmed, err := chatProviderRefreshVerifiedModelIDs(operationCtx, item.Name, provider, loginProtocol, fetch.Models, cfg, request, remaining)
+		if err != nil {
+			return chatProviderRefreshRun{}, warnings, err
+		}
 		if err := operationCtx.Err(); err != nil {
 			return chatProviderRefreshRun{}, warnings, err
 		}
@@ -232,7 +241,6 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 
 		listsChanged := len(outcome.Added) > 0 || len(outcome.Removed) > 0
 		if !listsChanged && !build.summary.Updated {
-			cancelProvider()
 			outcome.Reason = "already_up_to_date"
 			outcomes = append(outcomes, outcome)
 			continue
@@ -243,7 +251,6 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 		totalChanged += build.summary.ChangedModels
 
 		if request.DryRun {
-			cancelProvider()
 			outcome.Reason = "updated"
 			outcomes = append(outcomes, outcome)
 			continue
@@ -270,7 +277,6 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 
 		persisted, persistErr := config.UpdateProviderConfig(configPath, update)
 		if persistErr != nil {
-			cancelProvider()
 			outcome.Reason = "persist_failed: " + persistErr.Error()
 			warnings = append(warnings, fmt.Errorf("%s: 写入配置失败: %v", item.Name, persistErr))
 			outcomes = append(outcomes, outcome)
@@ -288,7 +294,6 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 			}
 		}
 		updatedProviders = append(updatedProviders, item.Name)
-		cancelProvider()
 		outcome.Reason = "updated"
 		outcomes = append(outcomes, outcome)
 	}
@@ -310,6 +315,9 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 
 // runChatProviderRefresh 把刷新结果渲染成 /provider refresh 的报告文本行。
 func runChatProviderRefresh(session *ChatSession, request chatProviderRefreshRequest) ([]string, []error, error) {
+	if chatCanPromptModelProbe(session) {
+		request.ConfirmProbe = promptModelProbe(chatLoginPrompter{session: session})
+	}
 	run, warnings, err := chatProviderRefreshProviders(session, request)
 	if err != nil {
 		return nil, nil, err
@@ -338,19 +346,19 @@ func chatProviderRefreshFetchedModelIDs(
 	return providerops.ModelIDs(dedupeProviderModels(models))
 }
 
-// chatProviderRefreshVerifiedModelIDs 对刷新时新出现的模型做真实补全验证：
+// chatProviderRefreshVerifiedModelIDs 经用户同意后对新出现的模型做真实补全验证：
 // 已知（已保存 supported_models/default_model）模型沿用既有证据；新模型必须
 // 在保存的运行时协议上实测成功才自动加入，模型卡只补充能力信息。
 func chatProviderRefreshVerifiedModelIDs(
 	ctx context.Context, providerName string, provider config.Provider, loginProtocol string,
-	models []providerModelInfo, cfg *config.Config,
-) ([]string, []string) {
+	models []providerModelInfo, cfg *config.Config, request chatProviderRefreshRequest, remaining time.Duration,
+) ([]string, []string, error) {
 	runtimeProtocol := runtimeProtocolForLoginProtocol(loginProtocol)
 	if runtimeProtocol == "" {
 		runtimeProtocol = "openai"
 	}
 	if strings.EqualFold(runtimeProtocol, providerLoginProtocolOpenAIImage) {
-		return chatProviderRefreshFetchedModelIDs(providerName, provider, loginProtocol, models, cfg), nil
+		return chatProviderRefreshFetchedModelIDs(providerName, provider, loginProtocol, models, cfg), nil, nil
 	}
 
 	known := make(map[string]bool, len(provider.SupportedModels)+1)
@@ -378,7 +386,10 @@ func chatProviderRefreshVerifiedModelIDs(
 		candidates = append(candidates, providerModelInfo{ID: id, DisplayName: firstNonEmptyText(model.DisplayName, id)})
 	}
 	if len(candidates) == 0 {
-		return selected, nil
+		return selected, nil, nil
+	}
+	if remaining <= 0 || request.SkipModelProbe || (!request.ProbeModels && request.ConfirmProbe == nil) {
+		return selected, providerops.ModelIDs(candidates), nil
 	}
 
 	const maxRefreshProbes = 20
@@ -390,12 +401,13 @@ func chatProviderRefreshVerifiedModelIDs(
 		}
 		probeTargets = probeTargets[:maxRefreshProbes]
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	confirm := request.ConfirmProbe
+	if request.ProbeModels {
+		confirm = nil
 	}
 	probeProvider := provider
 	probeProvider.Protocol = runtimeProtocol
-	probeResult := providerops.ProbeModelsForClassification(providerops.ClassificationProbeRequest{
+	probeResult, err := providerops.ProbeModelsForClassificationWithConfirmation(providerops.ClassificationProbeRequest{
 		Context:              ctx,
 		Config:               cfg,
 		ProviderName:         providerName,
@@ -405,10 +417,13 @@ func chatProviderRefreshVerifiedModelIDs(
 		DefaultModel:         provider.DefaultModel,
 		Protocols:            []string{runtimeProtocol},
 		MaxModels:            maxRefreshProbes,
-		Budget:               providerops.ClassificationProbeDefaultBudget,
+		Budget:               min(remaining, providerops.ClassificationProbeDefaultBudget),
 		RequestTimeout:       15 * time.Second,
 		MaxConcurrency:       providerops.ClassificationProbeDefaultConcurrency,
-	})
+	}, confirm)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, model := range probeTargets {
 		id := strings.TrimSpace(model.ID)
 		evidence, ok := probeResult.Evidence[strings.ToLower(id)]
@@ -418,7 +433,7 @@ func chatProviderRefreshVerifiedModelIDs(
 			unconfirmed = append(unconfirmed, id)
 		}
 	}
-	return selected, unconfirmed
+	return selected, unconfirmed, nil
 }
 
 // chatProviderRefreshModelList 生成下一版 supported_models：端点清单去重后保留
@@ -580,7 +595,7 @@ const chatModelPickerRefreshSummaryMaxRunes = 44
 // refreshChatPickerProviderModelsWithReceipt 与 refreshChatPickerProviderModels
 // 同源：只刷新列表所在的 provider，把 /provider refresh 的报告压缩成一行摘要，
 // 并额外返回副屏回执。调用方重开列表时把回执挂到 header 与刷新行上。
-func refreshChatPickerProviderModelsWithReceipt(session *ChatSession, providerName string) (CommandResult, chatModelPickerRefreshReceipt) {
+func refreshChatPickerProviderModelsWithReceipt(session *ChatSession, providerName string, confirm providerops.ProbeConfirmation) (CommandResult, chatModelPickerRefreshReceipt) {
 	name := strings.TrimSpace(providerName)
 	if name == "" {
 		message := "未指定 provider，无法刷新模型列表"
@@ -589,7 +604,7 @@ func refreshChatPickerProviderModelsWithReceipt(session *ChatSession, providerNa
 			Detail:  message,
 		}
 	}
-	run, warnings, err := chatProviderRefreshProviders(session, chatProviderRefreshRequest{Names: []string{name}})
+	run, warnings, err := chatProviderRefreshProviders(session, chatProviderRefreshRequest{Names: []string{name}, ConfirmProbe: confirm})
 	if err != nil {
 		message := err.Error()
 		return commandErrorResult(err), chatModelPickerRefreshReceipt{
@@ -609,7 +624,7 @@ func refreshChatPickerProviderModelsWithReceipt(session *ChatSession, providerNa
 // 所在的 provider，并把 /provider refresh 的报告压缩成一行摘要。列表本身由调用
 // 方重开，用户随即看到新模型，所以这里不需要整份报告。
 func refreshChatPickerProviderModels(session *ChatSession, providerName string) CommandResult {
-	result, _ := refreshChatPickerProviderModelsWithReceipt(session, providerName)
+	result, _ := refreshChatPickerProviderModelsWithReceipt(session, providerName, nil)
 	return result
 }
 

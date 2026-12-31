@@ -165,7 +165,7 @@ func TestRefreshChatPickerProviderModelsWritesFetchedCatalog(t *testing.T) {
 	item.Enabled = true
 	cfg.Providers.Items["alpha"] = item
 
-	result := refreshChatPickerProviderModels(&ChatSession{Config: cfg}, "alpha")
+	result, _ := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha", allowRefreshProbe)
 	text := chatAccountCommandText(t, result)
 	if !strings.Contains(text, "已刷新 provider alpha") {
 		t.Fatalf("result = %q, want a success summary", text)
@@ -181,6 +181,8 @@ func TestRefreshChatPickerProviderModelsWritesFetchedCatalog(t *testing.T) {
 		}
 	}
 }
+
+func allowRefreshProbe(string, int, int) (bool, error) { return true, nil }
 
 func TestRefreshChatPickerProbesNewCodexModelWithoutCard(t *testing.T) {
 	for _, tc := range []struct {
@@ -219,7 +221,7 @@ func TestRefreshChatPickerProbesNewCodexModelWithoutCard(t *testing.T) {
 			provider := cfg.Providers.Items["alpha"]
 			provider.Protocol, provider.BaseURL, provider.APIPath, provider.APIKey = "codex", server.URL, "/custom/responses", "test-key"
 			cfg.Providers.Items["alpha"] = provider
-			result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha")
+			result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha", allowRefreshProbe)
 			got := readProviderModelsInConfig(t, path, "alpha")
 			if probes.Load() != 1 || containsFold(got, "gpt-6.1-sol") != tc.wantAdded {
 				t.Fatalf("probe calls=%d models=%v receipt=%+v", probes.Load(), got, receipt)
@@ -257,9 +259,16 @@ func TestRefreshChatPickerProbesMultipleNewCodexModels(t *testing.T) {
 	provider := cfg.Providers.Items["alpha"]
 	provider.Protocol, provider.BaseURL, provider.APIKey = "codex", server.URL, "test-key"
 	cfg.Providers.Items["alpha"] = provider
-	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha")
+	confirmations := 0
+	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha", func(name string, count, requests int) (bool, error) {
+		confirmations++
+		if probes.Load() != 0 || name != "alpha" || count != 2 || requests != 2 {
+			t.Fatalf("confirmation after %d probes: %q models=%d requests=%d", probes.Load(), name, count, requests)
+		}
+		return true, nil
+	})
 	models := readProviderModelsInConfig(t, path, "alpha")
-	if probes.Load() != 2 || !containsFold(models, "gpt-6.1-sol") || !containsFold(models, "gpt-6.1-terra") {
+	if confirmations != 1 || probes.Load() != 2 || !containsFold(models, "gpt-6.1-sol") || !containsFold(models, "gpt-6.1-terra") {
 		t.Fatalf("probe calls=%d models=%v receipt=%+v result=%s", probes.Load(), models, receipt, chatAccountCommandText(t, result))
 	}
 }
@@ -434,7 +443,10 @@ func TestRefreshChatPickerProviderModelsWithReceiptReportsUpToDateWithoutChanges
 	cfg := chatModelAddTestConfig(t, path, "alpha", "m-a", []string{"m-a", "m-b"})
 	seedChatRefreshableProvider(cfg, "alpha", server.URL)
 
-	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha")
+	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha", func(string, int, int) (bool, error) {
+		t.Fatal("no new models: must not prompt")
+		return false, nil
+	})
 	if strings.TrimSpace(receipt.Summary) == "" || strings.TrimSpace(receipt.Detail) == "" {
 		t.Fatalf("receipt = %+v, want both header and preview text", receipt)
 	}
@@ -456,7 +468,7 @@ func TestRefreshChatPickerProviderModelsWithReceiptReportsFetchFailure(t *testin
 	cfg := chatModelAddTestConfig(t, path, "alpha", "m-a", []string{"m-a"})
 	seedChatRefreshableProvider(cfg, "alpha", "http://127.0.0.1:1")
 
-	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha")
+	result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "alpha", nil)
 	for name, text := range map[string]string{"summary": receipt.Summary, "detail": receipt.Detail} {
 		if strings.TrimSpace(text) == "" {
 			t.Fatalf("%s = %q, want the failure reason surfaced in the picker", name, text)
@@ -481,7 +493,7 @@ func TestRefreshChatPickerProviderModelsWithReceiptReportsFetchFailure(t *testin
 // provider 名与配置对不上时也必须给副屏回执（配置读/解析失败同样走这条路）。
 func TestRefreshChatPickerProviderModelsWithReceiptReportsErrors(t *testing.T) {
 	t.Run("missing provider name", func(t *testing.T) {
-		_, receipt := refreshChatPickerProviderModelsWithReceipt(nil, "  ")
+		_, receipt := refreshChatPickerProviderModelsWithReceipt(nil, "  ", nil)
 		if !strings.Contains(receipt.Summary, "未指定 provider") || !strings.Contains(receipt.Detail, "未指定 provider") {
 			t.Fatalf("receipt = %+v, want the missing-provider guard", receipt)
 		}
@@ -490,7 +502,7 @@ func TestRefreshChatPickerProviderModelsWithReceiptReportsErrors(t *testing.T) {
 	t.Run("unknown provider", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.yaml")
 		cfg := chatModelAddTestConfig(t, path, "alpha", "m-a", []string{"m-a"})
-		result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "nope")
+		result, receipt := refreshChatPickerProviderModelsWithReceipt(&ChatSession{Config: cfg}, "nope", nil)
 		if strings.TrimSpace(receipt.Summary) == "" || strings.TrimSpace(receipt.Detail) == "" {
 			t.Fatalf("receipt = %+v, want both fields populated", receipt)
 		}
