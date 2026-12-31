@@ -928,14 +928,14 @@
     <div id="tab-privacy" class="tab-panel">
       <form class="config-section" id="global-privacy-form" autocomplete="off">
         <div class="config-section-title">全局隐私/脱敏</div>
-        <p class="cfg-hint">全局开关开启时默认对所有 Provider 生效；关闭时仅显式开启的模型生效。Provider 只选择继承全局规则或使用本地规则，模型开关优先。预置规则匹配消息中的 Bearer、skey、API Key 和 sk- 密钥，实际请求认证头保持不变。</p>
+        <p class="cfg-hint">全局开关开启时默认对所有 Provider 生效；关闭时仅显式开启的模型生效。Provider 只选择继承全局规则或使用本地规则，模型开关优先。预置规则覆盖 Bearer、skey、API Key、sk-、认证头/凭据字段、私有引用与 private- 敏感串；实际请求认证头保持不变。每条规则可单独启用或停用。</p>
         <fieldset class="config-form-block cfg-privacy" id="global-privacy-fields" disabled>
           <div class="cfg-label-row">
             <label><input id="global-privacy-enabled" type="checkbox"> 全局开关：默认对所有 Provider 启用脱敏</label>
             <button type="button" id="global-privacy-add" class="cfg-btn">添加规则</button>
             <button type="button" id="global-privacy-restore" class="cfg-btn">恢复预置规则</button>
           </div>
-          <p class="cfg-hint">规则从上到下执行，留空替换内容将生成编号占位符。规则明文保存，建议用正则匹配敏感值。</p>
+          <p class="cfg-hint">每条规则均可单独启用或停用；停用后不参与脱敏，也不校验匹配内容。启用规则从上到下执行，留空替换内容将生成编号占位符。规则明文保存，建议用正则匹配敏感值。</p>
           <div id="global-privacy-rules"></div>
           <p class="cfg-hint" id="global-privacy-empty">尚无规则。开启后也不会替换任何内容。</p>
           <button type="submit" class="cfg-btn primary-btn">保存全局配置</button>
@@ -1299,7 +1299,7 @@
                   <button type="button" id="cfg-privacy-add" class="cfg-btn">添加规则</button>
                 </div>
                 <p class="cfg-hint">可在下方模型编辑器中单独开启或关闭。仅处理发往模型的文本，包括系统指令、历史、工具参数和结果。本地历史保留原文。</p>
-                <p class="cfg-hint">规则按顺序执行，替换内容按原文写入。留空会生成 [PRIVATE_1] 等占位符，同一请求中相同内容共用编号。规则明文保存，建议用正则匹配敏感值。</p>
+                <p class="cfg-hint">每条规则均有启用开关；停用后不参与脱敏，也不校验匹配内容。启用规则按顺序执行，替换内容按原文写入。留空会生成 [PRIVATE_1] 等占位符，同一请求中相同内容共用编号。规则明文保存，建议用正则匹配敏感值。</p>
                 <div id="cfg-privacy-rules"></div>
                 <p class="cfg-hint" id="cfg-privacy-empty">尚无规则。开启后也不会替换任何内容。</p>
                 </fieldset>

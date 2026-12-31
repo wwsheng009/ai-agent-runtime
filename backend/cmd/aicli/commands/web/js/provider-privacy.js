@@ -37,17 +37,25 @@ export function openPrivacyEditor(privacy, prefix = "cfg-privacy-") {
       <label>匹配内容<textarea rows="2" data-pattern required spellcheck="false"></textarea></label>
       <label>替换为（可留空）<textarea rows="2" data-replacement placeholder="[PRIVATE_1]" spellcheck="false"></textarea></label>
       <div>
+        <label class="cfg-privacy-enabled"><input type="checkbox" data-enabled checked>启用</label>
         <button type="button" class="cfg-btn" data-up aria-label="上移">↑</button>
         <button type="button" class="cfg-btn" data-down aria-label="下移">↓</button>
         <button type="button" class="cfg-btn" data-delete>删除</button>
       </div>`;
     const kind = row.querySelector("[data-kind]");
     const pattern = row.querySelector("[data-pattern]");
+    const enabled = row.querySelector("[data-enabled]");
     kind.value = rule.kind || "literal";
     kind.onchange = () => {
       pattern.placeholder = kind.value === "regex" ? "例如 EMP-[0-9]+" : "例如 项目代号";
     };
     kind.onchange();
+    enabled.checked = rule.enabled !== false;
+    enabled.onchange = () => {
+      pattern.required = enabled.checked;
+      row.classList.toggle("cfg-privacy-disabled", !enabled.checked);
+    };
+    enabled.onchange();
     pattern.value = rule.pattern || "";
     row.querySelector("[data-replacement]").value = rule.replacement || "";
     row.querySelector("[data-up]").onclick = () => {
@@ -78,7 +86,8 @@ export function readPrivacyEditor(prefix = "cfg-privacy-") {
   const rules = Array.from(configEl(prefix + "rules").children, (row) => ({
       kind: row.querySelector("[data-kind]").value,
       pattern: row.querySelector("[data-pattern]").value,
-      replacement: row.querySelector("[data-replacement]").value
+      replacement: row.querySelector("[data-replacement]").value,
+      ...(row.querySelector("[data-enabled]").checked ? {} : { enabled: false })
   }));
   const enabled = configEl(prefix + "enabled");
   if (enabled) return { enabled: enabled.checked, rules };

@@ -57,10 +57,13 @@ func (p *ProviderConfig) UnmarshalYAML(value *yaml.Node) error {
 // all providers by default.
 func Defaults() Config {
 	return Config{Rules: []Rule{
-		{Kind: "regex", Pattern: `(?i)\bBearer[ \t]+[A-Za-z0-9._~+/-]+=*`, Replacement: "Bearer [REDACTED]"},
-		{Kind: "regex", Pattern: `(?i)\bskey["']?[ \t]*[:=][ \t]*["']?[^\s"',;&}]+`, Replacement: "skey=[REDACTED]"},
-		{Kind: "regex", Pattern: `(?i)\b(?:x-api-key|api[_-]?key)["']?[ \t]*[:=][ \t]*["']?[^\s"',;&}]+`, Replacement: "api_key=[REDACTED]"},
+		{Kind: "regex", Pattern: `(?i)\bBearer[ \t]+[A-Za-z0-9._~+/-]+=*`, Replacement: "[REDACTED]"},
+		{Kind: "regex", Pattern: `(?i)\bskey["']?[ \t]*[:=][ \t]*["']?[^\s"',;&}]+`, Replacement: "[REDACTED]"},
+		{Kind: "regex", Pattern: `(?i)\b(?:x-api-key|api[_-]?key)["']?[ \t]*[:=][ \t]*["']?[^\s"',;&}]+`, Replacement: "[REDACTED]"},
 		{Kind: "regex", Pattern: `(?i)\b(?:sk|skey)-[A-Za-z0-9_-]{8,}`, Replacement: "[API_KEY]"},
+		{Kind: "regex", Pattern: `(?i)\b(?:` + "auth" + `orization|proxy-` + "auth" + `orization|x-auth-token|access[_-]?token|refresh[_-]?token)["']?[ \t]*[:=][ \t]*["']?[^\s"',;&}\]]+`, Replacement: "[REDACTED]"},
+		{Kind: "regex", Pattern: `(?i)\bpirten_ref:v1:[A-Za-z0-9_=-]+`, Replacement: "[REDACTED]"},
+		{Kind: "regex", Pattern: `(?i)\bprivate-[A-Za-z0-9_.-]+`, Replacement: "[REDACTED]"},
 	}}
 }
 
@@ -111,11 +114,30 @@ type Rule struct {
 	Kind        string `yaml:"kind" mapstructure:"kind" json:"kind"`
 	Pattern     string `yaml:"pattern" mapstructure:"pattern" json:"pattern"`
 	Replacement string `yaml:"replacement,omitempty" mapstructure:"replacement" json:"replacement,omitempty"`
+	// Enabled defaults to true when omitted so existing configs stay active.
+	Enabled *bool `yaml:"enabled,omitempty" mapstructure:"enabled" json:"enabled,omitempty"`
+}
+
+// IsEnabled reports whether a rule participates in redaction.
+func (r Rule) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+func (r Rule) Clone() Rule {
+	if r.Enabled != nil {
+		v := *r.Enabled
+		r.Enabled = &v
+	}
+	return r
 }
 
 func (c Config) Clone() Config {
 	// Keep an explicitly cleared list as [] when returning it to the editors.
-	c.Rules = slices.Clone(c.Rules)
+	rules := make([]Rule, len(c.Rules))
+	for i, r := range c.Rules {
+		rules[i] = r.Clone()
+	}
+	c.Rules = rules
 	return c
 }
 
@@ -133,6 +155,9 @@ type matcher struct {
 func compileRules(rules []Rule) ([]matcher, error) {
 	matchers := make([]matcher, 0, len(rules))
 	for i, r := range rules {
+		if !r.IsEnabled() {
+			continue
+		}
 		pattern := r.Pattern
 		if pattern == "" {
 			return nil, fmt.Errorf("privacy.rules[%d]: a non-empty pattern is required", i)

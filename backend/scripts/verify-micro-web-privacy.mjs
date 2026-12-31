@@ -51,6 +51,13 @@ assert.equal(document.activeElement, pattern);
 assert.equal(pattern.checkValidity(), false);
 pattern.value = " <private> ";
 pattern.dispatchEvent(new window.Event("input", { bubbles: true }));
+const ruleEnabled = extra.querySelector("[data-enabled]");
+assert.equal(ruleEnabled.checked, true);
+ruleEnabled.click();
+assert.equal(pattern.required, false);
+assert.ok(extra.classList.contains("cfg-privacy-disabled"));
+ruleEnabled.click();
+assert.equal(pattern.required, true);
 extra.querySelector("[data-up]").click();
 $("tab-log-btn").click();
 assert.ok(!$("tab-privacy").classList.contains("active"));
@@ -102,6 +109,11 @@ $("cfg-privacy-rules").querySelector("[data-pattern]").value = "EMP-[0-9]+";
 assert.deepEqual(readPrivacyEditor("cfg-privacy-"), {
   inherit_rules: false,
   rules: [{ kind: "literal", pattern: "EMP-[0-9]+", replacement: "" }],
+});
+$("cfg-privacy-rules").querySelector("[data-enabled]").click();
+assert.deepEqual(readPrivacyEditor("cfg-privacy-"), {
+  inherit_rules: false,
+  rules: [{ kind: "literal", pattern: "EMP-[0-9]+", replacement: "", enabled: false }],
 });
 $("cfg-privacy-inherit").click();
 assert.equal($("cfg-privacy-local").hidden, true);

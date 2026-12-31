@@ -2005,6 +2005,9 @@ body.sidebar-collapsed #sidebar {
 .cfg-privacy-rule label { display: grid; min-width: 0; gap: 4px; }
 .cfg-privacy .cfg-btn { min-height: 28px; }
 .cfg-privacy-rule .cfg-btn { min-width: 28px; padding-inline: 6px; }
+.cfg-privacy-rule > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cfg-privacy-enabled { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg2); white-space: nowrap; }
+.cfg-privacy-disabled { opacity: .55; }
 .cfg-privacy :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 800px) {
   .cfg-privacy-rule { grid-template-columns: minmax(0, 1fr); }
