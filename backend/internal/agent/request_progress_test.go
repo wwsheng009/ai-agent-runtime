@@ -54,24 +54,26 @@ func TestRequestProgressEventsIncludeToolContinuationInTurnMode(t *testing.T) {
 	require.Len(t, started, 4)
 	require.Len(t, finished, 4)
 	require.Len(t, provider.requests, len(started))
-	require.NotEmpty(t, updates)
-	require.Equal(t, 2, updates[0].Payload["window_users"])
-	require.Equal(t, 3, updates[len(updates)-1].Payload["window_users"])
-	require.Equal(t, 4, updates[len(updates)-1].Payload["window_assistants"])
+	require.Len(t, updates, len(started))
 	users, assistants := 0, 0
 	for i := range started {
 		// The prefix counts once in every request view, but is never a
 		// submitted input that could turn a tool continuation into a user req.
 		var inputs []string
+		sentAssistants := 0
 		for _, msg := range provider.requests[i].Messages {
 			if msg.Role == "user" {
 				inputs = append(inputs, msg.Content)
+			} else if msg.Role == "assistant" {
+				sentAssistants++
 			}
 		}
 		require.Len(t, inputs, []int{2, 2, 3, 3}[i])
 		require.Equal(t, "workspace prefix", inputs[0])
-		require.Equal(t, len(inputs), started[i].Payload["window_users"])
-		require.Equal(t, i, started[i].Payload["window_assistants"])
+		for _, event := range []events.Event{started[i], finished[i], updates[i]} {
+			require.Equal(t, len(inputs), event.Payload["window_users"])
+			require.Equal(t, sentAssistants, event.Payload["window_assistants"])
+		}
 		source := []string{"user", "assistant", "user", "assistant"}[i]
 		require.Equal(t, source, started[i].Payload["compact_request_source"])
 		require.Equal(t, users, started[i].Payload["compact_user_requests"])

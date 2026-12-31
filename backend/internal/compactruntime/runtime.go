@@ -26,6 +26,7 @@ const (
 	ModeSummary       = agentconfig.CompactModeSummary
 	ModeNative        = agentconfig.CompactModeNative
 	ModeDeterministic = agentconfig.CompactModeDeterministic
+	ModeCustom        = agentconfig.CompactModeCustom
 	ModeHandoff       = "handoff" // manual, read-only; never a model preference
 
 	PhasePreTurn = "pre_turn"
@@ -45,6 +46,8 @@ const (
 // TokenCounter estimates message token usage for trigger decisions.
 type TokenCounter func([]types.Message) int
 
+type HandoffWrite func(context.Context, string, types.ToolCall, []types.Message) (map[string]any, error)
+
 // Request describes one auto compact evaluation.
 type Request struct {
 	// OperationID is stable for one source window and compaction phase. When
@@ -52,6 +55,8 @@ type Request struct {
 	// post-commit effects can be retried by another process.
 	OperationID    string             `json:"-"`
 	Session        llm.SessionContext `json:"-"`
+	HandoffWrite   HandoffWrite       `json:"-"`
+	SummaryContext []types.Message    `json:"-"`
 	TriggerReason  string
 	PromptCacheKey string
 	SessionID      string
@@ -78,7 +83,8 @@ type Request struct {
 	// Tools optionally carries the caller's frozen chat tool surface. When set,
 	// summary mode keeps that tools prefix and forces tool_choice=none so the
 	// summary pass can reuse provider prompt cache without executing tools.
-	Tools []types.ToolDefinition
+	Tools     []types.ToolDefinition
+	OmitTools bool
 	// InputBudget optionally carries the enforced provider input budget — the
 	// same number the prompt preflight gate admits a request against:
 	// min(prompt budget, context window − reserved output tokens). When > 0 and
@@ -90,10 +96,24 @@ type Request struct {
 }
 
 func (r Request) cacheKey() string {
+	if active := r.activeSession(); active.CompactCacheKey != "" || active.ThreadID != "" && active.ThreadID != r.SessionID && r.Session.ThreadID == r.SessionID {
+		return llm.SessionPromptCacheKey(active, active.ThreadID)
+	}
 	if key := strings.TrimSpace(r.PromptCacheKey); key != "" {
 		return key
 	}
 	return llm.PromptCacheKeyForEpoch(r.SessionID, r.Session.Epoch)
+}
+
+func (r Request) activeSession() llm.SessionContext {
+	return llm.HandoffSession(r.Session, r.SessionID, r.History)
+}
+
+func (r Request) upstreamID() string {
+	if active := r.activeSession(); active.ThreadID != "" && r.Session.ThreadID == r.SessionID {
+		return active.ThreadID
+	}
+	return strings.TrimSpace(r.SessionID)
 }
 
 // Native -> summary fallback rebuilds only the branch description. The
@@ -103,6 +123,7 @@ func (r Request) modelSession(implementation string) llm.SessionContext {
 	if s.ThreadID == "" || s.ThreadID != strings.TrimSpace(r.SessionID) {
 		return llm.SessionContext{}
 	}
+	s = r.activeSession()
 	c := llm.CompactionContext{Trigger: "automatic", Reason: r.TriggerReason, Phase: normalizedPhase(r.Phase), Implementation: implementation}
 	switch c.Reason {
 	case "manual":
@@ -117,7 +138,10 @@ func (r Request) modelSession(implementation string) llm.SessionContext {
 
 // Result captures a successful history replacement.
 type Result struct {
-	OperationID string
+	PreviousThreadID       string `json:"-"`
+	CompactSessionStrategy string
+	OperationID            string
+	saveHandoff            func() error
 	// RefreshIntent travels with the replacement, never in the prompt. Only a
 	// durable refresher can supply the destination of an outbox entry.
 	RefreshIntent      *contextmgr.MemoryRefreshRequest   `json:"-"`
@@ -154,10 +178,11 @@ func (r *Result) PublishCommitted() {
 
 // Status captures skip/failure context for observability.
 type Status struct {
-	Mode                 string
-	Phase                string
-	Reason               string
-	NativeFallbackReason string
+	CompactSessionStrategy string
+	Mode                   string
+	Phase                  string
+	Reason                 string
+	NativeFallbackReason   string
 	// HandoffText is a manual response only. Never copy it into events or errors.
 	HandoffText       string `json:"-"`
 	ResolvedProvider  string
@@ -181,8 +206,12 @@ type Runtime struct {
 }
 
 type threshold struct {
+	SessionStrategy   string
+	ConfiguredMode    string
 	ResolvedProvider  string
 	ResolvedModel     string
+	HandoffPrompt     string
+	ResumePrompt      string
 	Mode              string
 	NativeDisabled    bool
 	MaxContextTokens  int
@@ -231,6 +260,9 @@ func pendingBatchStart(history []types.Message) int {
 // MaybeCompact prepares a candidate, not a commit. The caller must validate
 // and persist ReplacementHistory before invoking Result.PublishCommitted.
 func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Status, error) {
+	if req.OmitTools {
+		req.Tools = nil
+	}
 	mode, ok := ParseMode(req.Mode)
 	status := Status{Mode: mode, Phase: normalizedPhase(req.Phase)}
 	if !ok {
@@ -275,6 +307,13 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if !req.Force && status.TokenBefore <= limit.TriggerTokenLimit {
 		status.Reason = "below_limit"
 		return nil, status, nil
+	}
+	if err := resolveSessionStrategy(r.llmRuntime, mode, &limit, &status); err != nil {
+		status.Reason = "invalid_compact_session_strategy"
+		return nil, status, err
+	}
+	if limit.SessionStrategy != agentconfig.CompactSessionCodex {
+		req.SummaryContext = nil
 	}
 	if limit.Mode == ModeNative && limit.NativeDisabled {
 		status.Reason = "remote_compact_disabled"
@@ -324,8 +363,18 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	req.PendingInput = start < len(source)
 	var pending []types.Message
 	if req.PendingInput {
-		pending = cloneMessages(source[start:])
 		req.History = source[:start:start]
+		if limit.SessionStrategy == agentconfig.CompactSessionNew {
+			for _, row := range source[start:] {
+				if req.Inputs.Pending(row) || req.Inputs == nil && types.ConversationRole(row) == "user" {
+					pending = append(pending, *row.Clone())
+				} else {
+					req.History = append(req.History, row)
+				}
+			}
+		} else {
+			pending = cloneMessages(source[start:])
+		}
 		_, prefix := splitMessages(req.History)
 		if len(prefix) == 0 {
 			status.Reason = "no_consumed_prefix"
@@ -377,6 +426,12 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	if err != nil || result == nil || len(result.ReplacementHistory) == 0 {
 		return nil, status, err
 	}
+	if limit.SessionStrategy != "" {
+		if err := stageCompactSession(req, limit, result, counter); err != nil {
+			status.Reason = "invalid_compact_session"
+			return nil, status, err
+		}
+	}
 	if len(pending) > 0 {
 		result.ReplacementHistory = append(result.ReplacementHistory, pending...)
 		result.TokenBefore = status.TokenBefore
@@ -404,6 +459,26 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 		result.Mode = limit.Mode
 	}
 	result.OperationID = req.OperationID
+	if limit.SessionStrategy != "" && r.llmRuntime != nil {
+		previous := req.upstreamID()
+		result.PreviousThreadID = previous
+		result.afterCommit = sync.OnceFunc(func() { r.llmRuntime.Responses.CloseThread(previous) })
+	}
+	if result.Mode == ModeCustom {
+		if result.saveHandoff == nil {
+			status.Reason = "handoff_write_missing"
+			return nil, status, errors.New("missing handoff write")
+		}
+		if err := result.saveHandoff(); err != nil {
+			status.Reason = "handoff_write_failed"
+			return nil, status, err
+		}
+		result.saveHandoff = nil
+		if err := ctx.Err(); err != nil {
+			return nil, status, err
+		}
+		return result, status, nil
+	}
 	if r.contextManager != nil {
 		intent := contextmgr.MemoryRefreshRequest{
 			OperationID: req.OperationID, SessionID: req.SessionID,
@@ -416,7 +491,11 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 			}
 		}
 		ledger := result.LedgerIntent
+		retire := result.afterCommit
 		result.afterCommit = sync.OnceFunc(func() {
+			if retire != nil {
+				retire()
+			}
 			post, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := r.contextManager.PublishCompactionLedger(post, ledger); err != nil {
@@ -447,6 +526,7 @@ func compactOperationID(req Request) string {
 		KeepRecent     int
 		History        []types.Message
 		Tools          []types.ToolDefinition
+		OmitTools      bool `json:",omitempty"`
 	}{
 		SessionID:      strings.TrimSpace(req.SessionID),
 		SessionEpoch:   req.Session.Epoch,
@@ -459,6 +539,7 @@ func compactOperationID(req Request) string {
 		KeepRecent:     req.KeepRecentMessages,
 		History:        req.History,
 		Tools:          req.Tools,
+		OmitTools:      req.OmitTools,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -540,9 +621,13 @@ func resolveAutoCompactThreshold(runtime *llm.LLMRuntime, providerName, model, r
 	}
 
 	limit := threshold{
+		SessionStrategy:  capability.CompactSessionStrategy,
+		ConfiguredMode:   capability.AutoCompactMode,
 		ResolvedProvider: resolvedProvider,
 		ResolvedModel:    resolvedModel,
 		Mode:             resolveAutoCompactMode(requestedMode, capability.AutoCompactMode, capability.SupportsRemoteCompact),
+		HandoffPrompt:    capability.AutoCompactPrompt,
+		ResumePrompt:     capability.AutoCompactResumePrompt,
 		NativeDisabled:   capability.SupportsRemoteCompact != nil && !*capability.SupportsRemoteCompact,
 		MaxContextTokens: capability.MaxContextTokens,
 	}
@@ -637,7 +722,7 @@ func (r *Runtime) adapterForMode(mode string) (Adapter, string) {
 		return nil, "compact_runtime_unavailable"
 	}
 	switch mode {
-	case ModeSummary, ModeDeterministic:
+	case ModeSummary, ModeDeterministic, ModeCustom:
 		if r.summary == nil {
 			return nil, "summary_adapter_unavailable"
 		}

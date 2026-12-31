@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -214,16 +215,12 @@ func TestMaybeCompactUsesModelSpecificLimit(t *testing.T) {
 	require.Equal(t, "provider-a", status.ResolvedProvider)
 	require.Equal(t, 0, provider.callCount)
 	require.Equal(t, 1, provider.streamCount)
-	require.Len(t, result.ReplacementHistory, 4)
+	require.Len(t, result.ReplacementHistory, 2)
 	require.Equal(t, "system", result.ReplacementHistory[0].Role)
 	require.Equal(t, "user", result.ReplacementHistory[1].Role)
-	require.Equal(t, "user", result.ReplacementHistory[2].Role)
-	require.Equal(t, "assistant", result.ReplacementHistory[3].Role)
 	require.Equal(t, "compaction", result.ReplacementHistory[1].Metadata["context_stage"])
 	require.Equal(t, ModeSummary, result.ReplacementHistory[1].Metadata["compact_mode"])
-	require.Equal(t, "Continue and summarize the root cause.", result.ReplacementHistory[2].Content)
-	require.Equal(t, "The latest logs point at a missing provider config.", result.ReplacementHistory[3].Content)
-	require.Equal(t, 2, result.CompactedMessages)
+	require.Equal(t, 4, result.CompactedMessages)
 }
 
 func TestMaybeCompactTriggersMemoryRefreshBarrier(t *testing.T) {
@@ -396,21 +393,17 @@ func TestMaybeCompactRetriesWithoutMaxTokensWhenProviderRejectsIt(t *testing.T) 
 	require.NotEqual(t, "deterministic_fallback", summary.Metadata.GetString("summary_source", ""))
 }
 
-func TestFitLocalCompactSummaryMaxTokensReservesRecentContext(t *testing.T) {
+func TestFitLocalCompactSummaryMaxTokensReservesSystemOnly(t *testing.T) {
 	counter := func(messages []types.Message) int { return len(messages) * 60 }
 	maxTokens := fitLocalCompactSummaryMaxTokens(
 		2048,
 		Request{ReplacementTokenLimit: 600},
 		0,
 		[]types.Message{*types.NewSystemMessage("system")},
-		[]types.Message{
-			*types.NewUserMessage("active request"),
-			*types.NewAssistantMessage("current progress"),
-		},
 		counter,
 	)
 
-	require.Equal(t, 240, maxTokens)
+	require.Equal(t, 270, maxTokens)
 }
 
 func TestFitLocalCompactSummaryMaxTokensCapsByContextWindow(t *testing.T) {
@@ -418,7 +411,6 @@ func TestFitLocalCompactSummaryMaxTokensCapsByContextWindow(t *testing.T) {
 		16384,
 		Request{},
 		5000,
-		nil,
 		nil,
 		nil,
 	)
@@ -432,7 +424,6 @@ func TestFitLocalCompactSummaryMaxTokensLeavesUnconfiguredBudgetUnset(t *testing
 		Request{ReplacementTokenLimit: 6000},
 		5000,
 		[]types.Message{*types.NewSystemMessage("system")},
-		[]types.Message{*types.NewUserMessage("active request")},
 		func(messages []types.Message) int { return len(messages) * 60 },
 	)
 
@@ -716,6 +707,7 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 		wantMode, wantReason      string
 	}{
 		{"auto", "", ModeAuto, new(true), 1, 1, ModeSummary, ""},
+		{"native_header_timeout", "", ModeAuto, new(true), 1, 1, ModeSummary, ""},
 		{"legacy", ModeNative, "", nil, 1, 1, ModeSummary, ""},
 		{"opt_out", ModeNative, ModeAuto, new(false), 0, 1, ModeSummary, ""},
 		{"strict_disabled", "", ModeNative, new(false), 0, 0, ModeNative, "remote_compact_disabled"},
@@ -727,9 +719,23 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var native, summary atomic.Int32
+			var headerTimeout time.Duration
+			if tc.name == "native_header_timeout" {
+				headerTimeout = 250 * time.Millisecond
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/responses/compact") {
 					native.Add(1)
+					if headerTimeout > 0 {
+						_, err := io.Copy(io.Discard, r.Body)
+						assert.NoError(t, err)
+						select {
+						case <-r.Context().Done():
+						case <-time.After(5 * time.Second):
+							t.Error("native request stayed open after response header timeout")
+						}
+						return
+					}
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprint(w, `{"error":{"code":"invalid_request_error","message":"不支持上下文压缩"}}`)
 					return
@@ -753,6 +759,7 @@ func TestMaybeCompactCodexModeRoutingOnWire(t *testing.T) {
 			defer server.Close()
 			provider, err := llm.NewProvider(&llm.ProviderConfig{
 				Name: "test", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+				ResponseHeaderTimeout: headerTimeout,
 				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{
 					"m": {AutoCompactMode: tc.preference, SupportsRemoteCompact: tc.enabled},
 				},
@@ -809,17 +816,11 @@ func TestDeterministicCompactReimportsLegacyWithoutReplayingIt(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, result, reason)
 		history = result.ReplacementHistory
-		require.Len(t, history, 2)
+		require.Len(t, history, 1)
 		summary := requireCompactionMessage(t, history)
 		require.Contains(t, summary.Content, "Original objective:\n- inspect the provider")
 		require.Equal(t, 1, strings.Count(summary.Content, "Compacted context from earlier turns"))
-		for i := range history {
-			if history[i].Metadata.GetString("context_stage", "") == "compaction" {
-				history[i].Metadata = nil // Simulate a legacy session reload.
-			} else {
-				require.Equal(t, "continue", history[i].Content)
-			}
-		}
+		history[0].Metadata = nil // Simulate a legacy session reload.
 	}
 }
 
@@ -833,7 +834,7 @@ func TestCompactPartialMetadataSeparatesDialogueFromCheckpoints(t *testing.T) {
 	require.Contains(t, text, "Prior compacted context:\n- 已定位请求路径")
 	require.Contains(t, text, "Original objective:\n- 检查错误处理")
 	require.NotContains(t, text, "opaque placeholder")
-	require.Equal(t, history[2:], selectCompactionRecentMessages(history, 3, nil, 0))
+	require.Empty(t, selectCompactionRecentMessages(history, 3, nil, 0))
 }
 
 func TestCompactTailOnlyAnnotatesExplicitCheckpoint(t *testing.T) {
@@ -1068,7 +1069,7 @@ func TestBuildFittedLocalCompactionRequestPreservesLeadingUserAnchor(t *testing.
 	require.Equal(t, localCompactionPrompt, fitted.Messages[len(fitted.Messages)-1].Content)
 }
 
-func TestSelectCompactionRecentMessagesHonorsCountAndKeepsAssistantProgress(t *testing.T) {
+func TestSelectCompactionRecentMessagesDoesNotReplaySummarizedDialogue(t *testing.T) {
 	history := []types.Message{
 		*types.NewUserMessage("old request"),
 		*types.NewAssistantMessage("old progress"),
@@ -1077,13 +1078,7 @@ func TestSelectCompactionRecentMessagesHonorsCountAndKeepsAssistantProgress(t *t
 	}
 	counter := func(messages []types.Message) int { return len(messages) * 10 }
 
-	retained := selectCompactionRecentMessages(history, 2, counter, 100)
-	require.Len(t, retained, 2)
-	assert.Equal(t, "current request", retained[0].Content)
-	assert.Equal(t, "current progress", retained[1].Content)
-
-	retained = selectCompactionRecentMessages(history, 4, counter, 100)
-	require.Len(t, retained, 4)
+	require.Empty(t, selectCompactionRecentMessages(history, 4, counter, 100))
 }
 
 func TestSelectCompactionRecentMessagesKeepsCompleteToolBatch(t *testing.T) {
@@ -1100,10 +1095,12 @@ func TestSelectCompactionRecentMessagesKeepsCompleteToolBatch(t *testing.T) {
 	}
 
 	retained := selectCompactionRecentMessages(history, 4, nil, 0)
-	require.Len(t, retained, 4)
-	require.Len(t, retained[1].ToolCalls, 2)
-	assert.Equal(t, "call-1", retained[2].ToolCallID)
-	assert.Equal(t, "call-2", retained[3].ToolCallID)
+	require.Len(t, retained, 3)
+	require.Len(t, retained[0].ToolCalls, 2)
+	assert.Equal(t, "call-1", retained[1].ToolCallID)
+	assert.Equal(t, "call-2", retained[2].ToolCallID)
+	require.Empty(t, selectCompactionRecentMessages(history, 2, nil, 0))
+	require.Empty(t, selectCompactionRecentMessages(history, 4, func(m []types.Message) int { return len(m) * 10 }, 29))
 }
 
 func TestSelectCompactionRecentMessagesDropsIncompleteToolBatch(t *testing.T) {
@@ -1119,8 +1116,7 @@ func TestSelectCompactionRecentMessagesDropsIncompleteToolBatch(t *testing.T) {
 	}
 
 	retained := selectCompactionRecentMessages(history, 8, nil, 0)
-	require.Len(t, retained, 1)
-	assert.Equal(t, "inspect the files", retained[0].Content)
+	require.Empty(t, retained)
 }
 
 func TestSelectCompactionRecentMessagesDropsStaleSummaryAndOrphanTool(t *testing.T) {
@@ -1134,16 +1130,10 @@ func TestSelectCompactionRecentMessagesDropsStaleSummaryAndOrphanTool(t *testing
 	}
 
 	retained := selectCompactionRecentMessages(history, 8, nil, 0)
-	require.Len(t, retained, 2)
-	assert.Equal(t, "current request", retained[0].Content)
-	assert.Equal(t, "current progress", retained[1].Content)
-	for _, message := range retained {
-		assert.NotEqual(t, "tool", message.Role)
-		assert.NotEqual(t, "compaction", message.Metadata.GetString("context_stage", ""))
-	}
+	require.Empty(t, retained)
 }
 
-func TestSelectCompactionRecentMessagesPinsOversizedActiveUser(t *testing.T) {
+func TestSelectCompactionRecentMessagesDoesNotPinOversizedConsumedUser(t *testing.T) {
 	history := []types.Message{
 		*types.NewUserMessage("old request"),
 		*types.NewAssistantMessage("old progress"),
@@ -1158,8 +1148,7 @@ func TestSelectCompactionRecentMessagesPinsOversizedActiveUser(t *testing.T) {
 	}
 
 	retained := selectCompactionRecentMessages(history, 8, counter, 10)
-	require.Len(t, retained, 1)
-	assert.Contains(t, retained[0].Content, "current request")
+	require.Empty(t, retained)
 }
 
 func TestBuildDeterministicCompactSummaryRetainsLatestItems(t *testing.T) {
@@ -1877,7 +1866,9 @@ func TestMaybeCompactUsesNativeAdapterWhenCapabilitySupportsIt(t *testing.T) {
 	require.Equal(t, ModeNative, result.Mode)
 	require.Equal(t, 0, provider.callCount)
 	require.Equal(t, 1, provider.remoteCallCount)
-	require.Len(t, result.ReplacementHistory, 3)
+	require.Len(t, result.ReplacementHistory, 2)
+	require.Equal(t, "user", requireCompactionMessage(t, result.ReplacementHistory).Role)
+	require.Contains(t, result.ReplacementHistory[1].Content, "Compacted context from remote provider.")
 	require.Equal(t, "remote-checkpoint-1", result.CheckpointIDs[0])
 }
 
@@ -1923,10 +1914,11 @@ func TestMaybeCompactRemotePinsDurableWorldStateFromSourceHistory(t *testing.T) 
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, ModeNative, status.Mode)
-	require.Equal(t, "active_goal", result.ReplacementHistory[1].Metadata.GetString("context_stage", ""))
-	require.Equal(t, "fact_ledger", result.ReplacementHistory[2].Metadata.GetString("context_stage", ""))
-	require.Contains(t, result.ReplacementHistory[1].Content, "latest remote goal")
-	require.Contains(t, result.ReplacementHistory[2].Content, "remote facts")
+	require.Equal(t, "compaction", result.ReplacementHistory[1].Metadata.GetString("context_stage", ""))
+	require.Equal(t, "active_goal", result.ReplacementHistory[2].Metadata.GetString("context_stage", ""))
+	require.Equal(t, "fact_ledger", result.ReplacementHistory[3].Metadata.GetString("context_stage", ""))
+	require.Contains(t, result.ReplacementHistory[2].Content, "latest remote goal")
+	require.Contains(t, result.ReplacementHistory[3].Content, "remote facts")
 }
 
 func TestMaybeCompactFallsBackWhenModelPrefersUnsupportedNative(t *testing.T) {
@@ -2369,8 +2361,9 @@ func TestMaybeCompactKeepsTrailingActiveUserAfterSummary(t *testing.T) {
 
 	compactor := New(runtime, nil)
 	result, _, err := compactor.MaybeCompact(context.Background(), Request{
-		SessionID: "session-compact-trailing-user",
-		Model:     "gpt-5",
+		SessionID:    "session-compact-trailing-user",
+		Model:        "gpt-5",
+		PendingInput: true,
 		History: []types.Message{
 			*types.NewSystemMessage("You are a helpful assistant."),
 			*types.NewUserMessage("Investigate the build failure."),
@@ -2391,7 +2384,43 @@ func TestMaybeCompactKeepsTrailingActiveUserAfterSummary(t *testing.T) {
 	require.Equal(t, "Continue from the latest findings.", result.ReplacementHistory[2].Content)
 }
 
-func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayAfterSummary(t *testing.T) {
+func TestCompactReplacesConsumedUsersAndProtectsPendingInput(t *testing.T) {
+	for _, phase := range []string{PhasePreTurn, PhaseMidTurn} {
+		t.Run(phase, func(t *testing.T) {
+			rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+			provider := &compactTestProvider{name: "p", responseContent: "Continue the investigation."}
+			require.NoError(t, rt.RegisterProvider("p", provider))
+			var history []types.Message
+			for range 24 {
+				history = append(history, *types.NewUserMessage("continue"))
+			}
+			history = append(history, *types.NewAssistantMessage("result"), *types.NewUserMessage("continue"))
+			types.EnsureHistoryMessageIdentities(history)
+			pending := history[len(history)-1]
+			progress := historyguard.RequestProgress{}.AdmitInputs(history[:24]...)
+			progress = progress.CommitRequest(progress.BindRequest("p", "m", history))
+			progress = progress.AdmitInputs(pending)
+			for range 2 {
+				result, status, err := New(rt, nil).MaybeCompact(t.Context(), Request{
+					Provider: "p", Model: "m", Mode: ModeSummary, Phase: phase, Force: true,
+					History: history, Inputs: progress.Inputs, KeepRecentMessages: 8,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, result, status.Reason)
+				history = result.ReplacementHistory
+				require.Equal(t, "user", history[0].Role)
+				require.Equal(t, "compaction", history[0].Metadata["context_stage"])
+				require.Equal(t, pending, history[len(history)-1])
+				require.Equal(t, 2, historyguard.IndexWindow(history).Users, "summary and pending only")
+				progress = progress.Replaced(history)
+				require.Len(t, progress.Inputs, 1)
+				require.True(t, progress.Inputs.Pending(pending))
+			}
+		})
+	}
+}
+
+func TestMaybeCompactMidTurnKeepsOnlySummaryAndLatestToolReplay(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -2446,7 +2475,7 @@ func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayAfterSummary(t *tes
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, PhaseMidTurn, result.Phase)
-	require.Len(t, result.ReplacementHistory, 6)
+	require.Len(t, result.ReplacementHistory, 4)
 	require.Equal(t, "current canonical instructions", result.ReplacementHistory[0].Content)
 	checkpoint := result.ReplacementHistory[1]
 	require.Equal(t, "user", checkpoint.Role)
@@ -2454,10 +2483,8 @@ func TestMaybeCompactMidTurnKeepsRealUsersAndLatestToolReplayAfterSummary(t *tes
 	require.Equal(t, PhaseMidTurn, checkpoint.Metadata.GetString("compact_phase", ""))
 	require.Equal(t, "provider", checkpoint.Metadata.GetString("summary_source", ""))
 	require.Contains(t, checkpoint.Content, "Root cause confirmed")
-	require.Equal(t, "Fix the original build failure.", result.ReplacementHistory[2].Content)
-	require.Equal(t, "Preserve compatibility while fixing it.", result.ReplacementHistory[3].Content)
-	require.Equal(t, "call-2", result.ReplacementHistory[4].ToolCalls[0].ID)
-	require.Equal(t, "call-2", result.ReplacementHistory[5].ToolCallID)
+	require.Equal(t, "call-2", result.ReplacementHistory[2].ToolCalls[0].ID)
+	require.Equal(t, "call-2", result.ReplacementHistory[3].ToolCallID)
 	require.NotNil(t, provider.lastRequest)
 	for _, message := range provider.lastRequest.Messages {
 		require.NotEqual(t, "stale workspace wrapper", message.Content)
@@ -2598,7 +2625,7 @@ func TestMaybeCompactRepeatedMidTurnReplacesPriorSummaryInsteadOfStacking(t *tes
 		require.NotContains(t, message.Content, "first semantic checkpoint")
 	}
 	require.Equal(t, 1, compactionCount)
-	require.Equal(t, 1, userGoalCount)
+	require.Zero(t, userGoalCount)
 	require.Contains(t, second.ReplacementHistory[1].Content, "second semantic checkpoint")
 }
 
@@ -2639,7 +2666,7 @@ func TestMaybeCompactReplacementShrinksAndDoesNotAccumulateSummaries(t *testing.
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Less(t, result.TokenAfter, result.TokenBefore)
-	require.Equal(t, len(history)-1-2, result.CompactedMessages)
+	require.Equal(t, len(history)-1, result.CompactedMessages)
 
 	second, _, err := compactor.MaybeCompact(context.Background(), Request{
 		SessionID: "session-bounded-replacement", Model: "gpt-5", Force: true,
@@ -2656,12 +2683,9 @@ func TestMaybeCompactReplacementShrinksAndDoesNotAccumulateSummaries(t *testing.
 	require.Equal(t, 1, compactionCount)
 }
 
-// TestMaybeCompactDegradesInlineImageBytesFromPinnedUserTurn pins the
-// 2026-10-19 incident: a real user turn carrying a 410 KB base64 image was
-// pinned across compaction, so every replacement stayed above the prompt
-// budget and recovery looped until the send gate hard-failed. The request text
-// and image path must survive; the bytes must not.
-func TestMaybeCompactDegradesInlineImageBytesFromPinnedUserTurn(t *testing.T) {
+// A consumed 410 KB screenshot must not be replayed or rehydrated through
+// the image sideband (2026-10-19 incident).
+func TestMaybeCompactDropsConsumedImageUserTurn(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{
 		DefaultProvider: "provider-a",
 		DefaultModel:    "gpt-5",
@@ -2724,17 +2748,16 @@ func TestMaybeCompactDegradesInlineImageBytesFromPinnedUserTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	keptUser := false
+	require.Equal(t, 1, historyguard.IndexWindow(result.ReplacementHistory).Users)
+	requireCompactionMessage(t, result.ReplacementHistory)
 	for _, message := range result.ReplacementHistory {
 		for _, part := range message.ContentParts {
 			require.NotEqual(t, types.ContentPartImage, part.Type,
 				"compaction must not pin inline image bytes across the replacement")
 		}
-		if message.Content == "please inspect this screenshot" {
-			keptUser = true
-		}
+		require.NotContains(t, message.Metadata, llm.MetadataKeyInputImages)
+		require.NotEqual(t, imageUser.Content, message.Content)
 	}
-	require.True(t, keptUser, "the real user request text must survive compaction")
 	require.Less(t, result.TokenAfter, result.TokenBefore)
 }
 

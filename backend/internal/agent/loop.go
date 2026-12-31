@@ -189,7 +189,6 @@ type LoopReActConfig struct {
 // ReActLoop ReAct 循环（Reasoning + Acting）
 type ReActLoop struct {
 	requestProgress   historyguard.RequestProgress
-	requestWindow     historyguard.ConversationWindow
 	progressWriter    historySessionContextWriter
 	requestTarget     historyguard.RequestCount
 	roundLimit        int
@@ -360,7 +359,7 @@ type loopRunOptions struct {
 	BudgetTokens            int
 	ToolWhitelist           []string
 	PromptCacheEpoch        int
-	PersistHistory          func([]types.Message) error
+	PersistHistory          func([]types.Message) error // receives an owned, filtered snapshot
 	PersistPromptCacheEpoch func(int) error
 	ProgressSession         HistorySession
 	// ReportSchema 非 nil 时启用结构化回执契约（P1-2'）：think() 注入
@@ -733,21 +732,6 @@ func (loop *ReActLoop) notifyHistoryCheckpoint(ctx context.Context, messages []t
 	if loop.config.OnHistoryCheckpoint != nil {
 		loop.config.OnHistoryCheckpoint(ctx, messages)
 	}
-	// Transport completion is not an assistant row. Publish the split only
-	// after the session builder accepted the action (including tool-only rows).
-	if loop.roundLimit > 0 && loop.requestProgress.SessionID != "" {
-		// A checkpoint lacks request-only user inputs. Keep the last send's
-		// user count until the next request, including across tool results.
-		assistants := historyguard.IndexWindow(messages).Assistants
-		if assistants != loop.requestWindow.Assistants {
-			loop.requestWindow.Assistants = assistants
-			target := loop.requestTarget
-			payload := map[string]any{"provider": target.Provider, "model": target.Model}
-			loop.requestProgress.AddEventSnapshot(payload, target.Provider, target.Model)
-			loop.requestWindow.AddEventSnapshot(payload)
-			loop.emitRuntimeEvent("context.window.updated", loop.requestProgress.SessionID, "", payload)
-		}
-	}
 }
 
 func (loop *ReActLoop) durableTranscriptCommit() DurableTranscriptCommit {
@@ -940,6 +924,15 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	startTime := types.NewDuration()
 	totalToolCalls := 0
 	var observations []types.Observation
+	observationStart := 0
+	resetHandoffObservations := func(history []types.Message) {
+		if slices.ContainsFunc(history, func(message types.Message) bool {
+			mode := message.Metadata.GetString("compact_mode", "")
+			return mode == compactruntime.ModeCustom || message.Metadata.GetString(llm.CompactStrategyKey, "") == "new_session"
+		}) {
+			observationStart = len(observations)
+		}
+	}
 	hadToolFailure := false
 	failureMessages := make([]string, 0, 4)
 	pendingFailures := make([]pendingToolFailure, 0, 2)
@@ -1138,9 +1131,6 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	// Request-only reductions stay separate. A semantic checkpoint rebases
 	// both builders; the store retains the original transcript for audit.
 	promptBuilder := NewMessageBuilder(promptHistory)
-	if loop.roundLimit > 0 {
-		loop.requestWindow = historyguard.IndexWindow(builder.Messages())
-	}
 	// Bound each inline image attachment to a fraction of the turn prompt
 	// budget. Without this, one large screenshot can exceed the send gate on
 	// its own and no compaction can bring the prompt back under budget
@@ -1389,6 +1379,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			} else if compacted {
 				builder.history = cloneMessageHistory(compactedHistory)
 				promptBuilder.history = compactedHistory
+				resetHandoffObservations(compactedHistory)
 				promptCacheEpoch++
 				totalUsage.Add(compactUsage)
 				result.Usage = totalUsage.Clone()
@@ -1420,7 +1411,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 
 		// 1. Think: LLM 推理决定下一步行动
-		thought, action, usage, err := loop.think(codexTurn.WithContext(currentCtx), traceID, sessionID, step, prompt, promptBuilder.Messages(), observations, options.ToolWhitelist, remainingBudget, promptCacheEpoch)
+		thought, action, usage, err := loop.think(codexTurn.WithContext(currentCtx), traceID, sessionID, step, prompt, promptBuilder.Messages(), observations[observationStart:], options.ToolWhitelist, remainingBudget, promptCacheEpoch)
 		if nextEpoch, ok := promptCacheEpochFromAction(action); ok && nextEpoch > promptCacheEpoch {
 			promptCacheEpoch = nextEpoch
 			persistPromptCacheEpoch(promptCacheEpoch)
@@ -1487,6 +1478,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				} else if recovered {
 					builder.history = cloneMessageHistory(recoveredHistory)
 					promptBuilder.history = interruptedToolPromptHistory(pendingQuestionPromptHistory(recoveredHistory), "")
+					resetHandoffObservations(recoveredHistory)
 					promptCacheEpoch++
 					step--
 					continue
@@ -2173,6 +2165,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		} else if compacted {
 			builder.history = cloneMessageHistory(compactedHistory)
 			promptBuilder.history = compactedHistory
+			resetHandoffObservations(compactedHistory)
 			promptCacheEpoch++
 			totalUsage.Add(compactUsage)
 			result.Usage = totalUsage.Clone()
@@ -2823,6 +2816,7 @@ func repeatedToolLimitReachedMessage(maxCalls int) string {
 func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, step int, goal string, history []types.Message, observations []types.Observation, toolWhitelist []string, remainingBudget, promptCacheEpoch int) (thought string, action *AgentAction, usage *types.TokenUsage, err error) {
 	action = &AgentAction{}
 	managedHistory := history
+	requestSession := llm.HandoffSession(loop.requestSession.AtEpoch(promptCacheEpoch), sessionID, history)
 	promptPrefixRewritten := false
 	var memoryMetrics map[string]interface{}
 	countTokens := func(messages []types.Message) int {
@@ -2846,6 +2840,10 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			profileContext = optionMap(loop.agent.config.Options, "profile_context")
 		}
 		contextBudget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
+		observationMemory := loop.agent.GetMemory()
+		if requestSession.ThreadID != loop.requestSession.ThreadID {
+			observationMemory = nil
+		}
 		built := manager.Build(ctx, contextmgr.BuildInput{
 			TraceID:                  traceID,
 			TurnID:                   TurnIDFromContext(ctx),
@@ -2857,7 +2855,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			Profile:                  profileContext,
 			Goal:                     goal,
 			History:                  history,
-			Memory:                   loop.agent.GetMemory(),
+			Memory:                   observationMemory,
 			Observations:             observations,
 			CountTokens:              countTokens,
 			ActiveGoalGuidance:       optionString(loop.agent.config.Options, "active_goal_guidance"),
@@ -2969,7 +2967,11 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	requestProvider := loop.requestProvider()
 	requestModel := loop.requestModel()
 	requestCacheEpoch := promptCacheEpoch
-	requestCacheKey := loop.promptProjection.key(promptCacheKeyForEpoch(sessionID, requestCacheEpoch), requestProvider, requestModel, promptPrefixRewritten)
+	providerSessionID := sessionID
+	if requestSession.ThreadID != loop.requestSession.ThreadID {
+		providerSessionID = requestSession.ThreadID
+	}
+	requestCacheKey := loop.promptProjection.key(llm.SessionPromptCacheKey(requestSession, providerSessionID), requestProvider, requestModel, promptPrefixRewritten)
 	if action.Metadata == nil {
 		action.Metadata = map[string]interface{}{}
 	}
@@ -2990,7 +2992,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 
 	// 构建请求
 	req := &llm.LLMRequest{
-		Session:         loop.requestSession.AtEpoch(requestCacheEpoch),
+		Session:         requestSession,
 		Provider:        requestProvider,
 		Model:           requestModel,
 		Messages:        managedHistory,
@@ -3003,7 +3005,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			"trace_id":        traceID,
 			"logical_turn_id": logicalTurnID,
 			"llm_request_id":  llmRequestID,
-			"session_id":      sessionID,
+			"session_id":      providerSessionID,
 		},
 	}
 	if len(surfaceFilteredTools) > 0 {
@@ -3039,6 +3041,10 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			// that form the provider prompt-cache prefix.
 			req.Metadata[llm.MetadataKeyDisableTools] = true
 			req.Metadata["tool_choice"] = "none"
+			if loop.agent.OmitToolSurface() {
+				req.Metadata[llm.MetadataKeyOmitTools] = true
+				req.Tools = nil
+			}
 		}
 		if boolValue(optionValue(loop.agent.config.Options, llm.MetadataKeyDisableRetries)) {
 			req.Metadata[llm.MetadataKeyDisableRetries] = true
@@ -3058,7 +3064,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	}
 	if sessionID != "" {
 		req.Metadata["prompt_cache_key"] = requestCacheKey
-		req.Metadata["prompt_cache_epoch"] = requestCacheEpoch
+		req.Metadata["prompt_cache_epoch"] = requestSession.Epoch
 	}
 	promptLayoutSummary := ""
 	promptLayoutLength := 0
@@ -3242,7 +3248,11 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			}
 			emitChunk(chunk)
 		})
-		callCtx = llm.WithRetryEventReporter(callCtx, func(llm.RetryEvent) { citations = memorystore.CitationFilter{} })
+		callCtx = llm.WithRetryEventReporter(callCtx, func(event llm.RetryEvent) {
+			if !event.ContinueOutput {
+				citations = memorystore.CitationFilter{}
+			}
+		})
 	}
 	// PR-4 §6.4 第 5 条：run 级熔断器（run() 经 ctx 注入）。上报器与下面的
 	// 请求前退避共用同一实例，因此"计数"和"抑制"看到的是同一份连续失败历史。
@@ -3435,13 +3445,10 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// provisional: only a successful response advances the durable counter.
 	binding := loop.requestProgress.BindRequest(loop.requestTarget.Provider, loop.requestTarget.Model, req.Messages)
 	if loop.roundLimit > 0 {
-		// Replace, never accumulate: the same prefix and earlier inputs
-		// usually travel again on every tool continuation.
-		loop.requestWindow.Users = historyguard.IndexWindow(req.Messages).Users
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
 		requestPayload["compact_request_source"] = string(binding.Source())
 		loop.requestProgress.AddEventSnapshot(requestPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
-		loop.requestWindow.AddEventSnapshot(requestPayload)
+		binding.Sent.AddEventSnapshot(requestPayload)
 	}
 	req.Metadata["tool_surface_from_snapshot"] = toolsFrozen
 	requestPayload["tool_surface_from_snapshot"] = toolsFrozen
@@ -3855,11 +3862,22 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	// count, transport retries, or whether the provider returned token usage.
 	prefixAttempt.AddDiagnostics(finishedPayload)
 	loop.agent.commitRequestPrefix(previousPrefix, llmRequestID, prefixAttempt.Snapshot(), recallAnchor)
+	binding.Sent.Codex = prefixAttempt.Snapshot().Codex
 	loop.publishRequestProgress(loop.requestProgress.CommitRequest(binding))
-	if loop.roundLimit > 0 {
+	if loop.roundLimit > 0 || binding.Sent.Codex.Items > 0 {
 		loop.requestProgress.AddEventSnapshot(finishedPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
+		binding.Sent.AddEventSnapshot(finishedPayload)
 	}
 	loop.emitRuntimeEvent("llm.request.finished", sessionID, "", finishedPayload)
+	// Publish the same input snapshot on commit. The new assistant reply is
+	// not part of the model's input until it travels on a later request.
+	if loop.roundLimit > 0 && loop.requestProgress.SessionID != "" {
+		target := loop.requestTarget
+		payload := map[string]any{"provider": target.Provider, "model": target.Model}
+		loop.requestProgress.AddEventSnapshot(payload, target.Provider, target.Model)
+		target.Sent.AddEventSnapshot(payload)
+		loop.emitRuntimeEvent("context.window.updated", loop.requestProgress.SessionID, "", payload)
+	}
 
 	// 解析响应
 	action.Content = response.Content
@@ -5075,14 +5093,12 @@ func (loop *ReActLoop) runtimeRetryEventReporter(traceID, sessionID, turnID stri
 		requestModel = strings.TrimSpace(req.Model)
 	}
 	return func(event llm.RetryEvent) {
-		// Every retry is a new rendering attempt. The previous attempt may have
-		// emitted a partial assistant/reasoning stream under the same request and
-		// stream identity; tell renderers to discard that partial stream before
-		// the next attempt starts. Emit this control event before the status-line
-		// aggregation gate: the first retry may still be shown, while identical
-		// UPSTREAM_INVALID_RESPONSE retries are intentionally suppressed from the
-		// status line but must still reset the transcript.
-		loop.emitAssistantStreamResetEvent(traceID, sessionID, turnID, step, req, event)
+		// A fresh rendering attempt must reset even when its retry notice is
+		// aggregated away. A continuation emits only the suffix, so retain its
+		// already displayed prefix and the in-flight citation filter.
+		if !event.ContinueOutput {
+			loop.emitAssistantStreamResetEvent(traceID, sessionID, turnID, step, req, event)
+		}
 		// PR-4 §6.4 第 5 条：UPSTREAM_INVALID_RESPONSE 不逐条外发。首次保留一条
 		// （状态行仍能显示"正在重试"），其后同类只在熔断器里计数，run 结束由
 		// llm.retry.aggregated 一次性上报（现场 6 次刷屏 → 1 条首次 + 1 条汇总）。
@@ -5125,10 +5141,11 @@ func (loop *ReActLoop) runtimeRetryEventReporter(traceID, sessionID, turnID stri
 		if fingerprint := promptFingerprintFromRequest(req); fingerprint != "" {
 			payload["prompt_fingerprint"] = fingerprint
 		}
-		// Partial-output replay: the failed streaming attempt already emitted
-		// user-visible content; the retry regenerates the full response.
 		if event.PartialOutput {
 			payload["partial_output"] = true
+		}
+		if event.ContinueOutput {
+			payload["continue_output"] = true
 		}
 		for key, value := range map[string]string{
 			"logical_turn_id":     event.LogicalTurnID,
@@ -6691,7 +6708,7 @@ func (loop *ReActLoop) persistHistoryForMailboxAck(ctx context.Context, builder 
 		return false, nil
 	}
 	if commit := loop.durableTranscriptCommit(); commit != nil {
-		messages := stripSystemMessages(DurableMessagesForPersist(builder.Messages()))
+		messages := stripSystemMessages(DurableMessagesForPersist(builder.history))
 		if len(messages) == 0 {
 			return false, nil
 		}
@@ -6751,9 +6768,10 @@ func persistBuilderHistory(builder *MessageBuilder, persist func([]types.Message
 	if builder == nil || persist == nil {
 		return nil
 	}
-	// Defense in depth: strip any non-durable pure advisories that may have
-	// landed on the durable builder (standalone Durable=false reminders).
-	return persist(DurableMessagesForPersist(builder.Messages()))
+	// DurableMessagesForPersist drops request-only rows and deep-clones every
+	// retained message. Calling Messages first would clone the entire history
+	// (including nested tool metadata) twice at every checkpoint.
+	return persist(DurableMessagesForPersist(builder.history))
 }
 
 func mergeConfiguredSystemPrompt(history []types.Message, systemPrompt string) []types.Message {
@@ -6966,14 +6984,25 @@ func promptContextMessageKey(message types.Message, stage string) string {
 	return strings.Join([]string{message.Role, stage, message.ToolCallID, message.Content}, "\x00")
 }
 
-func stripSystemMessages(history []types.Message) []types.Message {
-	filtered := make([]types.Message, 0, len(history))
-	for _, message := range history {
+// stripSystemMessages consumes a detached DurableMessagesForPersist snapshot.
+// Never pass builder or session storage: the slice is compacted in place.
+func stripSystemMessages(owned []types.Message) []types.Message {
+	if owned == nil {
+		return []types.Message{}
+	}
+	filtered := owned[:0]
+	for _, message := range owned {
 		if message.Role == "system" {
 			continue
 		}
-		filtered = append(filtered, *message.Clone())
+		// Stripping a tool advisory may remove the last metadata key.
+		// Preserve Message.Clone's writable map for checkpoint consumers.
+		if message.Metadata == nil {
+			message.Metadata = types.NewMetadata()
+		}
+		filtered = append(filtered, message)
 	}
+	clear(owned[len(filtered):])
 	return filtered
 }
 
@@ -7899,6 +7928,13 @@ func (loop *ReActLoop) enforcePromptPreflightWithTools(traceID, sessionID string
 	return nil, preflightMetadata, failureErr
 }
 
+func (loop *ReActLoop) handoffWriter(whitelist []string) compactruntime.HandoffWrite {
+	if !loop.config.EnableToolCalls || loop.disableToolsRequested() || !whitelistAdmits(whitelist, "write") {
+		return nil
+	}
+	return loop.agent.HandoffWrite
+}
+
 func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session HistorySession, sessionID, traceID string, step int, history []types.Message, budgetMetadata map[string]interface{}, promptCacheEpoch int, toolWhitelist []string) ([]types.Message, bool, error) {
 	if loop == nil || loop.agent == nil || loop.llmRuntime == nil || len(history) == 0 {
 		return nil, false, nil
@@ -7956,6 +7992,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 	}
 
 	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+		HandoffWrite:          loop.handoffWriter(toolWhitelist),
+		SummaryContext:        CompactSummaryContext(ctx, loop.agent.config.UserContext),
 		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
 		Inputs:                loop.requestProgress.Inputs,
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
@@ -7972,7 +8010,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		CountTokens: func(messages []types.Message) int {
 			return estimatePromptMessageTokens(loop.llmRuntime, messages)
 		},
-		Tools: recoveryTools,
+		Tools:     recoveryTools,
+		OmitTools: loop.agent.OmitToolSurface(),
 	})
 	if err != nil {
 		failedPayload := cloneInterfaceMap(startedPayload)
@@ -7995,6 +8034,9 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 
 	completedPayload := cloneInterfaceMap(startedPayload)
 	completedPayload["mode"] = firstNonEmptyTrimmed(result.Mode, status.Mode)
+	if result.CompactSessionStrategy != "" {
+		completedPayload[llm.CompactStrategyKey] = result.CompactSessionStrategy
+	}
 	completedPayload["reason"] = firstNonEmptyTrimmed(status.Reason, "recovered")
 	completedPayload["token_after"] = result.TokenAfter
 	completedPayload["compacted_messages"] = result.CompactedMessages
@@ -8155,6 +8197,8 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	runtime := compactruntime.New(loop.llmRuntime, loop.agent.GetContextManager())
 	compactTools, _ := loop.agent.RevalidateToolSurface(frozenTurnToolSurface(ctx), toolWhitelist)
 	compactRequest := compactruntime.Request{
+		HandoffWrite:          loop.handoffWriter(toolWhitelist),
+		SummaryContext:        CompactSummaryContext(ctx, loop.agent.config.UserContext),
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
 		Inputs:                loop.requestProgress.Inputs,
 		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
@@ -8176,6 +8220,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		InputBudget:       budget.enforcedInputBudget(),
 		ToolSchemaTokens:  maxIntValue(0, toolSchemaTokens),
 		Tools:             compactTools,
+		OmitTools:         loop.agent.OmitToolSurface(),
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.NativeFallbackReason != "" {
@@ -8211,6 +8256,9 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	completedPayload := cloneInterfaceMap(startedPayload)
 	completedPayload["mode"] = firstNonEmptyTrimmed(result.Mode, status.Mode)
 	completedPayload["token_after"] = result.TokenAfter
+	if result.CompactSessionStrategy != "" {
+		completedPayload[llm.CompactStrategyKey] = result.CompactSessionStrategy
+	}
 	completedPayload["message_count_after"] = len(result.ReplacementHistory)
 	completedPayload["compacted_messages"] = result.CompactedMessages
 	completedPayload["usage_source"] = result.UsageSource

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
@@ -34,14 +35,17 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 		return nil, "remote_compact_unsupported", nil
 	}
 
+	sent := nativeRequestHistory(req)
 	response, err := compactor.RemoteCompact(ctx, llm.RemoteCompactRequest{
 		Session:            req.modelSession(ModeNative),
 		PromptCacheKey:     req.cacheKey(),
-		SessionID:          strings.TrimSpace(req.SessionID),
+		SessionID:          req.upstreamID(),
 		TaskID:             strings.TrimSpace(req.TaskID),
 		Provider:           strings.TrimSpace(limit.ResolvedProvider),
 		Model:              strings.TrimSpace(limit.ResolvedModel),
-		History:            cloneMessages(req.History),
+		History:            sent,
+		Tools:              cloneToolDefinitions(req.Tools),
+		OmitTools:          req.OmitTools,
 		KeepRecentMessages: req.KeepRecentMessages,
 		Phase:              normalizedPhase(req.Phase),
 		TriggerTokenLimit:  limit.TriggerTokenLimit,
@@ -57,20 +61,21 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 		return nil, "remote_compact_empty", nil
 	}
 
-	replacement := cloneMessages(response.ReplacementHistory)
 	// Store both representations on one row. Responses replays the opaque
 	// output item instead of Content. A different target sees only Content.
 	// The portable form must come from the source, never the encrypted item.
-	found := false
-	for i := range replacement {
-		msg := &replacement[i]
+	var checkpoint *types.Message
+	for i := range response.ReplacementHistory {
+		msg := &response.ReplacementHistory[i]
 		if msg.Metadata.GetString("compact_mode", "") != ModeNative || msg.Metadata.GetString(types.MetadataKeyContextStage, "") != "compaction" {
 			continue
 		}
-		if found {
+		if checkpoint != nil {
 			return nil, "ambiguous_native_checkpoint", nil
 		}
-		found = true
+		checkpoint = msg.Clone()
+	}
+	if checkpoint != nil {
 		input := compactionSummaryHistory(req.Phase, req.History)
 		for j := range input {
 			if input[j].Metadata.GetString("compact_mode", "") == ModeNative && !input[j].Metadata.GetBool("portable_checkpoint", false) {
@@ -81,12 +86,28 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 		if strings.TrimSpace(summary) == "" {
 			return nil, "portable_checkpoint_empty", nil
 		}
-		msg.Content = summary
-		msg.Metadata["portable_checkpoint"] = true
-		msg.Metadata["summary_source"] = ModeDeterministic
-		msg.Metadata[localSegmentStartKey] = 0
-		msg.Metadata[localSegmentEndKey] = len(req.History)
+		checkpoint.Content = summary
+		checkpoint.Metadata["portable_checkpoint"] = true
+		checkpoint.Metadata["summary_source"] = ModeDeterministic
+		checkpoint.Metadata[localSegmentStartKey] = 0
+		checkpoint.Metadata[localSegmentEndKey] = len(req.History)
+	} else {
+		// Text-only providers must supply a new synopsis, not just return
+		// the input. An ambiguous response is not a safe checkpoint.
+		checkpoint = remoteTextCheckpoint(req, sent, response.ReplacementHistory)
+		if checkpoint == nil {
+			return nil, "remote_compact_missing_checkpoint", nil
+		}
 	}
+	// Accept only the checkpoint, never dialogue echoed on either side of it.
+	// MaybeCompact appends the protected pending suffix separately.
+	var replacement []types.Message
+	for _, msg := range req.History {
+		if msg.Role == "system" {
+			replacement = append(replacement, *msg.Clone())
+		}
+	}
+	replacement = append(replacement, *checkpoint)
 	// Remote providers return prose/history projections. Re-pin the latest
 	// durable world-state from the source turn so goal/todo/facts are not left
 	// only inside compacted text.
@@ -94,9 +115,7 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 	if req.ReplacementTokenLimit > 0 && counter(replacement) > req.ReplacementTokenLimit {
 		return nil, "replacement_budget_exceeded", nil
 	}
-	if found {
-		annotateLocalReplacementTail(replacement)
-	}
+	annotateLocalReplacementTail(replacement)
 	// Anything the provider removed and did not re-pin is invisible to the next
 	// request. Record its declarative residue at this boundary; the ledger only
 	// ever reads it back once the transcript has crossed a compaction.
@@ -121,10 +140,55 @@ func (a *NativeAdapter) Compact(ctx context.Context, req Request, limit threshol
 		TokenAfter:         counter(replacement),
 		Usage:              usage,
 		UsageSource:        strings.TrimSpace(response.UsageSource),
-		CompactedMessages:  maxInt(0, response.CompactedMessages),
+		CompactedMessages:  max(0, len(req.History)-len(replacement)+1),
 		CheckpointIDs:      append([]string(nil), response.CheckpointIDs...),
 		ReplacementHistory: replacement,
 	}, "", nil
+}
+
+func nativeRequestHistory(req Request) []types.Message {
+	if len(req.SummaryContext) == 0 {
+		return cloneMessages(req.History)
+	}
+	history := compactionSummaryHistory(req.Phase, req.History)
+	history = slices.DeleteFunc(history, func(row types.Message) bool {
+		return types.InstructionScopeOf(row) == types.InstructionScopeTurn || row.Metadata.GetBool(types.MetadataKeyTransientPrompt, false)
+	})
+	end := 0
+	for end < len(history) && (history[end].Role == "system" || history[end].Role == "developer") {
+		end++
+	}
+	prefix := summaryRequestPrefix(history[:end], cloneMessages(req.SummaryContext))
+	return append(prefix, history[end:]...)
+}
+
+func remoteTextCheckpoint(req Request, sent, replacement []types.Message) *types.Message {
+	source := make(map[string]bool, len(sent))
+	for _, msg := range sent {
+		source[strings.TrimSpace(msg.Content)] = true
+		if len(msg.ContentParts) > 0 {
+			var parts []string
+			for _, part := range msg.ContentParts {
+				if text := strings.TrimSpace(part.Text); text != "" {
+					parts = append(parts, text)
+				}
+			}
+			source[strings.Join(parts, "\n")] = true
+		}
+	}
+	var summary *types.Message
+	for _, msg := range replacement {
+		text := strings.TrimSpace(msg.Content)
+		if text == "" || source[text] || (msg.Role != "assistant" && msg.Role != "user") || len(msg.ToolCalls) > 0 {
+			continue
+		}
+		if summary != nil {
+			return nil
+		}
+		summary = buildCompactionMessage(ensureSummaryHeading(text), "", 0, len(req.History), req.Phase)
+		summary.Metadata["summary_source"] = "provider"
+	}
+	return summary
 }
 
 // droppedCompactionInput returns the input messages with no surviving identity
@@ -143,13 +207,6 @@ func droppedCompactionInput(input, replacement []types.Message) []types.Message 
 		dropped = append(dropped, message)
 	}
 	return dropped
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func remoteDurableTokenBudget(req Request, replacement []types.Message, counter TokenCounter) int {

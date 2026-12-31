@@ -101,8 +101,8 @@ func TestMaybeCompactRemoteRecordsDeclarativeResidueOfDroppedTurns(t *testing.T)
 	}
 	require.ElementsMatch(t, []string{"decision", "constraint"}, kinds)
 
-	// A turn the provider kept is still readable, so recording it as a fact would
-	// be duplication, not preservation.
+	// A continuation is not a fact, even when the provider echoed it.
+	require.Len(t, result.ReplacementHistory, 2)
 	require.NotContains(t, joined, "Continue from the summary")
 	require.NotContains(t, joined, "helpful assistant")
 	// Tool payloads stay out of the ledger even when the text contains "failed".
@@ -142,7 +142,7 @@ func TestMaybeCompactRemoteWithoutManagerStillCompacts(t *testing.T) {
 	runtime, provider := remoteFactsRuntime(t, &llm.RemoteCompactResponse{
 		ReplacementHistory: []types.Message{
 			*types.NewSystemMessage("You are a helpful assistant."),
-			*types.NewUserMessage("Continue from the summary."),
+			*types.NewUserMessage("New remote synopsis."),
 		},
 		CompactedMessages: 3,
 	})
@@ -156,9 +156,49 @@ func TestMaybeCompactRemoteWithoutManagerStillCompacts(t *testing.T) {
 	require.NotEmpty(t, result.ReplacementHistory)
 }
 
-// The ledger must record only what actually vanished: a provider that keeps the
-// turn changes nothing.
-func TestMaybeCompactRemoteRecordsNothingWhenProviderKeepsTurns(t *testing.T) {
+func TestMaybeCompactRemoteDropsEchoedDialogueButKeepsPendingInput(t *testing.T) {
+	history := []types.Message{
+		*types.NewSystemMessage("system"),
+		*types.NewUserMessage("old question"),
+		*types.NewAssistantMessage("old answer"),
+		*types.NewUserMessage("new question"),
+	}
+	native := types.NewAssistantMessage("opaque checkpoint")
+	native.Metadata[types.MetadataKeyContextStage] = "compaction"
+	native.Metadata["compact_mode"] = ModeNative
+	for _, tc := range []struct {
+		name       string
+		checkpoint types.Message
+	}{
+		{"native", *native},
+		{"text", *types.NewAssistantMessage("new synopsis")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime, _ := remoteFactsRuntime(t, &llm.RemoteCompactResponse{
+				ReplacementHistory: []types.Message{history[0], history[1], tc.checkpoint, history[2]},
+			})
+			req := remoteFactsRequest("remote-echo", history)
+			req.Mode, req.PendingInput = ModeNative, true
+			result, status, err := New(runtime, nil).MaybeCompact(t.Context(), req)
+			require.NoError(t, err)
+			require.NotNil(t, result, status.Reason)
+			got := result.ReplacementHistory
+			require.Len(t, got, 3, "only the system message, checkpoint and pending input should survive")
+			require.Equal(t, history[0], got[0])
+			require.True(t, types.IsCompactionMessage(got[1]))
+			require.Equal(t, history[3], got[2])
+			if tc.name == "text" {
+				require.Equal(t, "user", got[1].Role)
+				require.Contains(t, got[1].Content, "new synopsis")
+			} else {
+				require.True(t, got[1].Metadata.GetBool("portable_checkpoint", false))
+			}
+		})
+	}
+}
+
+// An echo without a checkpoint cannot replace history or publish ledger facts.
+func TestMaybeCompactRemoteRejectsEchoWithoutCheckpoint(t *testing.T) {
 	store, err := artifact.NewStore(&artifact.StoreConfig{Path: filepath.Join(t.TempDir(), "facts.sqlite")})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, store.Close()) }()
@@ -171,8 +211,11 @@ func TestMaybeCompactRemoteRecordsNothingWhenProviderKeepsTurns(t *testing.T) {
 	})
 	compactor := New(runtime, contextmgr.NewManager(contextmgr.DefaultBudget(), store))
 
-	result, _, err := compactor.MaybeCompact(context.Background(), remoteFactsRequest("session-remote-kept", history))
+	req := remoteFactsRequest("session-remote-kept", history)
+	req.Mode = ModeNative
+	result, status, err := compactor.MaybeCompact(context.Background(), req)
 	require.NoError(t, err)
-	result.PublishCommitted()
+	require.Nil(t, result)
+	require.Equal(t, "remote_compact_missing_checkpoint", status.Reason)
 	require.Empty(t, listLedgerFacts(t, store, "session-remote-kept"))
 }

@@ -7,17 +7,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/llmtest"
+	runtimetools "github.com/wwsheng009/ai-agent-runtime/internal/tools"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -61,18 +66,25 @@ func TestCodexWebSocketAutoCompactWindow(t *testing.T) {
 	require.NotContains(t, frames[1].Body, "previous_response_id")
 	history := session.GetMessages()
 	require.NotEmpty(t, history)
-	require.True(t, types.IsCompactionMessage(history[0]))
+	require.Equal(t, "investigate", history[0].Content)
+	require.True(t, types.IsCompactionMessage(history[1]))
 	input := frames[1].Body["input"].([]any)
-	require.GreaterOrEqual(t, len(input), 3)
-	for i, text := range []string{"workspace prefix", history[0].Content, "investigate"} {
-		item := input[i].(map[string]any)
-		require.Equal(t, "user", item["role"])
-		require.Contains(t, fmt.Sprint(item["content"]), text)
+	var users []string
+	for _, raw := range input {
+		item := raw.(map[string]any)
+		if item["role"] == "user" {
+			users = append(users, fmt.Sprint(item["content"]))
+		}
 	}
+	require.Len(t, users, 3)
+	require.Contains(t, users[0], "workspace prefix")
+	require.Contains(t, users[1], "investigate")
+	require.Contains(t, users[2], history[1].Content)
+	require.Contains(t, fmt.Sprint(input), "function_call_output")
 	for i, frame := range frames {
 		key := "thread"
 		if i > 0 {
-			key += "#prompt-cache-epoch-1"
+			require.Equal(t, "thread:1", frame.Header.Get("X-Codex-Window-Id"))
 		}
 		require.Equal(t, key, frame.Body["prompt_cache_key"])
 		require.Equal(t, key, frame.Header.Get("Session-Id"))
@@ -80,12 +92,197 @@ func TestCodexWebSocketAutoCompactWindow(t *testing.T) {
 	}
 }
 
+func TestCodexWebSocketSuccessfulToolContinuation(t *testing.T) {
+	for _, lite := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lite=%t", lite), func(t *testing.T) {
+			server := llmtest.NewResponses(t, func(conn *websocket.Conn, index int) bool {
+				if index == 1 {
+					return conn.WriteJSON(json.RawMessage(`{"type":"response.completed","response":{"id":"warm","status":"completed","output":[]}}`)) == nil
+				}
+				return llmtest.ToolThenText(conn, index-1)
+			})
+			runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+			defer runtime.Responses.Close()
+			provider, err := llm.NewProvider(&llm.ProviderConfig{
+				Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+				Codex: agentconfig.CodexConfig{
+					IdentityMode: "full", SupportsWebsockets: new(true),
+					Websocket: agentconfig.CodexWebSocketConfig{Reuse: new(true), Incremental: new(true), Startup: "prewarm"},
+				},
+				ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"m": {UseResponsesLite: &lite}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, runtime.RegisterProvider("p", provider))
+			tools := &MockSequenceMCPManager{output: "log evidence"}
+			cfg := &Config{Name: "tester", Provider: "p", Model: "m", SystemPrompt: "private instructions", Options: map[string]any{"stream": true}}
+			worker := NewAgentWithLLM(cfg, tools, runtime)
+			defer worker.Close()
+			loop := NewReActLoop(worker, runtime, &LoopReActConfig{MaxSteps: 3, EnableToolCalls: true})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			result, err := loop.RunWithSession(WithTurnID(ctx, "turn"), "investigate", newTestHistorySession("thread"))
+			require.NoError(t, err)
+			require.True(t, result.Success)
+			require.Equal(t, 1, tools.callCount)
+			require.Equal(t, [3]int{1, 3, 0}, server.Counts())
+			frames := server.Frames()
+			warm, first, next := frames[0].Body, frames[1].Body, frames[2].Body
+			require.Equal(t, false, warm["generate"])
+			require.Empty(t, warm["input"])
+			require.NotContains(t, warm, "instructions")
+			require.NotContains(t, warm, "tools")
+			if lite {
+				require.Equal(t, "warm", first["previous_response_id"])
+			} else {
+				require.NotContains(t, first, "previous_response_id")
+				require.Contains(t, first["instructions"], "private instructions")
+			}
+			require.Equal(t, "first", next["previous_response_id"])
+			require.Len(t, next["input"], 1)
+			item := next["input"].([]any)[0].(map[string]any)
+			require.Equal(t, "function_call_output", item["type"])
+			require.Equal(t, "call_a", item["call_id"])
+			require.Contains(t, item["output"], "log evidence")
+		})
+	}
+}
+
+func TestCustomHandoffWriteRespectsPolicy(t *testing.T) {
+	workspace := t.TempDir()
+	manager := runtimetools.NewAgentAdapter(runtimetools.NewDefaultManager(nil))
+	worker := NewAgent(&Config{Name: "test", Options: map[string]any{"workspace_path": workspace}}, manager)
+	defer worker.Close()
+	call := types.ToolCall{ID: "doc", Name: "write", Args: map[string]any{"file_path": "notes.md", "content": "milestone"}}
+	_, err := worker.HandoffWrite(WithToolWhitelist(t.Context(), []string{"view"}), "thread", call, nil)
+	require.Error(t, err)
+	worker.SetToolExecutionPolicy(&ToolExecutionPolicy{ReadOnly: true})
+	_, err = worker.HandoffWrite(t.Context(), "thread", call, nil)
+	require.ErrorContains(t, err, "read-only")
+	require.NoFileExists(t, filepath.Join(workspace, "notes.md"))
+}
+
+func TestCustomHandoffSwitchesUpstreamSession(t *testing.T) {
+	t.Run("generated", func(t *testing.T) { checkHandoffSession(t, "{{file}}") })
+	t.Run("subdirectory", func(t *testing.T) { checkHandoffSession(t, "./tmp/{{file}}") })
+	t.Run("fixed", func(t *testing.T) { checkHandoffSession(t, "notes/next.md") })
+}
+
+func checkHandoffSession(t *testing.T, target string) {
+	workspace := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "source.txt"), []byte("log evidence"), 0600))
+	prompt, nextPrompt := "write progress to "+target, "read "+target+" then continue"
+	if target == "./tmp/{{file}}" {
+		prompt = "写入./tmp目录的{{file}}"
+	}
+	turns := []string{"investigate"}
+	if target == "{{file}}" {
+		turns = append(turns, "more")
+	}
+	filename := regexp.MustCompile(`HANDOFF-[0-9a-f-]{36}\.md`)
+	wire := make(chan compactStepWire, 10)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		request := compactStepWire{Header: req.Header.Clone(), Path: req.URL.Path}
+		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		wire <- request
+		path := strings.ReplaceAll(target, "{{file}}", filename.FindString(string(request.Input)))
+		var response string
+		switch attempts.Add(1) {
+		case 1:
+			response = `{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"view","arguments":"{\"file_path\":\"source.txt\"}"}]}`
+		case 2:
+			response = fmt.Sprintf(`{"id":"resp_doc","status":"completed","output":[{"type":"function_call","call_id":"call_doc","name":"write","arguments":"{\"file_path\":\"%s\",\"content\":\"verified milestone\"}"}]}`, path)
+		default:
+			if target != "{{file}}" && attempts.Load() == 3 {
+				response = fmt.Sprintf(`{"id":"resp_read","status":"completed","output":[{"type":"function_call","call_id":"call_read","name":"view","arguments":"{\"file_path\":\"%s\"}"}]}`, path)
+			} else {
+				response = `{"id":"resp_final","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}`
+			}
+		}
+		if request.Stream {
+			writer.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(writer, `data: {"type":"response.completed","response":%s}`+"\n\n", response)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		io.WriteString(writer, response)
+	}))
+	defer server.Close()
+	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "m"})
+	provider, err := llm.NewProvider(&llm.ProviderConfig{
+		Name: "p", Type: "codex", BaseURL: server.URL, DefaultModel: "m",
+		Codex: agentconfig.CodexConfig{IdentityMode: "full"},
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"m": {
+			AutoCompactMode: "custom", SupportsRemoteCompact: new(true), AutoCompactRoundMode: "request", AutoCompactRoundLimit: 2,
+			CompactSessionStrategy: agentconfig.CompactSessionNew,
+			AutoCompactPrompt:      prompt, AutoCompactResumePrompt: nextPrompt,
+			InputModalities: []string{"text", "image"}, NativeTools: agentconfig.NativeToolCapabilities{ImageGeneration: true},
+		}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, runtime.RegisterProvider("p", provider))
+	manager := runtimetools.NewAgentAdapter(runtimetools.NewDefaultManager(nil))
+	worker := NewAgentWithLLM(&Config{Name: "test", Provider: "p", Model: "m", MaxSteps: 3, Options: map[string]any{"workspace_path": workspace}}, manager, runtime)
+	defer worker.Close()
+	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
+	progress := historyguard.RequestProgress{SessionID: session.SessionID()}
+	session.SetContext(historyguard.RequestProgressKey, progress.With(historyguard.RequestCount{Provider: "p", Model: "m", Count: 1}))
+	for _, turn := range turns {
+		loop := NewReActLoop(worker, runtime, &LoopReActConfig{MaxSteps: 3, EnableToolCalls: true})
+		result, err := loop.RunWithSession(WithTurnID(t.Context(), turn), turn, session)
+		require.NoError(t, err)
+		require.True(t, result.Success, "requests: %d; result: %+v", attempts.Load(), result)
+	}
+	require.Len(t, wire, 4)
+	first, write, resume, next := <-wire, <-wire, <-wire, <-wire
+	require.Equal(t, first.Header.Get("Thread-Id"), write.Header.Get("Thread-Id"))
+	require.Equal(t, "/v1/responses", write.Path)
+	require.NotContains(t, write.Header.Get("X-Codex-Turn-Metadata"), "compaction")
+	require.Contains(t, string(write.Input), "log evidence")
+	require.NotEqual(t, first.Header.Get("Thread-Id"), resume.Header.Get("Thread-Id"))
+	require.Equal(t, resume.Key, next.Key)
+	require.Equal(t, resume.Key, resume.Header.Get("Thread-Id"))
+	files, err := filepath.Glob(filepath.Join(workspace, "HANDOFF-*.md"))
+	require.NoError(t, err)
+	require.Len(t, write.Tools, 1)
+	require.Equal(t, "write", write.Tools[0].Name)
+	require.Equal(t, "required", write.ToolChoice)
+	name := filename.FindString(string(write.Input))
+	if strings.Contains(target, "{{file}}") {
+		require.NotEmpty(t, name)
+		require.NotContains(t, name, resume.Key)
+	} else {
+		require.Empty(t, name)
+	}
+	if target != "{{file}}" {
+		require.Empty(t, files)
+		require.Contains(t, string(next.Input), "verified milestone")
+		require.NotContains(t, string(next.Input), "log evidence")
+	} else {
+		require.Len(t, files, 1)
+		require.Equal(t, name, filepath.Base(files[0]))
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, strings.ReplaceAll(target, "{{file}}", name)))
+	require.NoError(t, err)
+	require.Equal(t, "verified milestone", string(data))
+	require.Contains(t, string(write.Input), strings.ReplaceAll(prompt, "{{file}}", name))
+	require.Contains(t, string(resume.Input), strings.ReplaceAll(nextPrompt, "{{file}}", name))
+	require.NotContains(t, string(resume.Input), "verified milestone")
+	require.NotContains(t, string(resume.Input), "log evidence")
+}
+
 type compactStepWire struct {
-	Header http.Header       `json:"-"`
-	Path   string            `json:"-"`
-	Key    string            `json:"prompt_cache_key"`
-	Client map[string]string `json:"client_metadata"`
-	Input  json.RawMessage   `json:"input"`
+	Header     http.Header             `json:"-"`
+	Path       string                  `json:"-"`
+	Key        string                  `json:"prompt_cache_key"`
+	Client     map[string]string       `json:"client_metadata"`
+	Input      json.RawMessage         `json:"input"`
+	Tools      []struct{ Name string } `json:"tools"`
+	ToolChoice any                     `json:"tool_choice"`
+	Stream     bool                    `json:"stream"`
 }
 
 func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, scenario string, wire <-chan compactStepWire) {
@@ -112,7 +309,7 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		t.Helper()
 		require.NotEmpty(t, wire)
 		request := <-wire
-		key, path := fmt.Sprintf("thread#prompt-cache-epoch-%d", epoch), "/v1/responses"
+		key, path := "thread#prompt-cache-epoch-4", "/v1/responses"
 		var detail map[string]any
 		metadata := request.Client["x-codex-turn-metadata"]
 		require.JSONEq(t, metadata, request.Header.Get("X-Codex-Turn-Metadata"))
@@ -152,7 +349,8 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 	check(4, "first-turn", "")
 	if scenario == "mid_turn" {
 		check(4, "first-turn", "native")
-		check(4, "first-turn", "summary")
+		summary := check(4, "first-turn", "summary")
+		require.Equal(t, 1, strings.Count(string(summary.Input), "stable workspace context"))
 	}
 	projected = scenario == "prompt_rewrite"
 	continuation := check(committed, "first-turn", "")
@@ -161,7 +359,7 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 		run("next-turn", "Continue")
 		require.Len(t, wire, 1)
 		next := check(5, "next-turn", "")
-		for _, request := range []compactStepWire{continuation, next} {
+		for i, request := range []compactStepWire{continuation, next} {
 			var input []struct {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
@@ -173,9 +371,11 @@ func checkCompactSteps(t *testing.T, worker *Agent, runtime *llm.LLMRuntime, sce
 					users = append(users, string(item.Content))
 				}
 			}
-			require.GreaterOrEqual(t, len(users), 2)
-			require.Contains(t, users[0], "stable workspace context")
-			require.Contains(t, users[1], "Log checkpoint recorded.")
+			require.Len(t, users, 4+i)
+			require.Contains(t, users[0], "first task")
+			require.Contains(t, users[1], "stable workspace context")
+			require.Contains(t, users[2], "Investigate the logs")
+			require.Contains(t, users[3], "Log checkpoint recorded.")
 			require.Equal(t, 1, strings.Count(string(request.Input), "Log checkpoint recorded."))
 			require.NotContains(t, string(request.Input), "old raw answer")
 		}

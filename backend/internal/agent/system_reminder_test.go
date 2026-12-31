@@ -156,6 +156,62 @@ func TestDurableMessagesForPersist_DropsProjectMemoryProjection(t *testing.T) {
 	assert.Equal(t, "ordinary answer", persisted[1].Content)
 }
 
+func TestPersistBuilderHistoryOwnsFilteredMessages(t *testing.T) {
+	tool := types.NewToolMessage("call", "result\n\n"+FormatSystemReminder(ReminderKindDoomLoop, "stop"))
+	tool.Metadata = types.Metadata{
+		MetaSystemReminder:        true,
+		MetaSystemReminderDurable: false,
+		"nested":                  map[string]any{"value": []string{"original"}},
+	}
+	builder := NewMessageBuilder([]types.Message{
+		*types.NewSystemMessage("system"),
+		*NewSystemReminderMessage(SystemReminder{Kind: ReminderKindDoomLoop, Body: "stop"}),
+		{Role: "assistant", ToolCalls: []types.ToolCall{{ID: "call", Args: map[string]any{"n": 1}}}},
+		*tool,
+	})
+	before := builder.Messages()
+	var snapshots [][]types.Message
+	for range 2 {
+		require.NoError(t, persistBuilderHistory(builder, func(messages []types.Message) error {
+			require.Len(t, messages, 3)
+			require.Equal(t, "system", messages[0].Role)
+			snapshots = append(snapshots, stripSystemMessages(messages))
+			return nil
+		}))
+	}
+	first := snapshots[0]
+	require.Len(t, first, 2)
+	require.Equal(t, "result", first[1].Content)
+	require.False(t, IsSystemReminder(first[1]))
+	first[0].ToolCalls[0].Args["n"] = 2
+	first[1].Metadata["nested"].(map[string]any)["value"].([]string)[0] = "changed"
+	require.Equal(t, 1, snapshots[1][0].ToolCalls[0].Args["n"])
+	require.Equal(t, "original", snapshots[1][1].Metadata["nested"].(map[string]any)["value"].([]string)[0])
+	require.Equal(t, before, builder.Messages())
+}
+
+func BenchmarkPersistBuilderHistory(b *testing.B) {
+	builder := NewMessageBuilder([]types.Message{*types.NewSystemMessage("system")})
+	for range 200 {
+		builder.Add(types.Message{
+			Role: "tool", Content: "result",
+			Metadata: types.Metadata{"details": map[string]any{"args": []any{"one", 2}}, "ok": true},
+		})
+	}
+	persist := func(messages []types.Message) error {
+		if len(stripSystemMessages(messages)) != 200 {
+			b.Fatal("unexpected snapshot size")
+		}
+		return nil
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := persistBuilderHistory(builder, persist); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestStripTrailingSystemReminderEnvelope(t *testing.T) {
 	wrapped := "output body\n\n" + FormatSystemReminder(ReminderKindExplorationStall, "inspect less")
 	assert.Equal(t, "output body", StripTrailingSystemReminderEnvelope(wrapped))

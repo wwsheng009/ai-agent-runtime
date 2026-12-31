@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/artifact"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -51,8 +54,14 @@ type checkpointLister interface {
 
 func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold threshold, counter TokenCounter) (*Result, string, error) {
 	systemMessages, nonSystemMessages := splitMessages(req.History)
+	if threshold.SessionStrategy == agentconfig.CompactSessionNew {
+		systemMessages = slices.DeleteFunc(systemMessages, func(row types.Message) bool { return !llm.IsStableSessionPolicy(row) })
+	}
 	if len(nonSystemMessages) == 0 {
 		return nil, "no_non_system_history", nil
+	}
+	if req.Mode == ModeCustom {
+		return a.customHandoff(ctx, req, threshold, counter, systemMessages, nonSystemMessages)
 	}
 
 	summaryMessage, checkpointIDs, usage, usageSource, err := a.buildSummaryMessage(ctx, req, threshold, systemMessages, nonSystemMessages, counter)
@@ -78,18 +87,10 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 			}
 		}
 	}
-	var pinned []types.Message
-	for i := len(nonSystemMessages) - 1; !req.PendingInput && i >= 0; i-- {
-		if isRealCompactionUserMessage(nonSystemMessages[i]) {
-			pinned = []types.Message{*compactUserMessageForPrompt(nonSystemMessages[i])}
-			break
-		}
-	}
+	// MaybeCompact separates unconsumed inputs before invoking the adapter.
+	// The checkpoint replaces all consumed user rows, including the last one.
 	minimum := func() []types.Message {
-		if req.Phase == PhaseMidTurn {
-			return buildMidTurnReplacementHistory(systemMessages, pinned, nil, nil, *summaryMessage)
-		}
-		return buildLocalReplacementHistory(systemMessages, pinned, nil, *summaryMessage)
+		return buildLocalReplacementHistory(systemMessages, nil, nil, *summaryMessage)
 	}
 	if local && req.ReplacementTokenLimit > 0 && counter(minimum()) > req.ReplacementTokenLimit {
 		summaryMessage.Content = contextmgr.BuildRuleSummary(nonSystemMessages, contextmgr.RuleSummaryOptions{
@@ -108,29 +109,16 @@ func (a *SummaryAdapter) Compact(ctx context.Context, req Request, threshold thr
 	if local {
 		retentionHistory = contextmgr.WithoutSupersededTodoState(nonSystemMessages)
 	}
-	var replacement []types.Message
-	if req.PendingInput && req.KeepRecentMessages == 0 {
-		// The protected tail already occupies the entire replay allowance.
-		durable := selectCompactionDurableContext(retentionHistory, counter, recentTokenLimit)
-		replacement = buildLocalReplacementHistory(systemMessages, nil, durable, *summaryMessage)
-	} else if normalizedPhase(req.Phase) == PhaseMidTurn {
-		retainedUsers := selectCompactionUserMessages(retentionHistory, counter, recentTokenLimit)
-		durableTokenLimit := recentTokenLimit - counter(retainedUsers)
-		retainedDurable := selectCompactionDurableContext(retentionHistory, counter, durableTokenLimit)
-		replayTokenLimit := durableTokenLimit - counter(retainedDurable)
-		retainedReplay := selectCompactionRecentToolReplay(
-			retentionHistory,
-			req.KeepRecentMessages,
-			counter,
-			replayTokenLimit,
-		)
-		replacement = buildMidTurnReplacementHistory(systemMessages, retainedUsers, retainedDurable, retainedReplay, *summaryMessage)
-	} else {
-		retainedDurable := selectCompactionDurableContext(retentionHistory, counter, recentTokenLimit-counter(pinned))
-		recentHistoryTokenLimit := max(1, recentTokenLimit-counter(retainedDurable))
-		retainedRecent := selectCompactionRecentMessages(retentionHistory, req.KeepRecentMessages, counter, recentHistoryTokenLimit)
-		replacement = buildLocalReplacementHistory(systemMessages, stripDurableContextMessages(retainedRecent), retainedDurable, *summaryMessage)
+	if threshold.SessionStrategy == agentconfig.CompactSessionNew {
+		retentionHistory = nil
 	}
+	durable := selectCompactionDurableContext(retentionHistory, counter, recentTokenLimit)
+	replayLimit := recentTokenLimit - counter(durable)
+	var replay []types.Message
+	if replayLimit > 0 && req.KeepRecentMessages > 0 {
+		replay = selectCompactionRecentMessages(retentionHistory, req.KeepRecentMessages, counter, replayLimit)
+	}
+	replacement := buildLocalReplacementHistory(systemMessages, replay, durable, *summaryMessage)
 
 	if local && req.ReplacementTokenLimit > 0 && counter(replacement) > req.ReplacementTokenLimit {
 		// Counters need not be additive. Never split a tool request/result batch.
@@ -222,8 +210,11 @@ func (a *SummaryAdapter) buildSummaryMessage(ctx context.Context, req Request, t
 	}
 
 	summaryHistory := compactionSummaryHistory(req.Phase, history)
+	if len(req.SummaryContext) > 0 {
+		systemMessages = summaryRequestPrefix(systemMessages, req.SummaryContext)
+	}
 	maxTokens, reasoningEffort := resolveCompactSummaryRequestSettings(a.llmRuntime, req.Provider, req.Model)
-	maxTokens = fitLocalCompactSummaryMaxTokens(maxTokens, req, threshold.MaxContextTokens, systemMessages, summaryHistory, counter)
+	maxTokens = fitLocalCompactSummaryMaxTokens(maxTokens, req, threshold.MaxContextTokens, systemMessages, counter)
 	request := buildLocalCompactionLLMRequest(req, systemMessages, summaryHistory, maxTokens, reasoningEffort)
 	if reason := localCompactionRequestBudgetFailure(a.llmRuntime, request, threshold); reason != "" {
 		request = buildFittedLocalCompactionLLMRequest(a.llmRuntime, req, threshold, systemMessages, summaryHistory, maxTokens, reasoningEffort, reason)
@@ -373,11 +364,12 @@ func buildLocalCompactionLLMRequest(req Request, systemMessages, history []types
 		// stream fails or returns a non-SSE body.
 		llm.MetadataKeyDisableRetries: true,
 		"compact_mode":                ModeSummary,
+		llm.MetadataKeyOmitTools:      req.OmitTools,
 		"compact_phase":               normalizedPhase(req.Phase),
 		// Keep the summary request on the same Codex/OpenAI cache route as chat
 		// turns. session_id alone is usually enough for adapters, but set
 		// prompt_cache_key explicitly so other protocols/debug surfaces see it.
-		"session_id":       strings.TrimSpace(req.SessionID),
+		"session_id":       req.upstreamID(),
 		"prompt_cache_key": req.cacheKey(),
 	}
 	if maxTokens <= 0 {
@@ -698,6 +690,25 @@ func validateCompactStreamDone(metadata map[string]interface{}) error {
 	}
 }
 
+func summaryRequestPrefix(systems, contextRows []types.Message) []types.Message {
+	prefix := slices.Clone(systems)
+	for _, row := range contextRows {
+		if prompt.IsSessionUserContext(row) {
+			prefix = append(prefix, row)
+			continue
+		}
+		if types.InstructionScopeOf(row) != types.InstructionScopeSession || !llm.IsStableSessionPolicy(row) {
+			continue
+		}
+		if !slices.ContainsFunc(prefix, func(existing types.Message) bool {
+			return types.InstructionSourceOf(existing) == types.InstructionSourceOf(row) && existing.Content == row.Content
+		}) {
+			prefix = append(prefix, row)
+		}
+	}
+	return prefix
+}
+
 func buildLocalCompactionRequest(systemMessages, history []types.Message) []types.Message {
 	request := make([]types.Message, 0, len(systemMessages)+len(history)+1)
 	request = append(request, cloneMessages(systemMessages)...)
@@ -732,8 +743,8 @@ func compactionSummaryHistory(phase string, history []types.Message) []types.Mes
 
 type localRetentionUnit []types.Message
 
-// buildLocalRetentionUnits removes stale compact projections and treats one
-// assistant tool request plus all of its results as an indivisible unit.
+// Only complete tool exchanges are eligible for replay. Ordinary dialogue
+// has been summarized; durable projections are selected separately.
 func buildLocalRetentionUnits(messages []types.Message) []localRetentionUnit {
 	units := make([]localRetentionUnit, 0, len(messages))
 	for index := 0; index < len(messages); {
@@ -748,21 +759,7 @@ func buildLocalRetentionUnits(messages []types.Message) []localRetentionUnit {
 			continue
 		}
 		role := strings.ToLower(strings.TrimSpace(message.Role))
-		if role == "tool" {
-			index++
-			continue
-		}
 		if role != "assistant" || len(message.ToolCalls) == 0 {
-			// A pinned user turn carries no tool pairing, so inline image
-			// bytes can be degraded here without breaking replay structure.
-			if role == "user" {
-				if !isRealCompactionUserMessage(message) {
-					index++
-					continue
-				}
-				message = *compactUserMessageForPrompt(message)
-			}
-			units = append(units, localRetentionUnit{message})
 			index++
 			continue
 		}
@@ -821,7 +818,7 @@ func selectCompactionRecentMessages(messages []types.Message, keepRecent int, co
 	start := len(units)
 	for index := len(units) - 1; index >= 0; index-- {
 		candidate := flattenLocalRetentionUnits(units[index:])
-		if keepRecent > 0 && len(candidate) > keepRecent && start < len(units) {
+		if keepRecent > 0 && len(candidate) > keepRecent {
 			break
 		}
 		if counter != nil && maxTokens > 0 && counter(candidate) > maxTokens {
@@ -830,38 +827,7 @@ func selectCompactionRecentMessages(messages []types.Message, keepRecent int, co
 		start = index
 	}
 
-	activeUserUnit := -1
-	for index := len(units) - 1; index >= 0; index-- {
-		if len(units[index]) == 1 && strings.EqualFold(strings.TrimSpace(units[index][0].Role), "user") {
-			activeUserUnit = index
-			break
-		}
-	}
-	if activeUserUnit < 0 || activeUserUnit >= start {
-		return flattenLocalRetentionUnits(units[start:])
-	}
-
-	// The active request is pinned even when it alone exceeds the recent token
-	// budget. Drop whole older suffix units until the combined replay fits.
-	// Inline image bytes are degraded to a text reference: keeping them would
-	// pin an unshrinkable payload across every compaction (2026-10-19
-	// incident). The request text and image paths survive.
-	pinned := []types.Message{*compactUserMessageForPrompt(units[activeUserUnit][0])}
-	for start < len(units) {
-		candidate := append(cloneMessages(pinned), flattenLocalRetentionUnits(units[start:])...)
-		if localRetentionFits(candidate, keepRecent, counter, maxTokens) {
-			return candidate
-		}
-		start++
-	}
-	return pinned
-}
-
-func localRetentionFits(messages []types.Message, keepRecent int, counter TokenCounter, maxTokens int) bool {
-	if keepRecent > 0 && len(messages) > keepRecent {
-		return false
-	}
-	return counter == nil || maxTokens <= 0 || counter(messages) <= maxTokens
+	return flattenLocalRetentionUnits(units[start:])
 }
 
 func flattenLocalRetentionUnits(units []localRetentionUnit) []types.Message {
@@ -888,47 +854,8 @@ func buildLocalReplacementHistory(systemMessages, retainedRecent, retainedDurabl
 	return replacement
 }
 
-// Like pre-turn compaction, start the dialogue with the checkpoint. The
-// request-only session context is injected before it at send time. Retain
-// the actual task and complete tool pairs after it, in replay order.
-func buildMidTurnReplacementHistory(systemMessages, retainedUsers, retainedDurable, retainedReplay []types.Message, summaryMessage types.Message) []types.Message {
-	replacement := make([]types.Message, 0, len(systemMessages)+len(retainedUsers)+len(retainedDurable)+len(retainedReplay)+1)
-	replacement = append(replacement, cloneMessages(systemMessages)...)
-	replacement = append(replacement, *summaryMessage.Clone())
-	replacement = append(replacement, cloneMessages(retainedUsers)...)
-	replacement = append(replacement, cloneMessages(retainedDurable)...)
-	replacement = append(replacement, cloneMessages(retainedReplay)...)
-	return replacement
-}
-
-func selectCompactionUserMessages(messages []types.Message, counter TokenCounter, maxTokens int) []types.Message {
-	selected := make([]types.Message, 0, 4)
-	for index := len(messages) - 1; index >= 0; index-- {
-		message := messages[index]
-		if !isRealCompactionUserMessage(message) {
-			continue
-		}
-		candidate := append([]types.Message{*compactUserMessageForPrompt(message)}, selected...)
-		if counter != nil && maxTokens > 0 && counter(candidate) > maxTokens {
-			if len(selected) == 0 {
-				return []types.Message{*compactUserMessageForPrompt(message)}
-			}
-			break
-		}
-		selected = candidate
-	}
-	return selected
-}
-
 // compactUserMessageForPrompt degrades inline image attachments to a textual
-// reference before a user message is pinned across compaction.
-//
-// A real user request must survive compaction, but its base64 image payload
-// must not: one 1200×900 screenshot inflated the prompt by ~139k text tokens
-// and made every replacement exceed the budget, so the recovery loop could
-// never converge (2026-10-19 incident). Dropping the bytes keeps the request
-// text and the file path, and the model can call view again if it still needs
-// the image. Messages without images are cloned unchanged.
+// reference when fitting the summary request, not the replacement history.
 func compactUserMessageForPrompt(message types.Message) *types.Message {
 	cloned := message.Clone()
 	if strings.Contains(cloned.Content, "<system-reminder") {
@@ -1101,24 +1028,14 @@ func durableWorldStateInsertIndex(phase string, messages []types.Message) int {
 		return 0
 	}
 	if normalizedPhase(phase) == PhaseMidTurn {
-		lastUser := -1
-		for index, message := range messages {
-			if isRealCompactionUserMessage(message) {
-				lastUser = index
-			}
-		}
-		if lastUser >= 0 {
-			return lastUser + 1
-		}
-		// Keep provider checkpoint last when no real user remains.
+		// Keep the opaque provider checkpoint last.
 		for index := len(messages) - 1; index >= 0; index-- {
-			if isCompactionMessage(messages[index]) {
+			if messages[index].Metadata.GetString("compact_mode", "") == ModeNative {
 				return index
 			}
 		}
-		return len(messages)
 	}
-	// Pre-turn: place durable world-state after the summary and before retained
+	// Place durable world-state after the summary and before retained
 	// raw history, matching the local replacement shape.
 	for index, message := range messages {
 		if isCompactionMessage(message) {
@@ -1129,30 +1046,6 @@ func durableWorldStateInsertIndex(phase string, messages []types.Message) int {
 		return 1
 	}
 	return 0
-}
-
-func selectCompactionRecentToolReplay(messages []types.Message, keepRecent int, counter TokenCounter, maxTokens int) []types.Message {
-	if maxTokens <= 0 {
-		return nil
-	}
-	units := buildLocalRetentionUnits(messages)
-	selected := make([]localRetentionUnit, 0, 2)
-	for index := len(units) - 1; index >= 0; index-- {
-		unit := units[index]
-		if len(unit) < 2 || !strings.EqualFold(strings.TrimSpace(unit[0].Role), "assistant") || len(unit[0].ToolCalls) == 0 {
-			continue
-		}
-		candidateUnits := append([]localRetentionUnit{unit}, selected...)
-		candidate := flattenLocalRetentionUnits(candidateUnits)
-		if keepRecent > 0 && len(candidate) > keepRecent {
-			break
-		}
-		if counter != nil && counter(candidate) > maxTokens {
-			break
-		}
-		selected = candidateUnits
-	}
-	return flattenLocalRetentionUnits(selected)
 }
 
 func ensureSummaryHeading(summary string) string {
@@ -1211,7 +1104,6 @@ func fitLocalCompactSummaryMaxTokens(
 	req Request,
 	maxContextTokens int,
 	systemMessages []types.Message,
-	history []types.Message,
 	counter TokenCounter,
 ) int {
 	if configured <= 0 {
@@ -1236,14 +1128,7 @@ func fitLocalCompactSummaryMaxTokens(
 		return configured
 	}
 
-	reserved := cloneMessages(systemMessages)
-	for index := len(history) - 1; index >= 0; index-- {
-		if isRealCompactionUserMessage(history[index]) {
-			reserved = append(reserved, *compactUserMessageForPrompt(history[index]))
-			break
-		}
-	}
-	remaining := req.ReplacementTokenLimit - counter(reserved)
+	remaining := req.ReplacementTokenLimit - counter(systemMessages)
 	if remaining <= 0 {
 		return 1
 	}
@@ -1279,7 +1164,7 @@ func buildCompactionMessage(summaryText, checkpointID string, segmentStart, segm
 }
 
 // annotateLocalReplacementTail 在替换历史的摘要消息上记录尾部锚点：compact 覆盖
-// 段的最后一条消息 id（包括摘要后保留的用户消息、状态及工具回放）。
+// 段的最后一条消息 id（包括摘要后保留的状态及工具回放，不含待发送输入）。
 // 恢复路径在 checkpoint 之后找到该 id 时，其后继消息即 compact
 // 后视图；找不到（锚点被热投影裁剪）时消费者退回 segment_end 计数近似。
 func annotateLocalReplacementTail(replacement []types.Message) {
@@ -1309,7 +1194,7 @@ func (a *SummaryAdapter) summaryScope(req Request, limit threshold) string {
 		return ""
 	}
 	data, err := json.Marshal([]any{a.cacheScope, req.cacheKey(), req.Phase, req.KeepRecentMessages,
-		req.InputBudget, req.ReplacementTokenLimit, req.ToolSchemaTokens, limit, req.History, req.Tools})
+		req.InputBudget, req.ReplacementTokenLimit, req.ToolSchemaTokens, limit, req.History, req.Tools, req.OmitTools, req.SummaryContext})
 	if err != nil {
 		return ""
 	}

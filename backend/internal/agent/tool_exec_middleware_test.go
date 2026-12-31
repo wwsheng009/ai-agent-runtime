@@ -182,7 +182,7 @@ func TestToolWorkspaceRootPrefersToolBasePath(t *testing.T) {
 			},
 		},
 	}, nil, nil)
-	if got := loop.toolWorkspaceRoot(); got != "/tools/root" {
+	if got := loop.agent.EffectiveToolWorkspaceRoot(); got != "/tools/root" {
 		t.Fatalf("tool_base_path should win, got %q", got)
 	}
 
@@ -193,12 +193,12 @@ func TestToolWorkspaceRootPrefersToolBasePath(t *testing.T) {
 			},
 		},
 	}, nil, nil)
-	if got := loop.toolWorkspaceRoot(); got != "/context/root" {
+	if got := loop.agent.EffectiveToolWorkspaceRoot(); got != "/context/root" {
 		t.Fatalf("workspace_path fallback missing, got %q", got)
 	}
 
 	loop = NewReActLoop(&Agent{config: &Config{}}, nil, nil)
-	if got := loop.toolWorkspaceRoot(); got != "" {
+	if got := loop.agent.EffectiveToolWorkspaceRoot(); got != "" {
 		t.Fatalf("expected empty root without options, got %q", got)
 	}
 }

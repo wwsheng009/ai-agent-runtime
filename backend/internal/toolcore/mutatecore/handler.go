@@ -69,6 +69,12 @@ type writeHandler struct {
 
 func (h *writeHandler) Definition() toolcore.Definition { return h.def }
 
+type handoffWriteKey struct{}
+
+func WithHandoffWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, handoffWriteKey{}, true)
+}
+
 func (h *writeHandler) Execute(ctx context.Context, call *toolcore.Call) (*toolcore.Result, error) {
 	rawPath, content, failure := requiredPathAndContent(call)
 	if failure != nil {
@@ -104,7 +110,8 @@ func (h *writeHandler) Execute(ctx context.Context, call *toolcore.Call) (*toolc
 			},
 		}, nil
 	}
-	target, failure := authorizeWrite(call, rawPath)
+	handoff, _ := ctx.Value(handoffWriteKey{}).(bool)
+	target, failure := authorizeWriteTarget(call, rawPath, handoff)
 	if failure != nil {
 		return failure, nil
 	}

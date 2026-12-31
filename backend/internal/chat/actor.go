@@ -3620,6 +3620,8 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	compactModel := firstNonEmpty(chatActorConfigValue(cfg, "model"), a.llmRuntime.DefaultModel())
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	compactRequest := compactruntime.Request{
+		HandoffWrite:       a.agent.HandoffWrite,
+		SummaryContext:     agent.CompactSummaryContext(ctx, cfg.UserContext),
 		Session:            RequestSession(ctx, session),
 		SessionID:          a.id,
 		TaskID:             taskID,
@@ -3649,6 +3651,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		}
 	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
+	if status.CompactSessionStrategy != "" {
+		payload[llm.CompactStrategyKey] = status.CompactSessionStrategy
+	}
 	if status.NativeFallbackReason != "" {
 		payload["fallback_from_mode"] = compactruntime.ModeNative
 		payload["fallback_reason"] = status.NativeFallbackReason
@@ -3768,6 +3773,10 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 // Match the loop's anchor and send budget without putting the frozen user
 // context in the history that gets summarized or committed.
 func (a *SessionActor) applyCompactProjection(session *Session, req *compactruntime.Request, payload map[string]any) []runtimetypes.Message {
+	req.OmitTools = a.agent.OmitToolSurface()
+	if req.OmitTools {
+		req.Tools = nil
+	}
 	req.CountTokens = a.llmRuntime.CountMessagesTokens
 	req.InputBudget, req.ToolSchemaTokens = agent.CompactTriggerBudget(a.llmRuntime, a.agent, req.Tools)
 	prefix := a.agent.GetConfig().UserContext
@@ -3908,6 +3917,8 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	runtime := compactruntime.New(a.llmRuntime, manager)
 	requestedMode = strings.TrimSpace(requestedMode)
 	compactRequest := compactruntime.Request{
+		HandoffWrite:       a.agent.HandoffWrite,
+		SummaryContext:     agent.CompactSummaryContext(ctx, cfg.UserContext),
 		Session:            RequestSession(ctx, session),
 		TriggerReason:      triggerReason,
 		SessionID:          a.id,
@@ -3924,6 +3935,9 @@ func (a *SessionActor) runCompactWithTriggerReason(
 	}
 	a.applyCompactProjection(session, &compactRequest, payload)
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
+	if status.CompactSessionStrategy != "" {
+		payload[llm.CompactStrategyKey] = status.CompactSessionStrategy
+	}
 	if status.NativeFallbackReason != "" {
 		payload["fallback_from_mode"] = compactruntime.ModeNative
 		payload["fallback_reason"] = status.NativeFallbackReason

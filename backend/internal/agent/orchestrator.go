@@ -731,11 +731,13 @@ func (a *Agent) callLLM(ctx context.Context, req *OrchestrationRequest) (*llm.LL
 	}
 
 	callCtx, session := llm.BusinessCallContext(ctx)
-	if session.ThreadID != "" && session.Epoch > 0 && llmMetadata["prompt_cache_key"] == nil {
+	session = llm.HandoffSession(session, session.ThreadID, messages)
+	if session.ThreadID != "" && (session.CompactStrategy != "" || session.Epoch > 0 && llmMetadata["prompt_cache_key"] == nil) {
 		if llmMetadata == nil {
 			llmMetadata = make(map[string]interface{})
 		}
-		llmMetadata["prompt_cache_key"] = llm.PromptCacheKeyForEpoch(session.ThreadID, session.Epoch)
+		llmMetadata["prompt_cache_key"] = llm.SessionPromptCacheKey(session, session.ThreadID)
+		llmMetadata["session_id"] = session.ThreadID
 	}
 	return a.llmRuntime.Call(callCtx, &llm.LLMRequest{
 		Session:         session,

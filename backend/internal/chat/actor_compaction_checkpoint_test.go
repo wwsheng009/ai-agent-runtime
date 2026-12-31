@@ -157,25 +157,49 @@ func TestActorCompactionCheckpointSurvivesSQLiteReload(t *testing.T) {
 		require.Contains(t, saved.History[0].Content, fmt.Sprintf("Checkpoint number %d.", i))
 		require.Equal(t, fmt.Sprintf("echo-%d", i), saved.LastMessage().ToolCallID)
 		require.Equal(t, types.MessageID(*saved.LastMessage()), saved.History[0].Metadata.GetString("replacement_tail_message_id", ""))
-		var canonicalIDs, retainedIDs []string
+		var canonicalIDs, retainedIDs, inputIDs []string
 		collect := func(ids *[]string, msg types.Message) {
-			if msg.Content == "Continue" || msg.Role == "tool" {
+			if msg.Role == "tool" {
 				*ids = append(*ids, types.MessageID(msg))
 			}
 		}
 		require.NoError(t, store.StreamMessages(ctx, session.ID, func(_ int, msg types.Message) error {
+			if msg.Content == "Continue" {
+				inputIDs = append(inputIDs, types.MessageID(msg))
+			}
 			collect(&canonicalIDs, msg)
 			return nil
 		}))
+		require.Len(t, inputIDs, i)
 		for _, msg := range saved.History {
+			require.NotContains(t, inputIDs, types.MessageID(msg))
+			require.NotEqual(t, "Continue", msg.Content)
 			collect(&retainedIDs, msg)
 		}
-		require.ElementsMatch(t, canonicalIDs, retainedIDs, "repeated input and identical outputs need distinct IDs")
+		require.ElementsMatch(t, canonicalIDs, retainedIDs, "identical tool outputs need distinct IDs")
 
 		require.NoError(t, a.persistSession(ctx, session))
 		session, err = store.Load(ctx, session.ID)
 		require.NoError(t, err)
-		require.Equal(t, 1, session.RequestProgress().Get("test", "m").Count)
+		receipt := session.RequestProgress().Get("test", "m")
+		require.Equal(t, 1, receipt.Count)
+		// Compare the restored receipt with the actual provider input, not
+		// the reloaded projection, which already contains the new answer.
+		sent := historyguard.SentWindow{Known: true}
+		for _, msg := range p.requests[len(p.requests)-1] {
+			switch msg.Role {
+			case "user":
+				require.True(t, types.IsCompactionMessage(msg))
+				sent.Users++
+			case "assistant":
+				sent.Assistants++
+				if types.ConversationRole(msg) == "assistant" {
+					sent.ModelOutputs++
+				}
+			}
+		}
+		require.Equal(t, 1, sent.Users)
+		require.Equal(t, sent, receipt.Sent)
 		require.Equal(t, 1, strings.Count(fmt.Sprint(session.History), "Checkpoint number"))
 		require.Equal(t, result.Output, session.LastMessage().Content)
 		want = append(want, "assistant:"+result.Output)

@@ -17,18 +17,31 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/providerhealth"
 )
 
+// Safe transport failures may resample within the current step. Neither a
+// partial tool call nor a failed model sample may start a tool execution.
 func TestCodexAgentNoReplay(test *testing.T) {
 	for _, kind := range []string{"empty", "created", "text", "tool", "rejected", "malformed", "status", "redirect", "truncated", "empty-result"} {
 		test.Run(kind, func(test *testing.T) {
 			enabled := true
 			server := llmtest.NewResponses(test, llmtest.Fault(kind))
 			counts := [3]int{1, 1, 0}
+			wantOutput := ""
 			switch kind {
-			case "status", "redirect", "truncated", "empty-result":
+			case "empty", "created", "text":
+				counts = [3]int{3, 3, 1}
+				wantOutput = "ok"
+				if kind == "text" {
+					wantOutput = "sampleok"
+				}
+			case "status", "truncated":
+				server.FailFallback(kind)
+				counts = [3]int{1, 0, 4}
+			case "redirect", "empty-result":
 				server.FailFallback(kind)
 				counts = [3]int{1, 0, 1}
 			}
-			runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "base", MaxRetries: 3})
+			runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "base", MaxRetries: 3,
+				RetryTuning: llm.RetryTuning{Schedule: []time.Duration{time.Millisecond}}})
 			defer runtime.Responses.Close()
 			// Inject the fault into the generation request. A generate=false
 			// startup probe would otherwise consume the fixture's first frame.
@@ -46,6 +59,12 @@ func TestCodexAgentNoReplay(test *testing.T) {
 			result, err := loop.run(ctx, "check", loopRunOptions{IncludePrompt: true, SessionID: "thread"})
 			require.Equal(test, counts, server.Counts())
 			require.Zero(test, tools.callCount)
+			if wantOutput != "" {
+				require.NoError(test, err)
+				require.True(test, result.Success)
+				require.Equal(test, wantOutput, result.Output)
+				return
+			}
 			require.True(test, llm.ReplayBlocked(err), "%v", err)
 			if kind == "rejected" {
 				require.NotNil(test, result.Usage)

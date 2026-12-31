@@ -2361,7 +2361,8 @@ func TestReActLoop_MidTurnSemanticCompactionReplacesPromptAndCheckpointsTranscri
 	require.Equal(t, compactruntime.PhaseMidTurn, provider.requests[1].Metadata["compact_phase"])
 
 	continuationPrompt := provider.requests[2].Messages
-	require.Contains(t, joinedMessageContents(continuationPrompt), "Find and fix the build failure.")
+	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Find and fix the build failure.")
+	require.NotContains(t, joinedMessageContents(continuationPrompt), "Find and fix the build failure.")
 	require.Contains(t, joinedMessageContents(continuationPrompt), "Semantic checkpoint: the root cause is confirmed")
 	require.Len(t, startedEvents, 1)
 	require.Len(t, completedEvents, 1)
@@ -2540,7 +2541,8 @@ func TestReActLoop_PreTurnSemanticCompactionRunsBeforeFirstModelDecision(t *test
 	require.Len(t, provider.requests, 2)
 	require.Equal(t, compactruntime.ModeSummary, provider.requests[0].Metadata["compact_mode"])
 	require.Equal(t, compactruntime.PhasePreTurn, provider.requests[0].Metadata["compact_phase"])
-	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Finish the original long-running task")
+	require.Contains(t, joinedMessageContents(provider.requests[0].Messages), "Finish the original long-running task")
+	require.NotContains(t, joinedMessageContents(provider.requests[1].Messages), "Finish the original long-running task")
 	require.Contains(t, joinedMessageContents(provider.requests[1].Messages), "Pre-turn semantic checkpoint")
 	require.Len(t, completedEvents, 1)
 	require.Equal(t, compactruntime.PhasePreTurn, completedEvents[0].Payload["phase"])

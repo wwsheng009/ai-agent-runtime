@@ -37,7 +37,7 @@ func (loop *ReActLoop) installCompaction(ctx context.Context, session HistorySes
 	payload["durable_history_replaced"] = session != nil
 	if session != nil {
 		loop.requestProgress.AddEventSnapshot(payload, loop.requestTarget.Provider, loop.requestTarget.Model)
-		loop.requestWindow.AddEventSnapshot(payload)
+		historyguard.IndexWindow(loop.agent.config.UserContext.Inject(session.GetMessages())).AddEventSnapshot(payload)
 	}
 	loop.clearContextLedger()
 	return nil
@@ -70,7 +70,6 @@ func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySess
 		marker.MarkHistoryReplaced()
 	}
 	session.ReplaceHistory(history)
-	loop.requestWindow = historyguard.IndexWindow(loop.agent.config.UserContext.Inject(history))
 	setSessionPromptCacheEpoch(session, epoch)
 	loop.publishRequestProgress(progress)
 	return nil

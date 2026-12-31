@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
@@ -10,6 +11,7 @@ import (
 	runtimeskill "github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolexec"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -110,47 +112,60 @@ func (loop *ReActLoop) pathRewriteValidator(ctx context.Context, toolInfo *runti
 	}
 }
 
-// toolWorkspaceRoot returns the filesystem base path used by toolkit tools
-// (SetBasePath). Prefer options["tool_base_path"] so path resolution stays
-// available even when workspace context injection is disabled. Fall back to
-// workspace_path for older sessions / tests that only set the context key.
-// Preflight must resolve relative paths against this same root so process CWD
-// mismatches do not false-deny.
-func (loop *ReActLoop) toolWorkspaceRoot() string {
-	return toolWorkspaceRootForAgent(loop.agent)
-}
-
-// preflightWorkspaceRoot resolves the base for preflight path checks exactly the
-// way the executor resolves the file it is about to touch: the session-bound
-// root carried by the agent options, then the toolkit base path the builtin
-// tools were registered with (ToolExecutionPolicy.PathAnchorRoot, i.e.
-// SetBasePath(config.Workspace.Root)).
-//
-// Without the second step a run whose context carries no workspace root would
-// have preflight test relative paths against the server process directory while
-// the executor resolves them against the registered base path. The consequence
-// is not only a false denial: the read-path auto-heal ranks siblings of the
-// resolved path, so a CWD-anchored miss can rewrite the argument to a file in
-// the wrong tree before the call is ever validated.
+// Preflight must use the executor's root: a CWD-anchored miss can otherwise
+// cause read-path auto-heal to rewrite the argument into the wrong tree.
 func (loop *ReActLoop) preflightWorkspaceRoot() string {
 	if loop == nil {
 		return ""
 	}
-	if root := loop.toolWorkspaceRoot(); root != "" {
-		return root
+	return loop.agent.EffectiveToolWorkspaceRoot()
+}
+
+func (a *Agent) HandoffWrite(ctx context.Context, sessionID string, call types.ToolCall, history []types.Message) (map[string]any, error) {
+	if a == nil || a.mcpManager == nil || a.disableToolsRequested() || call.Name != "write" || !whitelistAdmits(ToolWhitelistFromContext(ctx), call.Name) {
+		return nil, fmt.Errorf("local write tool unavailable for handoff")
 	}
-	if loop.agent == nil {
+	if policy := a.GetToolExecutionPolicy(); policy != nil && (policy.ReadOnly || policy.PlanModeActive) {
+		return nil, fmt.Errorf("file handoff is unavailable in read-only or plan mode")
+	}
+	if a.EffectiveToolWorkspaceRoot() == "" {
+		return nil, fmt.Errorf("handoff requires a writable workspace")
+	}
+	info, err := a.mcpManager.FindTool(call.Name)
+	if err != nil || info.Name != call.Name || !localMutation(info) {
+		return nil, fmt.Errorf("handoff requires a registered local write tool")
+	}
+	ctx = WithToolWhitelist(toolmutation.BindLocal(ctx, call.Name), []string{call.Name})
+	message, err := a.ExecuteToolCall(ctx, sessionID, call, history, nil)
+	if err != nil {
+		return nil, err
+	}
+	if failure := message.Metadata.GetString("tool_error", ""); failure != "" {
+		return nil, fmt.Errorf("%s", failure)
+	}
+	metadata, _ := message.Metadata["tool_metadata"].(map[string]any)
+	return metadata, nil
+}
+
+// EffectiveToolWorkspaceRoot resolves the project for tool preflight and
+// remembered approvals. The session binding wins over the shared toolkit
+// base (SetBasePath); only an unbound agent may use the latter.
+func (a *Agent) EffectiveToolWorkspaceRoot() string {
+	if a == nil {
 		return ""
 	}
-	if policy := loop.agent.GetToolExecutionPolicy(); policy != nil {
+	if root := toolWorkspaceRootForAgent(a); root != "" {
+		return root
+	}
+	if policy := a.GetToolExecutionPolicy(); policy != nil {
 		return strings.TrimSpace(policy.PathAnchorRoot)
 	}
 	return ""
 }
 
-// toolWorkspaceRootForAgent is the agent-level variant of toolWorkspaceRoot so
-// context builders that only carry the *Agent (e.g. toolCallContext) resolve
-// the same session filesystem root.
+// toolWorkspaceRootForAgent returns only the session binding. tool_base_path
+// remains available when workspace context injection is disabled; older
+// sessions may only have workspace_path.
 func toolWorkspaceRootForAgent(agent *Agent) string {
 	if agent == nil || agent.config == nil {
 		return ""

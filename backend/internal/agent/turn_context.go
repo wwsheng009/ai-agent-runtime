@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -12,6 +13,16 @@ type turnSystemMessagesKey struct{}
 type turnPinnedToolsKey struct{}
 
 type hookAdditionalContextKey struct{}
+
+func CompactSummaryContext(ctx context.Context, prefix prompt.SessionUserContext) []types.Message {
+	var rows []types.Message
+	for _, row := range turnSystemMessagesFromContext(ctx) {
+		if types.InstructionScopeOf(row) == types.InstructionScopeSession {
+			rows = append(rows, row)
+		}
+	}
+	return prefix.Inject(rows)
+}
 
 // WithHookAdditionalContext adds model-visible context returned by hooks
 // (Codex's additionalContext) to the current run. It is prompt-only: the

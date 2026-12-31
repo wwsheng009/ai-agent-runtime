@@ -21,6 +21,10 @@ func (a *Agent) disableToolsRequested() bool {
 	return a != nil && a.config != nil && boolValue(optionValue(a.config.Options, llm.MetadataKeyDisableTools))
 }
 
+func (a *Agent) OmitToolSurface() bool {
+	return a.disableToolsRequested() && boolValue(optionValue(a.config.Options, llm.MetadataKeyOmitTools))
+}
+
 const disabledToolReason = "tool blocked by execution policy (disable_tools): "
 
 // RevalidateToolSurface projects snapshots and turn pins without mutating their

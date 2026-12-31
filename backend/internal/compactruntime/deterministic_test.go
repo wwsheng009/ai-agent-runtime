@@ -43,7 +43,7 @@ func TestDeterministicMergeAndHandoff(t *testing.T) {
 	}
 }
 
-func TestDeterministicFiltersControlRowsBeforePinning(t *testing.T) {
+func TestDeterministicFiltersControlRowsAndSummarizesUser(t *testing.T) {
 	const mail = "<system-reminder kind=\"child_mailbox\">\n[Child mailbox]\nINTERNAL\n</system-reminder>"
 	prompt := strings.Repeat("参考材料", 160) + "用户目标在尾部"
 	h := []types.Message{*types.NewUserMessage(prompt)}
@@ -56,12 +56,11 @@ func TestDeterministicFiltersControlRowsBeforePinning(t *testing.T) {
 		r, _, err := New(llm.NewLLMRuntime(&llm.RuntimeConfig{}), nil).MaybeCompact(context.Background(), Request{Mode: ModeDeterministic, Force: true, History: h, Phase: phase, ReplacementTokenLimit: 8192})
 		require.NoError(t, err)
 		require.NotNil(t, r)
-		kept := false
+		require.Contains(t, requireCompactionMessage(t, r.ReplacementHistory).Content, "参考材料")
 		for _, m := range r.ReplacementHistory {
 			require.NotContains(t, m.Content, "INTERNAL")
-			kept = kept || m.Content == prompt
+			require.NotEqual(t, prompt, m.Content)
 		}
-		require.True(t, kept)
 	}
 	for _, s := range []string{mail + "\n真实目标", "真实目标\n" + mail} {
 		text := TextHandoff([]types.Message{*types.NewUserMessage(s)})
