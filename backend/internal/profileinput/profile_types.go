@@ -54,7 +54,7 @@ type ResolvedPaths struct {
 	PromptToolsFile     string `json:"prompt_tools_file,omitempty"`
 	ToolsDir            string `json:"tools_dir,omitempty"`
 	ToolPolicyFile      string `json:"tool_policy_file,omitempty"`
-	SessionsDir         string `json:"sessions_dir"`
+	SessionsDir         string `json:"sessions_dir,omitempty"` // Deprecated: only for decoding older resolved profiles.
 	MemoryDir           string `json:"memory_dir,omitempty"`
 	MemoryFile          string `json:"memory_file,omitempty"`
 	ContextDir          string `json:"context_dir,omitempty"`

@@ -423,6 +423,7 @@ func restoreChatPersistenceState(session *ChatSession, persistenceState *chatPer
 func initializeChatCapabilities(cfg *config.Config, opts *chatCommandOptions, session *ChatSession) (*skillsRuntimeBinding, func(), error) {
 	discovery, err := discoverChatCapabilities(cfg, opts, session)
 	if err != nil {
+		discovery.closeUnmountedTools()
 		return nil, nil, err
 	}
 	return attachChatCapabilities(cfg, opts, session, discovery)
@@ -450,6 +451,16 @@ type chatCapabilityDiscovery struct {
 	toolManager      *runtimetools.Manager
 	toolDescs        []runtimetools.ToolDescriptor
 	localRuntimeHost *localChatRuntimeHost
+}
+
+func (d *chatCapabilityDiscovery) closeUnmountedTools() {
+	if d == nil {
+		return
+	}
+	d.sessionMCP.close()
+	if d.toolManager != nil {
+		_ = d.toolManager.Close()
+	}
 }
 
 // discoverChatCapabilities 跑耗时的发现/建连：MCP 装配、工具管理器构造与工具
@@ -535,9 +546,15 @@ func discoverChatCapabilities(cfg *config.Config, opts *chatCommandOptions, sess
 		advanceChatStartupProgress(session, chatStartupProgressPhaseSkills)
 	}
 
+	return discoverLocalChatHost(cfg, session, discovery)
+}
+
+// Retain the unmounted tool surface on host failure. The async gate can retry
+// the host without reconnecting MCP or constructing another tool manager.
+func discoverLocalChatHost(cfg *config.Config, session *ChatSession, discovery *chatCapabilityDiscovery) (*chatCapabilityDiscovery, error) {
 	host, err := initializeLocalChatRuntimeHost(cfg, session, discovery.toolManager)
 	if err != nil {
-		return nil, err
+		return discovery, err
 	}
 	discovery.localRuntimeHost = host
 	markChatStartup("host_discovery")
@@ -566,7 +583,9 @@ func attachChatCapabilities(cfg *config.Config, opts *chatCommandOptions, sessio
 		// 技能在 runtime-server 进程里。这会让 /skills 报 total=0 且 binding=nil
 		// 且所有本地组件 未配置——看上去和"加载失败"一模一样，但其实是"没走这条路"。
 		// 显式记下，免得诊断再次陷入"各闸全绿却什么都没"的死循环。
+		session.capabilitiesMu.Lock()
 		session.CapabilitiesInitError = fmt.Sprintf("runtime-server 模式已接管（URL=%s），本地能力面（skills/runtime host）未挂载", discovery.runtimeServerURL)
+		session.capabilitiesMu.Unlock()
 		return nil, nil, nil
 	}
 
@@ -783,6 +802,9 @@ func bootstrapChatSession(cfg *config.Config, opts *chatCommandOptions, profileS
 //
 // 非 TUI / 测试 / 工具路径继续用 bootstrapChatSession（同步装载，行为不变）。
 func bootstrapChatSessionShell(cfg *config.Config, opts *chatCommandOptions, profileState *chatProfileState, persistenceState *chatPersistenceState, runtimeState *chatRuntimeState) (*ChatSession, func(), error) {
+	if !profileState.Active() && persistenceState != nil {
+		profileState = persistenceState.resumedProfile
+	}
 	session, cleanupSession, err := buildChatSession(cfg, opts, profileState, persistenceState, runtimeState)
 	if err != nil {
 		return nil, nil, err
@@ -827,6 +849,7 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 		session.Stream && session.Provider.GetProtocol() == "codex" {
 		// A resumed session may already have a non-zero prompt-cache epoch.
 		startup = sharedRequestSession(context.Background(), session)
+		startup = llm.HandoffSession(startup, startup.ThreadID, session.Messages)
 	}
 	startupCtx, cancelStartup := context.WithCancel(context.Background())
 	if startup.ThreadID != "" {
@@ -879,15 +902,40 @@ func prepareChatCapabilitiesAsync(cfg *config.Config, opts *chatCommandOptions, 
 	// 门控句柄必须在首帧之前安装：否则「首帧后立刻提交」这条极短窗口里，
 	// ensureChatExecutor 看不到 handle，会绕过 await 直接报 "not initialized"。
 	// 安装与「是否已开始装载」是两件事，因此这里先 install、start 时再 complete。
+	var pendingTools *chatCapabilityDiscovery // discovery attempts are serialized by the gate
 	installChatCapabilitiesGate(session, func() (*chatCapabilityDiscovery, error) {
-		discovery, err := discoverChatCapabilities(cfg, opts, session)
-		if err == nil && discovery != nil && startup.ThreadID != "" {
+		var discovery *chatCapabilityDiscovery
+		var err error
+		if pendingTools == nil {
+			discovery, err = discoverChatCapabilities(cfg, opts, session)
+		} else {
+			if err := startupCtx.Err(); err != nil {
+				return nil, err
+			}
+			discovery, err = discoverLocalChatHost(cfg, session, pendingTools)
+		}
+		pendingTools = nil
+		if err != nil {
+			if discovery != nil {
+				// Until attach takes ownership, shutdown must release these tools.
+				pendingTools = discovery
+				capabilitiesCleanupMu.Lock()
+				capabilitiesCleanup = discovery.closeUnmountedTools
+				capabilitiesCleanupMu.Unlock()
+			}
+			if !transientChatMailboxInitError(err) {
+				pendingTools = nil
+				cleanupCapabilities()
+			}
+			return nil, err
+		}
+		if discovery != nil && startup.ThreadID != "" {
 			if runtime := aicliHostLLMRuntime(discovery.localRuntimeHost); runtime != nil {
 				cacheKey := sharedChatPromptCacheKeyForEpoch(startup.ThreadID, startup.Epoch)
 				runtime.StartCodexPrewarmWithEffort(startupCtx, provider, model, startup, cacheKey, effort)
 			}
 		}
-		return discovery, err
+		return discovery, nil
 	}, func(discovery *chatCapabilityDiscovery) (func(), error) {
 		// 挂载阶段写 session，只能在主 goroutine 上跑（await 之后）。
 		_, cleanup, err := attachChatCapabilities(cfg, opts, session, discovery)

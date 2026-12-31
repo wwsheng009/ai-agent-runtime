@@ -1068,7 +1068,6 @@ func chatDirectWriterInventory() []chatDirectWriterInventoryEntry {
 		{File: "chat_backtrack_select.go", Func: "handleInteractiveBacktrackSelect", Kind: "fmt.Print", Count: 14},
 		{File: "chat_backtrack_select.go", Func: "promptBacktrackMode", Kind: "fmt.Print", Count: 2},
 		{File: "chat_backtrack_select.go", Func: "readBacktrackTurnPickPlain", Kind: "fmt.Print", Count: 3},
-		{File: "chat_bootstrap.go", Func: "prepareChatPersistence", Kind: "fmt.Fprint(os.Std*)", Count: 1},
 		// 3→4（133033a3）：provider 未配置 default_model 的启动告警（交互模式
 		// 提示可用 /model）。与同函数 --fast/request-timeout 两条同类：启动期
 		// 配置告警 stderr 兜底，不是新的交互功能写入者，按基线契约增计。
@@ -1149,7 +1148,7 @@ func chatDirectWriterInventory() []chatDirectWriterInventoryEntry {
 		{File: "chat_plan_command.go", Func: "printPlanModeStatus", Kind: "fmt.Print", Count: 1},
 		{File: "chat_plans_command.go", Func: "handlePlansCommand", Kind: "fmt.Print", Count: 1},
 		{File: "chat_preferences.go", Func: "warnChatPreference", Kind: "fmt.Fprint(os.Std*)", Count: 1},
-		{File: "chat_provider_turn.go", Func: "method Complete", Kind: "fmt.Fprint(os.Std*)", Count: 2},
+		{File: "chat_provider_turn.go", Func: "method completeAttempt", Kind: "fmt.Fprint(os.Std*)", Count: 1},
 		{File: "chat_reasoning_command.go", Func: "applyReasoningCommand", Kind: "fmt.Print", Count: 3},
 		{File: "chat_reasoning_command.go", Func: "applyReasoningEffortCommandSelection", Kind: "fmt.Fprint(os.Std*)", Count: 1},
 		{File: "chat_reasoning_command.go", Func: "handleReasoningEffortCommand", Kind: "fmt.Print", Count: 7},

@@ -27,7 +27,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/foldertrust"
 	gatewayagent "github.com/wwsheng009/ai-agent-runtime/internal/gateway/agent"
 	runtimegoal "github.com/wwsheng009/ai-agent-runtime/internal/goal"
-	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/knowledge"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
@@ -174,12 +173,8 @@ type ChatSession struct {
 	// FastMode enables Codex service_tier=priority. Only meaningful when protocol is codex.
 	FastMode bool
 	BaseURL  string
-	// promptMessagesMu 同步 turn 写入与异步状态栏对当前 prompt 的轮次统计。
+	// promptMessagesMu 串行化 prompt 替换、追加及 turn ID 回填。
 	promptMessagesMu sync.RWMutex
-	promptWindow     historyguard.ConversationWindow
-	// Actor may have committed a newer projection than Messages. Never
-	// materialize missing rows from event totals into the local transcript.
-	actorWindow *historyguard.ConversationWindow
 	// Messages 是当前模型可见的 prompt 投影，压缩可改写它，持久化转录仍无损。
 	Messages []runtimetypes.Message
 	// pendingActorTurnID is the requested identity for the foreground actor
@@ -284,6 +279,8 @@ type ChatSession struct {
 	SessionDir                      string                       // 会话存储目录
 	Ephemeral                       bool                         // 会话仅驻留内存，不写入会话文件
 	SessionFilter                   ChatSessionListFilter        // 会话列表筛选条件
+	// Only an implicit legacy resume needs a host handoff for /new.
+	newSharedChat func() error
 	// LaunchInvocation 是本进程启动这次会话时用户命令行上的参数快照（脱敏）。
 	// 由 HandleChat 在 bootstrap 之后、后台能力面装载之前写一次，之后只读；
 	// syncChatRuntimeContext 把它落进会话 metadata（launch_* 键），会话列表与
@@ -993,9 +990,11 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	if err != nil {
 		exitCommandError("chat", opts.OutputFormat, err, nil)
 	}
-	if persistenceState.runtimeSessionManager != nil {
-		defer persistenceState.runtimeSessionManager.Stop()
-	}
+	defer func() {
+		if persistenceState.runtimeSessionManager != nil {
+			persistenceState.runtimeSessionManager.Stop()
+		}
+	}()
 	startupTiming.mark("persistence")
 
 	// 会话存储是惰性打开的（启动阶段不碰 SQLite），于是 Wasm 模块的编译会被推到
@@ -1027,11 +1026,52 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	}
 	startupTiming.mark("runtime_state")
 
+	defer runExitCleanup()
+	// The Web/debug server outlives a legacy-to-shared handoff. Publish
+	// only the current shell and unpublish it before closing its stores.
+	var active atomic.Pointer[ChatSession]
+	RegisterChatDebugDisplayProvider(active.Load)
+	start := &chatHostStart{cfg: cfg, opts: opts, profile: profileState, store: persistenceState, route: runtimeState}
+	if next := start.run(cmd, startupTiming, &active); next != nil {
+		// Only possible once: the new host has no resume ID to probe.
+		persistenceState.runtimeSessionManager.Stop()
+		persistenceState = next.store
+		next.run(cmd, startupTiming, &active)
+	}
+}
+
+type chatHostStart struct {
+	cfg     *config.Config
+	opts    *chatCommandOptions
+	profile *chatProfileState
+	store   *chatPersistenceState
+	route   *chatRuntimeState
+	handoff bool
+	queue   *chatInputQueue
+	script  *chatScriptedInput
+}
+
+func (start *chatHostStart) run(cmd *cobra.Command, startupTiming *chatStartupTiming, active *atomic.Pointer[ChatSession]) *chatHostStart {
+	cfg, opts, persistenceState := start.cfg, start.opts, start.store
 	// 只构建到「可以被首帧渲染」为止：能力面走 prepareChatCapabilitiesAsync
 	// 在首帧之后后台装载（见 bootstrapChatSessionShell 的说明）。
-	session, cleanupSession, err := bootstrapChatSessionShell(cfg, opts, profileState, persistenceState, runtimeState)
+	session, cleanupSession, err := bootstrapChatSessionShell(cfg, opts, start.profile, persistenceState, start.route)
 	if err != nil {
 		exitCommandError("chat", opts.OutputFormat, err, nil)
+	}
+	var next *chatHostStart
+	if persistenceState.legacyProfileStore {
+		session.newSharedChat = func() error {
+			prepared, err := prepareSharedChatAfterLegacy(session, opts)
+			if err == nil {
+				next = prepared
+			}
+			return err
+		}
+	}
+	if start.handoff {
+		// Don't start a second stdin pump or replay consumed --script lines.
+		session.InputQueue, session.ScriptedInput = start.queue, start.script
 	}
 	startupTiming.mark("bootstrap")
 	// 启动参数快照落进会话（真正写盘发生在下一次 sync，见
@@ -1044,29 +1084,31 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	// presentChatStartupSession 之后；第一个 turn 由 ensureChatExecutor 等待，
 	// 因此「工具面一定先于模型请求就绪」这条不变式仍然成立。
 	startCapabilities, cleanupCapabilities := prepareChatCapabilitiesAsync(cfg, opts, session, cleanupSession)
-	persistChatStartupPreferences(cfg, opts, persistenceState.loadedRuntimeSession, runtimeState)
-	finalCleanup := buildChatFinalCleanup(session, cleanupCapabilities)
+	if !start.handoff {
+		persistChatStartupPreferences(cfg, opts, persistenceState.loadedRuntimeSession, start.route)
+	}
+	finalCleanup := sync.OnceFunc(buildChatFinalCleanup(session, cleanupCapabilities))
 	registerExitCleanup(finalCleanup)
 	// Phase 1 交付 6：workspace 解析之后接入知识层（supplement/05 §2.2）。
 	// mode=off（默认）时本调用不碰磁盘、不建锁文件；激活失败只降级不改行为。
 	attachChatKnowledge(session)
 	// 进程收尾兜底：退出清理先于 finalCleanup 释放全部接入（含未挂到会话上的）。
 	registerExitCleanup(releaseAllChatKnowledge)
-	defer runExitCleanup()
 	defer session.codexResponses.Close()
 
 	// 注册渲染/显示状态 HTTP provider：/debug/chat/status 端点回调此函数
 	// 获取当前会话快照，实现 --debug/--pprof 模式下在线连续采样渲染状态。
 	// 会话结束时注销（返回 nil），避免端点拿到已销毁的会话。
-	RegisterChatDebugDisplayProvider(func() *ChatSession { return session })
-	registerExitCleanup(func() {
-		RegisterChatDebugDisplayProvider(func() *ChatSession { return nil })
-	})
+	active.Store(session)
+	registerExitCleanup(func() { active.Store(nil) })
 
 	// Welcome/meta preamble stays TUI-gated, but restored history must still
 	// replay so `aicli resume <id>` / `aicli chat --session` match in-chat
 	// `/resume` visibility even when interactive TUI is enabled.
 	presentChatStartupSession(session, opts, persistenceState.loadedRuntimeSession)
+	if start.handoff {
+		_ = renderChatCommandResult(session, chatNewSessionResult(session), opts.NoInteractive)
+	}
 	// 主界面优先：presentChatStartupSession 只在「有历史 / 有恢复句柄」时绘制
 	// composer（chat.go:1490 的 hasHistory 分支），全新会话在那里什么都不画，
 	// 首帧要等到 runChatLoop 才出现。这里显式补一次 composer 落地，让「先渲染
@@ -1093,23 +1135,25 @@ func HandleChat(cmd *cobra.Command, cfg *config.Config) {
 	// 一次，才能看到「进入恢复」前后完整的耗时分布。
 	startupTiming.mark("chat_loop_exit")
 	startupTiming.flush(opts)
+	if next != nil {
+		next.handoff, next.queue, next.script = true, session.InputQueue, session.ScriptedInput
+		active.Store(nil)
+		finalCleanup()
+	}
+	return next
 }
 
 func loadRuntimeToolConfig(cfg *config.Config, session *ChatSession) *runtimecfg.RuntimeConfig {
 	configPath := resolveRuntimeToolConfigPath(cfg, session)
+	resolved, _, err := loadCachedRuntimeConfig(configPath)
 	if configPath == "" {
 		// No runtime.yaml in the .aicli layers (./.aicli/ > ~/.aicli/). The
 		// development layouts (backend/configs) are never consulted. A missing
 		// optional config is not an error: use the built-in defaults without
 		// printing a warning.
 		logpkg.Debugf("AICLI runtime tools config not found in ./.aicli or ~/.aicli; using built-in defaults")
-		resolved := runtimecfg.DefaultRuntimeConfig()
-		resolved.Workspace.Root = resolveLocalWorkspacePath(resolved, session)
-		return resolved
-	}
-
-	resolved, _, err := loadCachedRuntimeConfig(configPath)
-	if err != nil || resolved == nil {
+		resolved = runtimecfg.DefaultRuntimeConfig()
+	} else if err != nil || resolved == nil {
 		reason := formatRuntimeConfigLoadFallback(configPath, err)
 		// 统一渲染存活时经动态栏投递；未登记交互出口回退 stderr（字节不变，L2 收口）。
 		warning := fmt.Sprintf("Warning: 加载 runtime tools 配置失败，已退回默认 sandbox 配置: %s", reason)
@@ -1117,11 +1161,11 @@ func loadRuntimeToolConfig(cfg *config.Config, session *ChatSession) *runtimecfg
 			fmt.Fprintf(os.Stderr, "%s\n", warning)
 		}
 		logpkg.Warnf("AICLI runtime tools config load failed: %s", reason)
-		return runtimecfg.DefaultRuntimeConfig()
-	}
-	if session != nil && session.ToolPolicy != nil && session.ToolPolicy.Sandbox != nil {
+		resolved = runtimecfg.DefaultRuntimeConfig()
+	} else if session != nil && session.ToolPolicy != nil && session.ToolPolicy.Sandbox != nil {
 		runtimeexecutor.OverlaySandboxConfig(&resolved.Sandbox, session.ToolPolicy.Sandbox.Config())
 	}
+	bindChatSessionStores(resolved, cfg, session, configPath)
 	resolved.Workspace.Root = resolveLocalWorkspacePath(resolved, session)
 	return resolved
 }
@@ -1351,10 +1395,15 @@ func selectProviderStartupNumeric(cfg *config.Config, reader *bufio.Reader) (str
 
 	for {
 		printChatSelectionPrompt("请输入选项 (或直接回车使用默认): ")
-		input, _ := reader.ReadString('\n')
+		input, readErr := reader.ReadString('\n')
 		input = strings.TrimSpace(input)
 
 		if input == "" {
+			// Closed redirected stdin is not another Enter. Without a
+			// default, retrying would print the prompt and warning forever.
+			if readErr != nil {
+				return cfg.Providers.DefaultProvider, false
+			}
 			if cfg.Providers.DefaultProvider == "" {
 				printChatSelectionWarning("当前没有默认 provider；请选择一个选项或输入 provider 名称")
 				continue

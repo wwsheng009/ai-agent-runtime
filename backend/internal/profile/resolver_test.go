@@ -45,8 +45,8 @@ agents:
 	if resolved.RuntimeConfig != filepath.Join(root, "runtime.yaml") {
 		t.Fatalf("expected profile runtime override, got %q", resolved.RuntimeConfig)
 	}
-	if resolved.Paths.SessionsDir != filepath.Join(root, "agents", "coder", "sessions") {
-		t.Fatalf("unexpected sessions dir: %q", resolved.Paths.SessionsDir)
+	if resolved.Paths.SessionsDir != "" {
+		t.Fatalf("even an existing legacy directory must not select a store: %q", resolved.Paths.SessionsDir)
 	}
 }
 

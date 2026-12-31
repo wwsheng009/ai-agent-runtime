@@ -141,7 +141,9 @@ agents/<id>/workspace/workspace.yaml ──▶ WorkspaceSpec（可选）
 
 ### 5.1 装配
 
-- 终端新聊天：`resolveChatStartupProfileState` 优先使用 `--profile`，其次读取工作区偏好，最后采用 `profiles.default_profile`。恢复会话或单独指定 `--agent` 时跳过工作区 Profile。
+- 终端新聊天：`resolveChatStartupProfileState` 优先使用 `--profile`，其次读取工作区偏好，最后采用 `profiles.default_profile`。单独指定 `--agent` 时跳过工作区 Profile。
+- 会话存储：`openChatSessionStore` 只使用宿主存储配置和会话参数，不接受 Profile。独立的 Profile `runtime.yaml` 不控制历史库、运行时状态库或租约库。
+- 恢复会话：未显式指定新绑定时，先按 ID 读取会话，再按 `ProfileRef` 和 `ProfileAgent` 装配运行配置；不解析工作区或全局默认 Profile。进程内 `/load`、`/resume` 切换 ID 时清除上一会话的配置，不能把它写入目标会话。
 - 启动成功后，`persistChatStartupPreferences` 只记录用户显式指定的非 `auto` Profile，不把父目录继承值、配置默认值或自动路由结果写成本地选择。
 - 会话绑定：解析结果写入会话身份（`sessionmeta.ProfileRef` 及展示用字段），启动摘要与 `/profile status` 读同一来源。
 - 子会话：spawn 时按 FR-9/D8 在装配点**快照**父会话的 profile 绑定（`sessionmeta.CopyProfileBinding`），

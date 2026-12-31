@@ -140,7 +140,6 @@ func Resolve(options ResolveOptions) (*ResolvedAgent, error) {
 			PromptToolsFile:     prompts.Tools,
 			ToolsDir:            firstExistingPath(agentPaths.ToolsDir),
 			ToolPolicyFile:      firstExistingPath(agentPaths.ToolPolicyFile),
-			SessionsDir:         agentPaths.SessionsDir,
 			MemoryDir:           firstExistingPath(agentPaths.MemoryDir),
 			MemoryFile:          firstExistingPath(agentPaths.MemoryFile),
 			ContextDir:          firstExistingPath(agentPaths.ContextDir),

@@ -36,6 +36,10 @@
 | I6 | 发现即只读 | list/show/validate/preview/绑定卡片不写盘、不切换、不改默认 |
 | I7 | 切换可解释 | Switch Report 如实回传生效差异、在途状态与 cache 代价；provider/model/permission 只报告 |
 | I8 | 区分切换与保存 | 解析失败不切换；切换成功后，工作区偏好写入失败只告警，不回滚会话 |
+| I9 | Profile 不分库 | 会话 ID 在宿主选定的会话库内定位。Profile 和 Agent 是会话元数据，启动时选择和会话内切换都不改变历史库、用户归属或会话 ID |
+
+早期设计把 `agents/<agent>/sessions/` 当成默认写入位置，与会话内切换只改绑定的行为冲突。
+现行 CLI 只在按 ID 恢复旧会话时兼容该布局；不能用目录名推断当前绑定，不能用 Profile 的 `runtime.yaml` 覆盖宿主的 `sessions` 配置。详见[会话存储与旧版兼容](./usage.md#会话存储与旧版兼容)。
 
 ---
 
@@ -46,12 +50,12 @@
 | 序 | 来源 | 说明 |
 | --- | --- | --- |
 | 1 | runtime 请求级 `profile` | 单次请求带来的显式选择 |
-| 2 | 会话已有绑定 | 恢复会话时沿用会话元数据里的 `ProfileRef`，不重新选择工作区默认值 |
-| 3 | CLI `--profile <ref>` | 启动期显式选择 |
+| 2 | 会话已有绑定 | 未显式指定新绑定时，恢复会话元数据里的 `ProfileRef` 和 `ProfileAgent`；未绑定的会话仍未绑定 |
+| 3 | CLI `--profile <ref>` | 启动期显式选择；在 `resume` 时指定表示主动更换该会话的配置，而非选择库 |
 | 4 | `/profile use <ref>`（TUI）/ `/profile <ref>`（Web composer） | 会话内显式切换 |
 | 5 | 项目绑定的显式应用 | 走 3/4 同一通路；绑定本身不自动生效 |
 | 6 | 工作区上次选择（仅终端新聊天） | 当前工作区优先，否则向父目录逐级查找；不用于会话恢复、单独的 `--agent`、`exec` 或 `agent stdio` |
-| 7 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 兜底默认 |
+| 7 | `profiles.default_profile`（env `DEFAULT_PROFILE`） | 新聊天的兜底默认，不作为查询或恢复历史的前置条件 |
 | — | 无 profile | 全量行为（零变化） |
 
 补充：`--profile auto`（FR-11）在启动期按首轮提示词路由到具体 profile，结果只绑定会话，不覆盖工作区选择；

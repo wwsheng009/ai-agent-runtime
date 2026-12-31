@@ -56,12 +56,18 @@ func TestResolveProfileMCPAdapter_ProvidesLocalToolkitWithoutConfiguredMCP(t *te
 func TestResolveProfileRuntimeConfig_AppliesSharedSessionDefaults(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "runtime.yaml")
-	data := []byte("sessionRuntime:\n  defaultPersistence: file\nsessions:\n  dir: sessions\n")
+	data := []byte("sessionRuntime:\n  storePath: private.sqlite\n  leaseStorePath: private-lease.sqlite\nsessions:\n  dir: sessions\n  storePath: private-history.sqlite\ngoal:\n  maxRounds: 17\n")
 	if err := os.WriteFile(configPath, data, 0644); err != nil {
 		t.Fatalf("write runtime config: %v", err)
 	}
 
-	handler := &Handler{}
+	host := runtimecfg.DefaultRuntimeConfig()
+	host.Sessions.Dir = "shared"
+	host.Sessions.StorePath = "host-history.sqlite"
+	host.SessionRuntime.DefaultPersistence = "file"
+	host.SessionRuntime.LeaseStorePath = "host-lease.sqlite"
+	hostDir := t.TempDir()
+	handler := &Handler{runtimeConfig: host, runtimeConfigFile: filepath.Join(hostDir, "runtime.yaml")}
 	cfg, resolvedPath, err := handler.resolveProfileRuntimeConfig(UsageScope{}, &profilesys.ResolvedAgent{
 		RuntimeConfig: configPath,
 	})
@@ -71,7 +77,11 @@ func TestResolveProfileRuntimeConfig_AppliesSharedSessionDefaults(t *testing.T) 
 	if resolvedPath != configPath {
 		t.Fatalf("unexpected runtime path: %q", resolvedPath)
 	}
-	sessionDir := filepath.Join(root, "sessions")
+	sessionDir := filepath.Join(hostDir, "shared")
+	require.Equal(t, 17, cfg.Goal.MaxRounds)
+	require.Equal(t, "host-history.sqlite", cfg.Sessions.StorePath)
+	require.Equal(t, filepath.Join(hostDir, "host-lease.sqlite"), cfg.SessionRuntime.LeaseStorePath)
+	require.Equal(t, "shared", host.Sessions.Dir, "resolving a profile must not mutate the host")
 	if cfg.Sessions.Dir != sessionDir {
 		t.Fatalf("expected session dir %q, got %q", sessionDir, cfg.Sessions.Dir)
 	}

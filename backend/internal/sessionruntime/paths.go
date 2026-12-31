@@ -56,6 +56,23 @@ type ResolvedPaths struct {
 	FileDefaultsEnabled           bool   `json:"file_defaults_enabled"`
 }
 
+// UseHostSessionStores keeps history, runtime events and the cross-process
+// lease in the host's namespace when loading a separate profile runtime.yaml.
+// Call before ApplyDefaults. Resolve explicit paths against the host file;
+// sessions.storePath itself is relative to sessions.dir, not the YAML file.
+func UseHostSessionStores(profile, host *runtimecfg.RuntimeConfig, hostFile string) {
+	if host == nil {
+		host = runtimecfg.DefaultRuntimeConfig()
+	}
+	profile.Sessions = host.Sessions
+	profile.Sessions.Dir = ResolvePath(hostFile, host.Sessions.Dir)
+	profile.SessionRuntime.DefaultPersistence = host.SessionRuntime.DefaultPersistence
+	profile.SessionRuntime.StorePath = ResolvePath(hostFile, host.SessionRuntime.StorePath)
+	profile.SessionRuntime.StoreDSN = host.SessionRuntime.StoreDSN
+	profile.SessionRuntime.LeaseStorePath = ResolvePath(hostFile, host.SessionRuntime.LeaseStorePath)
+	profile.SessionRuntime.LeaseStoreDSN = host.SessionRuntime.LeaseStoreDSN
+}
+
 // ResolvePaths returns the effective shared session runtime paths without
 // mutating the supplied config.
 func ResolvePaths(opts ResolveOptions) ResolvedPaths {

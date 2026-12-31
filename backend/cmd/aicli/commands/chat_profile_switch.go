@@ -551,6 +551,31 @@ func normalizeProfileSwitchKey(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+// Clear only the process-local projection. Switching session IDs must not run
+// /profile off: it would also delete and persist the target's saved binding.
+func clearChatProfileSurface(session *ChatSession) {
+	detachProfileConfigOverlay(session)
+	session.ProfileReference = ""
+	session.ProfileAutoRoutedFrom = ""
+	session.ProfileName = ""
+	session.ProfileAgent = ""
+	session.ProfileRoot = ""
+	session.AgentSourcePath = ""
+	session.AgentSource = ""
+	session.SystemPromptText = ""
+	session.RuntimeConfigPath = ""
+	session.MCPConfigPath = ""
+	session.ResolvedSkillDirs = nil
+	session.ProfileSkillSelection = runtimeprofileinput.ResolvedSkillSelection{}
+	session.ProfileMCPSelection = runtimeprofileinput.ResolvedMCPSelection{}
+	session.ProfilePromptMode = ""
+	session.ProfilePromptSuppressed = false
+	session.ProfilePromptSuppressionReason = ""
+	session.ProfileContext = nil
+	session.ToolPolicy = nil
+	session.BaseToolPolicy = nil
+}
+
 // applyRuntimeProfileDetach 是 `/profile off` 的执行核心：把会话从任何 profile 绑定
 // 退回"无 profile 基线"（等价启动时不带 --profile，§17.1）。它是 applyRuntimeProfileSwitch
 // 的姊妹函数，共用同一套失效动作（①锚点 ②稳定工具面 ⑥token 计数 ⑩身份），
@@ -581,24 +606,7 @@ func applyRuntimeProfileDetach(session *ChatSession) (*ProfileSwitchReport, erro
 	report.Changed.PromptChanged = strings.TrimSpace(before.promptText) != ""
 
 	// 阶段 2：清空 profile 生效面（字段与 applyProfileStateToChatSession 一一对应）。
-	session.ProfileReference = ""
-	session.ProfileName = ""
-	session.ProfileAgent = ""
-	session.ProfileRoot = ""
-	session.AgentSourcePath = ""
-	session.AgentSource = ""
-	session.SystemPromptText = ""
-	session.RuntimeConfigPath = ""
-	session.MCPConfigPath = ""
-	session.ResolvedSkillDirs = nil
-	session.ProfileSkillSelection = runtimeprofileinput.ResolvedSkillSelection{}
-	session.ProfileMCPSelection = runtimeprofileinput.ResolvedMCPSelection{}
-	session.ProfilePromptMode = ""
-	session.ProfilePromptSuppressed = false
-	session.ProfilePromptSuppressionReason = ""
-	session.ProfileContext = nil
-	session.ToolPolicy = nil
-	session.BaseToolPolicy = nil
+	clearChatProfileSurface(session)
 	// 基线之上仍然保留项目/CLI 的权限覆盖（与启动路径的叠加顺序一致）。
 	applyChatPermissionsOverlay(session, "")
 	if session.FunctionCatalog != nil {

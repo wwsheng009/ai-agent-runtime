@@ -756,6 +756,8 @@ func (h *localChatRuntimeHost) waitForWarmup() {
 	setChatActorWarmup(h.BaseSession, nil)
 }
 
+var errLocalChatMailboxInit = errors.New("initialize agent mailbox store")
+
 func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, toolManager *runtimetools.Manager) (*localChatRuntimeHost, error) {
 	if session == nil {
 		return nil, fmt.Errorf("chat session is nil")
@@ -831,7 +833,7 @@ func initializeLocalChatRuntimeHost(cfg *config.Config, session *ChatSession, to
 		_ = bootstrapManager.Stop()
 		closeLocalRuntimeStores(runtimeStore, eventStore)
 		_ = batchStore.Close()
-		return nil, fmt.Errorf("initialize agent mailbox store: %w", err)
+		return nil, fmt.Errorf("%w: %w", errLocalChatMailboxInit, err)
 	}
 	childReportOutbox, ok := batchStore.(subagentbatch.ChildReportOutboxStore)
 	if !ok {
@@ -1843,7 +1845,7 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	if strings.TrimSpace(requestedModel) != "" {
 		agentConfig.Model = strings.TrimSpace(requestedModel)
 	}
-	workspaceMode := resolveLocalChatWorkspaceMode(runtimeConfig)
+	workspaceMode := runtimehost.ResolveWorkspaceMode(runtimeConfig)
 	workspaceContextEnabled := workspaceMode != "" && !strings.EqualFold(workspaceMode, contextmgr.WorkspaceModeDisabled)
 	allowedRoots := chatAllowedRoots(session)
 	stream := session != nil && session.Stream
@@ -1879,6 +1881,9 @@ func buildLocalChatAgent(session *ChatSession, host *localChatRuntimeHost, runti
 	}
 	applyLocalChatContextOptions(agentConfig, runtimeConfig, knowledgeActivation)
 	runtimehost.ApplyDisableToolsOption(agentConfig, session != nil && session.DisableTools)
+	if session != nil && session.DisableTools {
+		agentConfig.Options[runtimellm.MetadataKeyOmitTools] = true
+	}
 	if guidance := strings.TrimSpace(renderActiveGoalGuidance(session)); guidance != "" {
 		if agentConfig.Options == nil {
 			agentConfig.Options = make(map[string]interface{})
@@ -2287,22 +2292,6 @@ func applyChatPlanModeToAgent(apiAgent *agent.Agent, session *ChatSession, runti
 		mode = runtimepolicy.ModeDefault
 	}
 	engine.Mode = mode
-}
-
-func resolveLocalChatWorkspaceMode(runtimeConfig *runtimecfg.RuntimeConfig) string {
-	if runtimeConfig == nil {
-		return ""
-	}
-	if mode := strings.TrimSpace(runtimeConfig.Context.WorkspaceMode); mode != "" {
-		return strings.ToLower(mode)
-	}
-	if mode := strings.TrimSpace(runtimeConfig.Workspace.Mode); mode != "" {
-		return strings.ToLower(mode)
-	}
-	if runtimeConfig.Workspace.Enabled {
-		return contextmgr.WorkspaceModeSignals
-	}
-	return ""
 }
 
 // composeLocalChatSystemPrompt returns the outbound instruction head for the
@@ -2830,26 +2819,23 @@ func chatReadOnlyRoots(session *ChatSession) []string {
 
 func loadLocalChatRuntimeConfig(cfg *config.Config, session *ChatSession) (*runtimecfg.RuntimeConfig, error) {
 	configPath := resolveChatRuntimeConfigPath(cfg, session)
-	if strings.TrimSpace(configPath) == "" {
-		config := runtimecfg.DefaultRuntimeConfig()
-		applyLocalChatRuntimePersistenceDefaults(config, session, "")
-		return config, nil
-	}
 	config, loadedPath, err := loadCachedRuntimeConfig(configPath)
 	if err != nil || config == nil {
-		reason := formatRuntimeConfigLoadFallback(configPath, err)
-		fmt.Fprintf(os.Stderr, "Warning: 加载 actor runtime 配置失败，已退回默认配置: %s\n", reason)
-		config := runtimecfg.DefaultRuntimeConfig()
-		applyLocalChatRuntimePersistenceDefaults(config, session, configPath)
-		return config, nil
-	}
-	if session != nil && session.Model != "" {
+		if configPath != "" {
+			reason := formatRuntimeConfigLoadFallback(configPath, err)
+			fmt.Fprintf(os.Stderr, "Warning: 加载 actor runtime 配置失败，已退回默认配置: %s\n", reason)
+		}
+		config = runtimecfg.DefaultRuntimeConfig()
+	} else if session != nil && session.Model != "" {
 		config.Agent.DefaultModel = session.Model
 	}
 	if strings.TrimSpace(loadedPath) == "" {
 		loadedPath = configPath
 	}
-	applyLocalChatRuntimePersistenceDefaults(config, session, loadedPath)
+	bindChatSessionStores(config, cfg, session, configPath)
+	if session != nil && !session.Ephemeral {
+		applyLocalChatRuntimePersistenceDefaults(config, session, loadedPath)
+	}
 	return config, nil
 }
 
@@ -2858,9 +2844,11 @@ func applyLocalChatRuntimePersistenceDefaults(config *runtimecfg.RuntimeConfig, 
 		return
 	}
 	if session.Ephemeral {
-		config.Sessions.Dir = ""
+		config.Sessions = runtimecfg.SessionsConfig{}
 		config.SessionRuntime.StorePath = ""
 		config.SessionRuntime.StoreDSN = ""
+		config.SessionRuntime.LeaseStorePath = ""
+		config.SessionRuntime.LeaseStoreDSN = ""
 		config.SessionRuntime.DefaultPersistence = sessionruntime.PersistenceMemory
 		config.Team.StorePath = ""
 		config.Team.StoreDSN = ""

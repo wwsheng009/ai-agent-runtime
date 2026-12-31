@@ -12,6 +12,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/searchconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 )
 
 // Process-local cache for runtime YAML/JSON loads during a single aicli
@@ -35,6 +36,31 @@ var (
 	chatRuntimeConfigCacheMu sync.Mutex
 	chatRuntimeConfigCache   = map[string]chatRuntimeConfigCacheEntry{}
 )
+
+// bindChatSessionStores runs after loading the actor, skills or tool config,
+// including when a missing profile file forced a fallback to built-in defaults.
+// These consumers must use the same store as prepareChatPersistence.
+func bindChatSessionStores(resolved *runtimecfg.RuntimeConfig, cfg *agentconfig.Config, session *ChatSession, path string) {
+	if session == nil {
+		return
+	}
+	if session.Ephemeral {
+		applyLocalChatRuntimePersistenceDefaults(resolved, session, path)
+		return
+	}
+	if strings.TrimSpace(session.RuntimeConfigPath) != "" {
+		hostPath := resolveGlobalRuntimeConfigPath(cfg)
+		if normalizeChatPathForCompare(path) != normalizeChatPathForCompare(hostPath) {
+			// Use the raw host settings: implicit runtime paths must be derived
+			// from the actual --session-dir or legacy directory, not the default.
+			host, hostFile, _ := loadCachedRuntimeConfig(hostPath)
+			sessionruntime.UseHostSessionStores(resolved, host, hostFile)
+		}
+	}
+	if session.SessionDir != "" {
+		resolved.Sessions.Dir = session.SessionDir
+	}
+}
 
 // loadCachedRuntimeConfig loads the runtime config selected by configPath.
 //

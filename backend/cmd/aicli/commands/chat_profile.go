@@ -207,6 +207,12 @@ func resolveChatProfileState(cfg *config.Config, opts *chatCommandOptions) (*cha
 	}
 
 	profileRef := strings.TrimSpace(opts.ProfileFlag)
+	// Listing and resuming do not start a new profile binding. In particular,
+	// an invalid default must not prevent opening the store, and a valid one
+	// must not overwrite the saved binding on the first metadata sync.
+	if !opts.isNewChatRequest() && profileRef == "" && strings.TrimSpace(opts.AgentFlag) == "" {
+		return nil, nil
+	}
 	if profileRef == "" && cfg != nil && cfg.Profiles != nil {
 		profileRef = strings.TrimSpace(cfg.Profiles.DefaultProfile)
 	}
@@ -412,6 +418,7 @@ func applyAgentdefSkillsToResolved(resolved *profilesys.ResolvedAgent, binding *
 	}
 }
 
+// Profile 只提供运行配置。会话目录与是否要求持久化由宿主和会话参数决定。
 func applyProfileDefaultsToChatOptions(opts *chatCommandOptions, state *chatProfileState) {
 	if opts == nil || state == nil || !state.Active() {
 		return
@@ -428,10 +435,6 @@ func applyProfileDefaultsToChatOptions(opts *chatCommandOptions, state *chatProf
 	if !opts.ReasoningEffortChanged && strings.TrimSpace(opts.ReasoningEffortFlag) == "" {
 		opts.ReasoningEffortFlag = strings.TrimSpace(state.ReasoningEffort)
 	}
-	if strings.TrimSpace(opts.SessionDirFlag) == "" {
-		opts.SessionDirFlag = strings.TrimSpace(state.Resolved.Paths.SessionsDir)
-	}
-	opts.SessionFeaturesRequested = true
 }
 
 // resolveGlobalRuntimeConfigPath resolves the runtime.yaml source for chat

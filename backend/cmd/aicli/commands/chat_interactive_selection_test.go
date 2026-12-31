@@ -3,6 +3,7 @@ package commands
 import (
 	"bufio"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,47 @@ func TestSelectStreamModeWithReader_DefaultsToStream(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "默认: 流式") {
 		t.Fatalf("expected prompt to advertise stream default on stderr, got:\n%s", stderr)
+	}
+}
+
+// A second read after a terminal error would otherwise spin forever on a
+// closed pipe. Supply a valid choice on retry to keep regressions bounded.
+type closedProviderInput struct {
+	err   error
+	reads int
+}
+
+func (r *closedProviderInput) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 1 {
+		return 0, r.err
+	}
+	return copy(p, "1\n"), nil
+}
+
+func TestSelectProviderStartupNumericClosedInput(t *testing.T) {
+	for _, err := range []error{io.EOF, io.ErrClosedPipe} {
+		r := &closedProviderInput{err: err}
+		got, create := selectProviderStartupNumeric(&config.Config{}, bufio.NewReader(r))
+		if got != "" || create || r.reads != 1 {
+			t.Fatalf("%v: got (%q, %t), reads=%d; want cancel after one read", err, got, create, r.reads)
+		}
+	}
+}
+
+func TestSelectProviderStartupNumericFinalLine(t *testing.T) {
+	cfg := &config.Config{Providers: config.ProvidersConfig{
+		Items: map[string]config.Provider{"alpha": {Enabled: true}},
+	}}
+	// An actual blank line can be retried. A final unterminated choice is valid.
+	got, create := selectProviderStartupNumeric(cfg, bufio.NewReader(strings.NewReader("\nalpha")))
+	if got != "alpha" || create {
+		t.Fatalf("final line: got (%q, %t)", got, create)
+	}
+	cfg.Providers.DefaultProvider = "alpha"
+	got, create = selectProviderStartupNumeric(cfg, bufio.NewReader(strings.NewReader("")))
+	if got != "alpha" || create {
+		t.Fatalf("EOF with default: got (%q, %t)", got, create)
 	}
 }
 

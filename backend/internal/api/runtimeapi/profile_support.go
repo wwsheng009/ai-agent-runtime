@@ -506,6 +506,7 @@ func (h *Handler) resolveProfileRuntimeConfig(scope UsageScope, resolved *profil
 	}
 	cfg := manager.Get()
 	configFile := manager.GetFilePath()
+	sessionruntime.UseHostSessionStores(cfg, h.resolveRuntimeConfig(scope), h.runtimeConfigFile)
 	sessionruntime.ApplyDefaults(cfg, sessionruntime.ResolveOptions{
 		Config:     cfg,
 		ConfigFile: configFile,

@@ -457,6 +457,13 @@ func handleCommand(session *ChatSession, command string, noInteractive bool) boo
 		printChatCommandOutput(session, "当前会话历史已清空")
 
 	case "/new":
+		if session != nil && session.newSharedChat != nil {
+			if err := session.newSharedChat(); err != nil {
+				printfChatCommandOutput(session, "错误: %v", err)
+				return false
+			}
+			return true
+		}
 		if err := createNewRuntimeConversation(session, ""); err != nil {
 			printfChatCommandOutput(session, "错误: %v", err)
 			return false

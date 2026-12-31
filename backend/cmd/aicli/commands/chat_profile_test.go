@@ -123,11 +123,14 @@ sandbox:
 	if opts.ModelFlag != "z-ai/glm4.7" {
 		t.Fatalf("expected model default z-ai/glm4.7, got %q", opts.ModelFlag)
 	}
-	if opts.SessionDirFlag != filepath.Join(profileRoot, "agents", "coder", "sessions") {
-		t.Fatalf("unexpected session dir default: %q", opts.SessionDirFlag)
+	if opts.SessionDirFlag != "" || opts.SessionFeaturesRequested {
+		t.Fatal("profile must not request session storage options")
 	}
-	if !opts.SessionFeaturesRequested {
-		t.Fatal("expected session features requested to be enabled for profile mode")
+	opts.SessionDirFlag = "explicit"
+	opts.SessionFeaturesRequested = true
+	applyProfileDefaultsToChatOptions(opts, state)
+	if opts.SessionDirFlag != "explicit" || !opts.SessionFeaturesRequested {
+		t.Fatal("profile changed explicit session storage options")
 	}
 }
 
@@ -172,8 +175,8 @@ func TestResolveChatProfileState_AgentWithoutProfileUsesAgentdef(t *testing.T) {
 	if opts.PermissionMode != runtimepolicy.ModePlan {
 		t.Fatalf("expected agentdef permission mode applied, got %q", opts.PermissionMode)
 	}
-	if !opts.SessionFeaturesRequested {
-		t.Fatal("expected session features requested for agentdef mode")
+	if opts.SessionFeaturesRequested || opts.SessionDirFlag != "" {
+		t.Fatal("agentdef must not request session storage options")
 	}
 
 	// Explicit CLI permission mode wins.

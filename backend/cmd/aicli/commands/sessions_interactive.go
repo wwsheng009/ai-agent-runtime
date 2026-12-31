@@ -718,7 +718,7 @@ func openSessionsBrowserStore(cfg *config.Config, req sessionsCommandRequest) (*
 		}
 		workspace = resolved
 	}
-	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg, nil)
+	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg)
 	manager, userID, sessionDir, err := newChatSessionManagerWithRuntimeConfig(req.SessionDir, runtimeConfig, runtimeConfigPath, req.User)
 	if err != nil {
 		return nil, fmt.Errorf("初始化会话存储失败: %w", err)

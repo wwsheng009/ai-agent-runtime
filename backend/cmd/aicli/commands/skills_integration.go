@@ -1197,13 +1197,15 @@ func initSkillFunctionsWithManager(cfg *config.Config, session *ChatSession, too
 	manager := shared
 	ownsManager := false
 	if manager == nil {
-		runtimeConfig, _, err := loadCachedRuntimeConfig(resolveChatRuntimeConfigPath(cfg, session))
+		configPath := resolveChatRuntimeConfigPath(cfg, session)
+		runtimeConfig, _, err := loadCachedRuntimeConfig(configPath)
 		if err != nil {
 			return nil, fmt.Errorf("加载 skills runtime 配置失败: %w", err)
 		}
 		if runtimeConfig == nil {
 			runtimeConfig = runtimecfg.DefaultRuntimeConfig()
 		}
+		bindChatSessionStores(runtimeConfig, cfg, session, configPath)
 		runtimeConfig.HotReload.Enabled = false
 		if session.Model != "" {
 			runtimeConfig.Agent.DefaultModel = session.Model

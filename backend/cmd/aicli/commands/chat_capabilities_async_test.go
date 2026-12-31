@@ -11,8 +11,10 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +38,95 @@ func TestInstallChatCapabilitiesGate_GateVisibleBeforeLoadStarts(t *testing.T) {
 	defer cancel()
 	if err := awaitChatCapabilities(ctx, session); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("装载未启动时 await 应超时，实际 err=%v", err)
+	}
+}
+
+func TestAwaitChatCapabilities_CanceledWaitDoesNotConsumeAttach(t *testing.T) {
+	session := &ChatSession{}
+	attached := false
+	installChatCapabilitiesGate(session,
+		func() (*chatCapabilityDiscovery, error) { return &chatCapabilityDiscovery{}, nil },
+		func(*chatCapabilityDiscovery) (func(), error) { attached = true; return nil, nil },
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := awaitChatCapabilities(ctx, session); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait = %v", err)
+	}
+	runChatCapabilitiesLoad(session)
+	if err := awaitChatCapabilitiesForTurn(context.Background(), session); err != nil || !attached {
+		t.Fatalf("next turn: attached=%v err=%v", attached, err)
+	}
+}
+
+func TestAwaitChatCapabilitiesForTurn_RecoversMailboxTimeoutOnce(t *testing.T) {
+	session := &ChatSession{}
+	var attempts, attaches atomic.Int32
+	timeout := fmt.Errorf("%w: agentmailbox: inspect agent_mailbox_messages schema: %w",
+		errLocalChatMailboxInit, context.DeadlineExceeded)
+	installChatCapabilitiesGate(session, func() (*chatCapabilityDiscovery, error) {
+		if attempts.Add(1) == 1 {
+			return nil, timeout
+		}
+		return &chatCapabilityDiscovery{}, nil
+	}, func(*chatCapabilityDiscovery) (func(), error) {
+		attaches.Add(1)
+		return nil, nil
+	})
+	runChatCapabilitiesLoad(session)
+	if tryAttachChatCapabilities(session) {
+		t.Fatal("auto-attach accepted failed discovery")
+	}
+	if err := awaitChatCapabilities(context.Background(), session); !errors.Is(err, timeout) || attempts.Load() != 1 {
+		t.Fatalf("passive wait must not restart discovery: %v, attempts=%d", err, attempts.Load())
+	}
+	failed := currentChatCapabilityLoad(session)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = awaitChatCapabilitiesForTurn(canceled, session)
+	if currentChatCapabilityLoad(session) != failed {
+		t.Fatal("a canceled turn must not start another host")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := awaitChatCapabilitiesForTurn(context.Background(), session); err != nil {
+				t.Errorf("next turn: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	// A late waiter from the initial failure must not undo the recovery.
+	failed.recordFailure(session, timeout.Error())
+	if diag := session.capabilityInitError(); attempts.Load() != 2 || attaches.Load() != 1 || diag != "" {
+		t.Fatalf("attempts=%d attaches=%d diagnostic=%q", attempts.Load(), attaches.Load(), diag)
+	}
+}
+
+func TestAwaitChatCapabilitiesForTurn_DoesNotRetryPermanentOrUnrelatedFailures(t *testing.T) {
+	for _, failure := range []error{
+		fmt.Errorf("%w: invalid schema", errLocalChatMailboxInit),
+		fmt.Errorf("unrelated discovery: %w", context.DeadlineExceeded),
+		fmt.Errorf("unrelated discovery: database is locked"),
+		fmt.Errorf("%w: %w", errLocalChatMailboxInit, context.Canceled),
+	} {
+		session := &ChatSession{}
+		attempts := 0
+		installChatCapabilitiesGate(session, func() (*chatCapabilityDiscovery, error) {
+			attempts++
+			return nil, failure
+		}, func(*chatCapabilityDiscovery) (func(), error) {
+			t.Error("attached after discovery failure")
+			return nil, nil
+		})
+		runChatCapabilitiesLoad(session)
+		for i := 0; i < 2; i++ {
+			if err := awaitChatCapabilitiesForTurn(context.Background(), session); !errors.Is(err, failure) || attempts != 1 {
+				t.Fatalf("failure=%v attempts=%d err=%v", failure, attempts, err)
+			}
+		}
 	}
 }
 

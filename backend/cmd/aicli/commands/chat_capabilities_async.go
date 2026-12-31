@@ -26,12 +26,14 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
 	"time"
 
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sqliteutil"
 )
 
 // chatCapabilityLoad 是会话级能力面装载的门控句柄。
@@ -40,6 +42,8 @@ import (
 // ensureChatExecutor 消费它（await → 在主 goroutine 上完成挂载）。
 type chatCapabilityLoad struct {
 	done chan struct{}
+	// Written once before done closes. Attach failures are never retryable.
+	retryableDiscovery bool
 	// discover 在后台 goroutine 上跑，只读 session，产出局部值。
 	discover func() (*chatCapabilityDiscovery, error)
 	// attach 在主 goroutine 上跑（await 之后），是唯一写 session 能力字段的地方。
@@ -55,6 +59,11 @@ type chatCapabilityLoad struct {
 	attachDone bool
 }
 
+func transientChatMailboxInitError(err error) bool {
+	return errors.Is(err, errLocalChatMailboxInit) &&
+		(errors.Is(err, context.DeadlineExceeded) || sqliteutil.IsBusyError(err) || sqliteutil.IsLockedError(err))
+}
+
 // completeDiscovery 公布发现阶段产物。后台 goroutine 只调它，绝不碰 session。
 func (l *chatCapabilityLoad) completeDiscovery(discovery *chatCapabilityDiscovery, err error) {
 	if l == nil {
@@ -63,6 +72,7 @@ func (l *chatCapabilityLoad) completeDiscovery(discovery *chatCapabilityDiscover
 	l.mu.Lock()
 	l.discovery = discovery
 	l.err = err
+	l.retryableDiscovery = transientChatMailboxInitError(err)
 	l.mu.Unlock()
 	close(l.done)
 }
@@ -130,7 +140,10 @@ func (l *chatCapabilityLoad) runAttach(ctx context.Context) error {
 		return l.currentErr()
 	}
 	if err := l.awaitDiscovery(ctx); err != nil {
-		l.attachDone = true
+		// Cancellation belongs to this waiter, not to the shared discovery.
+		if ctx == nil || ctx.Err() == nil {
+			l.attachDone = true
+		}
 		return err
 	}
 	l.mu.Lock()
@@ -179,6 +192,46 @@ func currentChatCapabilityLoad(session *ChatSession) *chatCapabilityLoad {
 	session.capabilitiesMu.Lock()
 	defer session.capabilitiesMu.Unlock()
 	return session.capabilitiesLoad
+}
+
+// Diagnostics can be requested while a retry replaces the failed load.
+func (session *ChatSession) capabilityInitError() string {
+	session.capabilitiesMu.Lock()
+	defer session.capabilitiesMu.Unlock()
+	return session.CapabilitiesInitError
+}
+
+// Only an explicit request for capabilities can retry a failed host bootstrap.
+// Auto-attach, status polling and shutdown keep observing the previous result.
+// Publish a fresh gate under the session lock so concurrent requests join it.
+func chatCapabilityLoadForTurn(ctx context.Context, session *ChatSession) *chatCapabilityLoad {
+	if session == nil {
+		return nil
+	}
+	session.capabilitiesMu.Lock()
+	defer session.capabilitiesMu.Unlock()
+	load := session.capabilitiesLoad
+	if !load.discoveryDone() || !load.retryableDiscovery || ctx.Err() != nil {
+		return load
+	}
+	next := &chatCapabilityLoad{
+		done:     make(chan struct{}),
+		discover: load.discover,
+		attach:   load.attach,
+	}
+	session.capabilitiesLoad = next
+	session.CapabilitiesInitError = ""
+	go runChatCapabilitiesLoad(session)
+	return next
+}
+
+// A previous waiter may finish after a new discovery has already started.
+func (l *chatCapabilityLoad) recordFailure(session *ChatSession, message string) {
+	session.capabilitiesMu.Lock()
+	defer session.capabilitiesMu.Unlock()
+	if session.capabilitiesLoad == l {
+		session.CapabilitiesInitError = message
+	}
 }
 
 // sessionCapabilitiesLoadView 回显异步能力面门控的真实状态。
@@ -277,10 +330,7 @@ func tryAttachChatCapabilities(session *ChatSession) bool {
 		// 这里不落裸 stderr 兜底（直接写入者门禁只允许迁移、不新增）：未登记
 		// 交互出口时，同一错误会在首个 turn 的 ensureChatExecutor 或 /skills
 		// 诊断处原样呈现，不会丢失。
-		message := fmt.Sprintf("能力面初始化失败: %v", err)
-		if session != nil {
-			session.CapabilitiesInitError = message
-		}
+		load.recordFailure(session, fmt.Sprintf("能力面初始化失败: %v", err))
 		NotifyChatDiagnostic(fmt.Sprintf("Warning: 能力面初始化失败（工具/Skills/运行时宿主不可用）: %v", err))
 		return false
 	}
@@ -297,7 +347,9 @@ func runChatCapabilitiesLoad(session *ChatSession) {
 	// 动态栏只呈现用户可读的阶段短语，精确分布仍看 AICLI_STARTUP_TIMING。
 	showChatStartupProgress(session, chatStartupProgressPhaseTools)
 	discovery, err := load.discover()
-	load.completeDiscovery(discovery, err)
+	// Publish after recording diagnostics and clearing this attempt's progress;
+	// a waiting turn may install the next gate as soon as done closes.
+	defer load.completeDiscovery(discovery, err)
 	if err != nil {
 		// 发现失败不静默：既有同步路径把它升级成启动失败，这里保持一致，让首个
 		// turn 在 ensureChatExecutor 处拿到同一个错误而不是空工具面。
@@ -305,9 +357,7 @@ func runChatCapabilitiesLoad(session *ChatSession) {
 		// 把 error 留在 session 上，让 /skills 诊断能直接复述——能力面初始化失败
 		// 会导致 skills/runtime host/tools 全缺失，但用户只能看到「total=0」这
 		// 样的二级现象；把 error 暴露出来才能止住「怎么查不出错」的循环。
-		if session != nil {
-			session.CapabilitiesInitError = err.Error()
-		}
+		load.recordFailure(session, err.Error())
 		// 渲染字节只能由 TerminalSession 产生（§8.5 stderr/stdout 契约）：这段在后台
 		// goroutine 上跑，此时直接写 stderr 会绕过已接管终端的渲染通道。按
 		// NotifyChatDiagnostic 的契约优先投递动态栏；未登记（启动早期 / 非交互 /
@@ -346,15 +396,16 @@ func runChatCapabilitiesLoad(session *ChatSession) {
 const chatCapabilitiesWaitLimit = 3 * time.Minute
 
 func awaitChatCapabilitiesForTurn(ctx context.Context, session *ChatSession) error {
-	if currentChatCapabilityLoad(session) == nil {
-		return nil
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	load := chatCapabilityLoadForTurn(ctx, session)
+	if load == nil {
+		return nil
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, chatCapabilitiesWaitLimit)
 	defer cancel()
-	err := awaitChatCapabilities(waitCtx, session)
+	err := load.runAttach(waitCtx)
 	// 挂载完成即撤行：动态栏回到 Ready/空闲态，秒表不留在最后一个阶段。
 	clearChatStartupProgress(session)
 	if err == nil {
@@ -363,20 +414,13 @@ func awaitChatCapabilitiesForTurn(ctx context.Context, session *ChatSession) err
 		return nil
 	}
 	if ctx.Err() != nil {
-		if session != nil {
-			session.CapabilitiesInitError = err.Error()
-		}
 		return err
 	}
 	if waitCtx.Err() == nil {
-		message := fmt.Sprintf("能力面初始化失败: %v", err)
-		if session != nil {
-			session.CapabilitiesInitError = message
-		}
-		return fmt.Errorf("能力面初始化失败: %w", err)
+		err = fmt.Errorf("能力面初始化失败: %w", err)
+	} else {
+		err = fmt.Errorf("启动装载工具面超时（%s）: %w", chatCapabilitiesWaitLimit, err)
 	}
-	if session != nil {
-		session.CapabilitiesInitError = fmt.Sprintf("启动装载工具面超时（%s）: %v", chatCapabilitiesWaitLimit, err)
-	}
-	return fmt.Errorf("启动装载工具面超时（%s）: %w", chatCapabilitiesWaitLimit, err)
+	load.recordFailure(session, err.Error())
+	return err
 }

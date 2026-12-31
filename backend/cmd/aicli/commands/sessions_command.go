@@ -327,7 +327,7 @@ func collectSessionsCommandResult(cfg *config.Config, req sessionsCommandRequest
 
 	// 与 resume/export 共用同一套会话存储解析：这里不需要 provider/adapter/
 	// actor/工具面，只打开会话库做只读列表。
-	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg, nil)
+	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg)
 	manager, userID, sessionDir, err := newChatSessionManagerWithRuntimeConfig(req.SessionDir, runtimeConfig, runtimeConfigPath, req.User)
 	if err != nil {
 		return sessionsCommandResult{}, nil, fmt.Errorf("初始化会话存储失败: %w", err)

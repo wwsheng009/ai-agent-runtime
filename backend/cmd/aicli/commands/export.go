@@ -221,7 +221,7 @@ func runExportCommand(cmd *cobra.Command, getConfig func() *config.Config, args 
 // 不需要 chat 的 provider/adapter/actor/工具面，只需要会话存储（latest 与
 // <session-id> 的解析、canonical 历史流式读取）与导出所需的目录信息。
 func newChatExportCommandSession(cfg *config.Config, sessionDir, user string) (*ChatSession, error) {
-	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg, nil)
+	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg)
 	manager, userID, resolvedDir, err := newChatSessionManagerWithRuntimeConfig(sessionDir, runtimeConfig, runtimeConfigPath, user)
 	if err != nil {
 		return nil, fmt.Errorf("初始化会话存储失败: %w", err)

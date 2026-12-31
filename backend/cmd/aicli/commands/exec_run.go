@@ -283,8 +283,7 @@ func buildExecSession(cfg *config.Config, opts *ExecOptions, processor ExecEvent
 	}
 	applyProfileDefaultsToChatOptions(chatOpts, profileState)
 	chatOpts.SessionFeaturesRequested = strings.TrimSpace(opts.SessionDir) != "" ||
-		strings.TrimSpace(opts.SessionTitle) != "" ||
-		(profileState != nil && profileState.Active())
+		strings.TrimSpace(opts.SessionTitle) != "" || strings.TrimSpace(opts.SessionUser) != ""
 
 	persistenceState, err := prepareExecPersistence(cfg, chatOpts, opts, profileState)
 	if err != nil {

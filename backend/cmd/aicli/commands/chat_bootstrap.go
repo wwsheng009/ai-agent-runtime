@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 )
 
@@ -19,6 +21,8 @@ type chatPersistenceState struct {
 	sessionUserID         string
 	resolvedSessionDir    string
 	loadedRuntimeSession  *runtimechat.Session
+	resumedProfile        *chatProfileState
+	legacyProfileStore    bool // implicit ID fallback only; never an explicit --session-dir
 	ephemeral             bool
 	// goalMaxContinuations 来自 runtime.yaml 的 goal.maxConsecutiveContinuations：
 	// 0 = 不限制（对齐 Codex 的 continue_if_idle）；正整数为自动续跑安全阀。
@@ -54,12 +58,34 @@ type chatRuntimeState struct {
 }
 
 func prepareChatPersistence(cfg *config.Config, opts *chatCommandOptions, profileState *chatProfileState) (*chatPersistenceState, error) {
-	state := &chatPersistenceState{}
 	if opts == nil {
-		return state, nil
+		return &chatPersistenceState{}, nil
 	}
 
-	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(cfg, profileState)
+	// History and user identity follow the same configuration as `sessions`
+	// and `export`. A profile's runtime.yaml can still customize execution.
+	storeConfig, storeConfigPath := loadChatPersistenceRuntimeConfig(cfg)
+	markChatStartup("persistence_config")
+	state, err := openChatSessionStore(cfg, opts, storeConfig, storeConfigPath)
+	if err != nil || opts.ListSessionsFlag || state.ephemeral {
+		return state, err
+	}
+	if loaded := state.loadedRuntimeSession; loaded != nil && !profileState.Active() {
+		// Resolve the saved binding before building the tool policy and sandbox.
+		// Do not feed its provider/model defaults back into CLI flags: the
+		// session may have switched models. If the profile is unavailable,
+		// restoreChatStateFromRuntimeSession retains its identity and warns.
+		state.resumedProfile, _ = resolveSavedChatProfile(cfg,
+			runtimeSessionContextString(loaded, sessionmeta.ProfileRef),
+			runtimeSessionContextString(loaded, sessionmeta.ProfileAgent))
+		profileState = state.resumedProfile
+	}
+	runtimeConfig := storeConfig
+	if path := profileState.RuntimeConfigPath(); path != "" && normalizeChatPathForCompare(path) != normalizeChatPathForCompare(storeConfigPath) {
+		// Only workspace and goal defaults are needed here. Never derive
+		// persistence paths from the profile file.
+		runtimeConfig, _, _ = loadCachedRuntimeConfig(path)
+	}
 	if opts.ACPHost && runtimeConfig != nil {
 		// ACP skips HandleChat. Read defaults from the same workspace.root
 		// that will anchor subsequent session/set_config_option writes.
@@ -74,8 +100,12 @@ func prepareChatPersistence(cfg *config.Config, opts *chatCommandOptions, profil
 	if runtimeConfig != nil && runtimeConfig.Goal.MaxRounds > 0 {
 		state.goalDefaultMaxRounds = runtimeConfig.Goal.MaxRounds
 	}
-	markChatStartup("persistence_config")
-	if manager, userID, sessionDir, configured, err := prepareRuntimeServerChatPersistence(runtimeConfig, opts); err != nil {
+	return state, nil
+}
+
+func openChatSessionStore(cfg *config.Config, opts *chatCommandOptions, storeConfig *runtimecfg.RuntimeConfig, storeConfigPath string) (*chatPersistenceState, error) {
+	state := &chatPersistenceState{}
+	if manager, userID, sessionDir, configured, err := prepareRuntimeServerChatPersistence(storeConfig, opts); err != nil {
 		return nil, err
 	} else if configured {
 		state.runtimeSessionManager = manager
@@ -84,6 +114,7 @@ func prepareChatPersistence(cfg *config.Config, opts *chatCommandOptions, profil
 		if manager != nil {
 			loadedRuntimeSession, loadErr := loadRequestedRuntimeSessionWithFilter(context.Background(), manager, userID, opts.SessionIDFlag, opts.ResumeFlag, opts.SessionFilter)
 			if loadErr != nil {
+				manager.Stop()
 				return nil, fmt.Errorf("加载会话失败: %w", loadErr)
 			}
 			state.loadedRuntimeSession = loadedRuntimeSession
@@ -91,27 +122,43 @@ func prepareChatPersistence(cfg *config.Config, opts *chatCommandOptions, profil
 		return state, nil
 	}
 
-	manager, userID, sessionDir, err := newChatSessionManagerWithRuntimeConfig(opts.SessionDirFlag, runtimeConfig, runtimeConfigPath, opts.SessionUserFlag)
+	manager, userID, sessionDir, err := newChatSessionManagerWithRuntimeConfig(opts.SessionDirFlag, storeConfig, storeConfigPath, opts.SessionUserFlag)
 	markChatStartup("persistence_store")
 	if err != nil {
 		if opts.SessionFeaturesRequested {
 			return nil, fmt.Errorf("初始化会话管理失败: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "Warning: 初始化文件会话管理失败，已退回内存会话: %v\n", err)
+		aicliDiagf("Warning: 初始化文件会话管理失败，已退回内存会话: %v\n", err)
 		return newEphemeralChatPersistenceState(opts.SessionUserFlag), nil
 	}
 
+	ctx := context.Background()
+	loaded, err := loadRequestedRuntimeSessionWithFilter(ctx, manager, userID, opts.SessionIDFlag, opts.ResumeFlag, opts.SessionFilter)
+	if errors.Is(err, runtimechat.ErrSessionNotFound) && canProbeLegacyProfileSessions(opts, storeConfig, sessionDir) {
+		manager.Stop()
+		id := strings.TrimSpace(opts.SessionIDFlag)
+		legacyDir, probeErr := findLegacyProfileSessionDir(ctx, cfg, id)
+		if probeErr != nil {
+			return nil, fmt.Errorf("加载会话失败: %w", probeErr)
+		}
+		if legacyDir == "" {
+			return nil, fmt.Errorf("加载会话失败: %w（ID: %s，会话目录: %s）", err, id, sessionDir)
+		}
+		manager, userID, sessionDir, err = newChatSessionManagerWithRuntimeConfig(legacyDir, storeConfig, storeConfigPath, opts.SessionUserFlag)
+		if err != nil {
+			return nil, fmt.Errorf("初始化旧会话库失败: %w", err)
+		}
+		state.legacyProfileStore = true
+		loaded, err = manager.Get(ctx, id)
+	}
+	if err != nil {
+		manager.Stop()
+		return nil, fmt.Errorf("加载会话失败: %w", err)
+	}
 	state.runtimeSessionManager = manager
 	state.sessionUserID = userID
 	state.resolvedSessionDir = sessionDir
-
-	if manager != nil {
-		loadedRuntimeSession, err := loadRequestedRuntimeSessionWithFilter(context.Background(), manager, userID, opts.SessionIDFlag, opts.ResumeFlag, opts.SessionFilter)
-		if err != nil {
-			return nil, fmt.Errorf("加载会话失败: %w", err)
-		}
-		state.loadedRuntimeSession = loadedRuntimeSession
-	}
+	state.loadedRuntimeSession = loaded
 	// 「读会话」与「建管理器」是两笔性质不同的成本：前者是存储整份加载（含消息
 	// 历史），后者是打开存储/建连接。窗口化恢复要求首帧前不读全量历史，因此这条
 	// 打点用于持续盯住会话加载是否退化成全量加载。
@@ -135,18 +182,13 @@ func newEphemeralChatPersistenceState(explicitUserID string) *chatPersistenceSta
 	}
 }
 
-func loadChatPersistenceRuntimeConfig(cfg *config.Config, profileState *chatProfileState) (*runtimecfg.RuntimeConfig, string) {
-	runtimePath := ""
-	if profileState != nil && profileState.Active() {
-		runtimePath = strings.TrimSpace(profileState.RuntimeConfigPath())
-	}
+// The same host-only configuration is used by chat, resume, sessions, export and ACP.
+func loadChatPersistenceRuntimeConfig(cfg *config.Config) (*runtimecfg.RuntimeConfig, string) {
 	// 无条件走解析器：resolveGlobalRuntimeConfigPath 内部处理「无 config_file →
 	// .aicli 层自动发现」，此处以 ConfigFile != "" 作为前置门会把删除了
 	// config_file 指针的配置变成「整个运行时层不加载」（与 chat.go
 	// resolveRuntimeToolConfigPath 修过的假开关同一模式）。
-	if runtimePath == "" {
-		runtimePath = resolveGlobalRuntimeConfigPath(cfg)
-	}
+	runtimePath := resolveGlobalRuntimeConfigPath(cfg)
 	if runtimePath == "" {
 		return nil, ""
 	}
@@ -212,10 +254,7 @@ func prepareChatRuntimeState(cfg *config.Config, opts *chatCommandOptions, loade
 	}
 
 	requestedModel, modelSource := resolveChatModelChoice(cfg, provider, providerSource, opts, loadedRuntimeSession)
-	finalContext, details, err := resolveProviderContextAllowMissingModel(cfg, providerContext.ProviderName)
-	if err != nil {
-		return nil, details, err
-	}
+	finalContext := providerContext
 	if requestedModel != "" {
 		withModel, withModelDetails, modelErr := resolveProviderExecutionContext(cfg, providerContext.ProviderName, requestedModel)
 		if modelErr != nil {
@@ -223,7 +262,7 @@ func prepareChatRuntimeState(cfg *config.Config, opts *chatCommandOptions, loade
 		}
 		finalContext = withModel
 		details = withModelDetails
-	} else if opts != nil && opts.Headless {
+	} else if opts.Headless || opts.NoInteractive {
 		// headless（管道/远端调用）没有交互式模型选择器兜底，空模型会在
 		// 首次请求时才失败且信息不可读；这里显式报错并带上 provider 上下文。
 		return nil, details, fmt.Errorf("no model specified and no default model configured for provider '%s' (set --model or providers.items.%s.default_model)", providerContext.ProviderName, providerContext.ProviderName)

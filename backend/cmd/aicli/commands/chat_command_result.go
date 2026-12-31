@@ -36,6 +36,14 @@ type RenderBlock struct {
 	Document render.Document
 }
 
+func chatNewSessionResult(session *ChatSession) CommandResult {
+	// 协调器信息流只提交单行确认；plain/JSON 投影保留 meta 块。
+	return CommandResult{
+		Blocks: []RenderBlock{{Document: buildChatNewSessionDocument(session, chatCommandDocumentOwnedByCoordinator(session))}},
+		Action: CommandContinue,
+	}
+}
+
 // ResumePickerRequest is the immutable query carried by the typed /resume
 // picker effect. It deliberately captures the parsed filter before dispatch:
 // the alternate-screen interaction must not borrow mutable session filter state
@@ -565,15 +573,18 @@ func tryExecuteStructuredChatCommand(session *ChatSession, command string) (Comm
 		if session == nil {
 			return CommandResult{}, true, fmt.Errorf("会话管理未启用")
 		}
+		if session.newSharedChat != nil {
+			// Exit only the legacy host's input loop. The successor prints
+			// the confirmation once its new ID and paths are available.
+			if err := session.newSharedChat(); err != nil {
+				return CommandResult{}, true, err
+			}
+			return CommandResult{Action: CommandQuit}, true, nil
+		}
 		if err := createNewRuntimeConversation(session, ""); err != nil {
 			return CommandResult{}, true, err
 		}
-		return CommandResult{
-			// 协调器信息流只提交单行确认；plain/JSON 投影保留 meta 块
-			// （与 /resume、/load 同一策略，见 buildChatNewSessionDocument）。
-			Blocks: []RenderBlock{{Document: buildChatNewSessionDocument(session, chatCommandDocumentOwnedByCoordinator(session))}},
-			Action: CommandContinue,
-		}, true, nil
+		return chatNewSessionResult(session), true, nil
 	}
 
 	if commandMatches(cmdLower, "/history") || commandMatches(cmdLower, "/h") {

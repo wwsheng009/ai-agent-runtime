@@ -80,6 +80,15 @@ func newChatSessionManagerWithRuntimeConfig(dir string, runtimeConfig *runtimecf
 			resolvedDir = resolveDefaultChatSessionDir()
 		}
 	}
+	// Resolve a relative --session-dir once at the CLI boundary. Neither
+	// lazy SQLite open nor the actor's profile runtime.yaml may rebase it.
+	if !filepath.IsAbs(resolvedDir) {
+		absolute, err := filepath.Abs(aiclipaths.ExpandUserPath(resolvedDir))
+		if err != nil {
+			return nil, "", "", fmt.Errorf("解析会话目录 %q: %w", resolvedDir, err)
+		}
+		resolvedDir = absolute
+	}
 
 	storageConfig := runtimechat.DefaultPersistentSessionStorageConfig(resolvedDir)
 	if runtimeConfig != nil {
@@ -208,7 +217,8 @@ func restoreChatStateFromRuntimeSession(session *ChatSession, runtimeSession *ru
 	session.AllowedRoots = normalizePersistedAllowedRoots(rawRoots)
 	updateChatRuntimeEventBridgePrimarySession(session)
 	clearChatTurnRecovery(session)
-	if !strings.EqualFold(strings.TrimSpace(previousSessionID), strings.TrimSpace(runtimeSession.ID)) {
+	changedID := strings.TrimSpace(previousSessionID) != strings.TrimSpace(runtimeSession.ID)
+	if changedID {
 		resetStableSharedToolSurface(session)
 		// 会话身份已切换：上一会话的恢复态作答投影与“已检查”标记都不得泄漏到新会话。
 		clearRestoredPendingPrompt(session)
@@ -226,10 +236,10 @@ func restoreChatStateFromRuntimeSession(session *ChatSession, runtimeSession *ru
 	restoreChatRuntimeContext(session)
 	// A4 resume 半程（Batch 11a）：把持久化的 profile 身份读回会话，并按该引用
 	// 重新解析投影生效面（prompt/tools/skills/mcp 与身份一致；也避免下一次 sync
-	// 因内存字段为空而删除 sessionmeta 里的 profile_ref）。启动路径解析出的显式/
-	// 默认 profile 在 restore 之后投影，优先级更高（chat_setup.go:248-254）。
-	if resumedProfileRef := hydrateChatProfileIdentityFromResumedSession(session); resumedProfileRef != "" {
-		chatReapplyResumedProfileState(session, resumedProfileRef)
+	// 因内存字段为空而删除 sessionmeta 里的 profile_ref）。启动时已在 sandbox
+	// 物化前投影的绑定不重复解析；不存在的绑定在此保留身份并给出诊断。
+	if err := restoreChatProfileBinding(session, changedID && previousSessionID != ""); err != nil {
+		return err
 	}
 	restoreChatRouteTransparency(session, session.RuntimeSession)
 	restoreChatContextTokenUsage(session, session.RuntimeSession)

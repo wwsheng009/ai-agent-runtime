@@ -37,7 +37,7 @@ func (h *acpSessionHost) sessionStoreLocked() (*runtimechat.SessionManager, stri
 	if opts == nil || opts.ExecOptions == nil {
 		return nil, "", fmt.Errorf("agent stdio options are nil")
 	}
-	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(h.cfg, nil)
+	runtimeConfig, runtimeConfigPath := loadChatPersistenceRuntimeConfig(h.cfg)
 	manager, userID, _, err := newChatSessionManagerWithRuntimeConfig(
 		strings.TrimSpace(opts.SessionDir),
 		runtimeConfig,
@@ -150,7 +150,7 @@ func (h *acpSessionHost) deletionMailboxStores(live *acpHostSession) (
 	if h == nil || h.opts == nil {
 		return nil, nil, func() {}, nil
 	}
-	runtimeConfig, _ := loadChatPersistenceRuntimeConfig(h.cfg, nil)
+	runtimeConfig, _ := loadChatPersistenceRuntimeConfig(h.cfg)
 	probe := &ChatSession{SessionDir: strings.TrimSpace(h.opts.SessionDir)}
 	mailboxPath := resolveLocalChatAgentMailboxStorePath(probe, runtimeConfig)
 	batchPath := resolveLocalChatSubagentBatchStorePath(probe, runtimeConfig)

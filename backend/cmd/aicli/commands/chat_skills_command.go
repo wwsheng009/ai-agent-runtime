@@ -342,11 +342,11 @@ func sessionSkillLoadDiagnosis(session *ChatSession) string {
 		"skills_runtime{present=%v enabled=%v} no_skills=%v disable_tools=%v binding=%v resolved_dirs=%d %v %s %s",
 		present, enabled, session.NoSkills, session.DisableTools, session.SkillsBinding != nil, len(dirs), dirs,
 		sharedManagerView(session), sessionCapabilitiesLoadView(session))
-	if session.CapabilitiesInitError != "" {
+	if initErr := session.capabilityInitError(); initErr != "" {
 		// 能力面初始化（discover/attach）失败会连带让 skills/runtime host/tools
 		// 全缺失——此时 /skills 的各闸都是“绿”但 binding 还是 nil，最根本的原
 		// 因在这里。
-		base += fmt.Sprintf(" capabilities_init_error=%q", session.CapabilitiesInitError)
+		base += fmt.Sprintf(" capabilities_init_error=%q", initErr)
 	}
 	return base
 }

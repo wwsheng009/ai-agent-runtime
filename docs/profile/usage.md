@@ -67,6 +67,14 @@
 
 恢复历史会话后再主动切换，保存的是**该会话所属工作区**的选择。子代理会话中的切换不自动保存。Web 输入框里的 `/profile <ref>` 只切换目标会话，不设置终端的工作区默认值。
 
+### 会话存储与旧版兼容
+
+Profile 决定会话如何运行，不决定会话存在哪里。新启动的本地聊天默认共用 `~/.aicli/sessions/session_history.sqlite`。要指定其他存储，使用 `--session-dir` 或宿主的 `runtime.yaml` 中的 `sessions` 配置，不要修改 Profile。
+
+恢复时直接用 `aicli resume <id>`，不必记住创建时的 Profile。若默认库没有这个 ID，CLI 会只读检查可发现的旧版 `profiles/<profile>/agents/<agent>/sessions/session_history.sqlite`。唯一命中时在原库续接，不复制或合并历史；多处命中时需用 `--session-dir` 指定目录。端口绑定只记录连接信息，不能证明当前库里有该会话。
+
+会话列表和不带 ID 的 `resume` 只查当前库，不合并旧库。自动找到旧会话后，`/new` 会沿用当前运行配置，在共享库新建会话。显式指定 `--session-dir` 时，恢复和 `/new` 都使用指定目录，不会搜索其他目录。
+
 ### 其他启动方式
 
 - 单独指定 `--agent`、运行 `aicli exec` 或 `aicli agent stdio` 时，不自动套用聊天工作区记住的 Profile。

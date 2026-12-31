@@ -257,7 +257,7 @@ func botsLocalHostUnavailableReason(session *ChatSession) string {
 					"）：本地连接器未挂载——请在该服务器的连接器页管理机器人，或用 --runtime-mode local 重开会话后使用 /bots"
 			}
 		}
-		if initErr := strings.TrimSpace(session.CapabilitiesInitError); initErr != "" {
+		if initErr := strings.TrimSpace(session.capabilityInitError()); initErr != "" {
 			return "会话能力面未挂载：" + initErr
 		}
 	}
