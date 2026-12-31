@@ -580,7 +580,7 @@ GROUP BY error_category`, where), args...)
 				// 与 tools 来源共用同一份 D5 映射（FailureCategoryFromErrorCode），
 				// 避免 requests 面板直接展示 UPSTREAM_INVALID_RESPONSE 这类原始错误码、
 				// 而 tools 面板展示 provider_error 的口径分裂。
-				add(ErrorPattern{Source: "requests", FailureCategory: llm.FailureCategoryFromErrorCode(category), Count: count})
+				add(ErrorPattern{Source: "requests", FailureCategory: requestFailureCategoryFromErrorCode(category), Count: count})
 			}
 			rows.Close()
 		}
@@ -635,6 +635,17 @@ GROUP BY dropped_class`, where), args...)
 	}
 	result.Patterns = patterns
 	return result, nil
+}
+
+// requestFailureCategoryFromErrorCode maps usage_requests.error_category (LLM
+// failure codes) to the D5 failure category. An upstream request rejected
+// with PERMISSION_DENIED is a provider-level failure; the generic code
+// mapping serves tool errors, where PERMISSION_DENIED means a tool denial.
+func requestFailureCategoryFromErrorCode(code string) string {
+	if strings.EqualFold(strings.TrimSpace(code), "PERMISSION_DENIED") {
+		return llm.FailureCategoryProviderError
+	}
+	return llm.FailureCategoryFromErrorCode(code)
 }
 
 // enrichRollupsWithV2 为会话列表补齐工具/子代理/恢复维度（仅当存在新表时）。

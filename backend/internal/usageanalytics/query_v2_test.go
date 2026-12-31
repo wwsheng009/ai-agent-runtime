@@ -383,6 +383,38 @@ func TestStoreErrorPatternsFollowSessionScope(t *testing.T) {
 	}
 }
 
+// TestStoreRequestPermissionDeniedIsProviderError 锁定来源差异：LLM 请求的
+// PERMISSION_DENIED 是上游拒绝（provider_error），不是工具执行失败。
+func TestStoreRequestPermissionDeniedIsProviderError(t *testing.T) {
+	store, err := Open(Config{Path: filepath.Join(t.TempDir(), "usage_analytics.sqlite")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	seedErrorScopeSession(t, store, errorScopeSeed{
+		sessionID: "session-request-denied", provider: "provider-alpha", model: "model-alpha",
+		status: "completed", project: "E:/proj/alpha", directory: "E:/proj/alpha/src",
+		startedAt:      time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC),
+		toolError:      "TOOL_PERMISSION_DENIED",
+		requestError:   "PERMISSION_DENIED",
+		subagentFailed: "provider_error",
+	})
+	result, err := store.ErrorPatterns(ErrorPatternsQuery{SessionID: "session-request-denied", Top: 50})
+	if err != nil {
+		t.Fatalf("ErrorPatterns: %v", err)
+	}
+	counts := errorScopePatternCounts(result.Patterns)
+	if counts["requests\x00\x00provider_error"] != 1 {
+		t.Fatalf("请求侧 PERMISSION_DENIED 应归为 provider_error: %+v", counts)
+	}
+	if _, exists := counts["requests\x00\x00tool_error"]; exists {
+		t.Fatalf("请求侧 PERMISSION_DENIED 不得归为 tool_error: %+v", counts)
+	}
+	if counts["tools\x00TOOL_PERMISSION_DENIED\x00tool_error"] != 1 {
+		t.Fatalf("工具侧权限拒绝仍应归为 tool_error: %+v", counts)
+	}
+}
+
 // TestStoreToolStatsDurationFallsBackToEventTimestamps 锁定耗时兜底口径：
 // 工具未自报 duration_ms（如会话里的 ls）时，用 tool.requested/completed 的
 // 事件时间差参与 avg/min/max/百分位，历史行无需回填即可在分析页显示。

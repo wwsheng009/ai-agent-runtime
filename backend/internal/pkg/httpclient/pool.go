@@ -562,7 +562,7 @@ func GetSharedHTTPClient(cfg *agentconfig.Config) *http.Client {
 				smartDialerOpts...,
 			)
 			dialContextFunc = smartDialer.DialContext
-			proxyFunc = func(*http.Request) (*url.URL, error) { return nil, nil }
+			proxyFunc = directProxy
 		}
 
 		// 包装拨号函数以添加性能监控
@@ -759,7 +759,7 @@ func createNewHTTPClient(httpTimeout agentconfig.HTTPTimeout, proxyCfg *agentcon
 	default: // ProxyTypeNone
 		// 无代理：直接连接
 		dialContextFunc = createSmartDialerWithDNS(&httpTimeout, smartDialerOpts)
-		proxyFunc = func(*http.Request) (*url.URL, error) { return nil, nil }
+		proxyFunc = directProxy
 	}
 
 	// 包装拨号函数以添加性能监控

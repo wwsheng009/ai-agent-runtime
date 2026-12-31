@@ -55,6 +55,44 @@ func ProviderWebSocketDialer(client *http.Client, proxy *agentconfig.ProxyConfig
 	return dialer, nil
 }
 
+type WebSocketProxyTrace struct {
+	Route            ProxyRoute
+	ResolutionFailed bool
+}
+
+// DialWebSocketWithRoute observes Gorilla's one synchronous proxy lookup.
+// Copy the dialer so concurrent attempts never share diagnostic state.
+func DialWebSocketWithRoute(ctx context.Context, dialer *gorillaws.Dialer, endpoint string, headers http.Header) (*gorillaws.Conn, *http.Response, WebSocketProxyTrace, error) {
+	trace := WebSocketProxyTrace{Route: ProxyUnknown}
+	d := *dialer
+	resolve := d.Proxy
+	d.Proxy = func(req *http.Request) (*url.URL, error) {
+		var selected *url.URL
+		var err error
+		if resolve != nil {
+			req = req.WithContext(context.WithValue(req.Context(), proxyRouteKey{}, &trace.Route))
+			selected, err = resolve(req)
+		}
+		switch {
+		case err != nil:
+			trace.Route, trace.ResolutionFailed = ProxyUnknown, true
+		case selected != nil:
+			if trace.Route != ProxyExplicit && trace.Route != ProxyEnvironment {
+				trace.Route = ProxyInherited
+			}
+		case trace.Route != ProxyDirect && trace.Route != ProxyBypass:
+			// A custom dial function may tunnel even when Proxy returns nil.
+			trace.Route = ProxyUnknown
+			if d.NetDialContext == nil && d.NetDial == nil && d.NetDialTLSContext == nil {
+				trace.Route = ProxyDirect
+			}
+		}
+		return selected, err
+	}
+	conn, resp, err := d.DialContext(ctx, endpoint, headers)
+	return conn, resp, trace, err
+}
+
 // IsWebSocketUpgradeRequest 检测请求是否为 WebSocket 升级请求。
 func IsWebSocketUpgradeRequest(req *http.Request) bool {
 	if req == nil {

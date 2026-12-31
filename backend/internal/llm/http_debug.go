@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
 
 // TransportQueueStats describes one wait for capacity. It contains no frame data.
@@ -37,6 +38,8 @@ type HTTPDebugEvent struct {
 	TransportEvent      string                 `json:"transport_event,omitempty"`
 	TransportEventName  string                 `json:"transport_event_name,omitempty"`
 	TransportReason     string                 `json:"transport_reason,omitempty"` // local reason code, never peer text
+	FailureStage        string                 `json:"failure_stage,omitempty"`
+	ProxyRoute          httpclient.ProxyRoute  `json:"proxy_route,omitempty"`
 	TransportFrameType  string                 `json:"transport_frame_type,omitempty"`
 	TransportFrameBytes int                    `json:"transport_frame_bytes,omitempty"`
 	TransportFrameCount int                    `json:"transport_frame_count,omitempty"`

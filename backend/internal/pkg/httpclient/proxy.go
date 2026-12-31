@@ -14,6 +14,43 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+// ProxyRoute describes proxy selection, not the address or the public egress IP.
+type ProxyRoute string
+
+const (
+	ProxyDirect      ProxyRoute = "direct"
+	ProxyExplicit    ProxyRoute = "explicit"
+	ProxyEnvironment ProxyRoute = "environment"
+	ProxyBypass      ProxyRoute = "bypass"
+	ProxyInherited   ProxyRoute = "inherited"
+	ProxyUnknown     ProxyRoute = "unknown"
+)
+
+// Safe keeps unrecognized values (including hostnames) out of diagnostics.
+func (r ProxyRoute) Safe() ProxyRoute {
+	switch r {
+	case "", ProxyDirect, ProxyExplicit, ProxyEnvironment, ProxyBypass, ProxyInherited:
+		return r
+	default:
+		return ProxyUnknown
+	}
+}
+
+type proxyRouteKey struct{}
+
+// An inherited transport.Proxy may itself be ProxyFunc. Annotate just the
+// current resolution, without re-evaluating the policy or reading env twice.
+func recordProxyRoute(req *http.Request, route ProxyRoute) {
+	if dst, ok := req.Context().Value(proxyRouteKey{}).(*ProxyRoute); ok {
+		*dst = route
+	}
+}
+
+func directProxy(req *http.Request) (*url.URL, error) {
+	recordProxyRoute(req, ProxyDirect)
+	return nil, nil
+}
+
 // ProxyFunc 返回代理函数，用于 http.Transport
 // 支持 HTTP/HTTPS 代理和 SOCKS5 代理
 func ProxyFunc(cfg *agentconfig.ProxyConfig) func(*http.Request) (*url.URL, error) {
@@ -26,6 +63,7 @@ func ProxyFunc(cfg *agentconfig.ProxyConfig) func(*http.Request) (*url.URL, erro
 		}
 		return func(req *http.Request) (*url.URL, error) {
 			if shouldBypassProxy(req.URL.Host, cfg.NoProxy) {
+				recordProxyRoute(req, ProxyBypass)
 				return nil, nil
 			}
 			return proxyFromEnvironment(req)
@@ -35,11 +73,12 @@ func ProxyFunc(cfg *agentconfig.ProxyConfig) func(*http.Request) (*url.URL, erro
 	return func(req *http.Request) (*url.URL, error) {
 		// 检查代理是否启用
 		if !cfg.Enabled {
-			return nil, nil
+			return directProxy(req)
 		}
 
 		// 检查是否在 NoProxy 列表中
 		if cfg.NoProxy != "" && shouldBypassProxy(req.URL.Host, cfg.NoProxy) {
+			recordProxyRoute(req, ProxyBypass)
 			return nil, nil
 		}
 
@@ -55,9 +94,10 @@ func ProxyFunc(cfg *agentconfig.ProxyConfig) func(*http.Request) (*url.URL, erro
 		}
 
 		if proxyURL == "" {
-			return nil, nil
+			return directProxy(req)
 		}
 
+		recordProxyRoute(req, ProxyExplicit)
 		return parseProxyURL(proxyURL)
 	}
 }
@@ -67,7 +107,20 @@ func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
 		return nil, nil
 	}
 
-	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+	env := httpproxy.FromEnvironment()
+	selected, err := env.ProxyFunc()(req.URL)
+	switch {
+	case err != nil:
+		recordProxyRoute(req, ProxyUnknown)
+	case selected != nil:
+		recordProxyRoute(req, ProxyEnvironment)
+	case req.URL.Scheme == "https" && env.HTTPSProxy != "" || req.URL.Scheme == "http" && env.HTTPProxy != "":
+		// Includes NO_PROXY and httpproxy's automatic loopback exemption.
+		recordProxyRoute(req, ProxyBypass)
+	default:
+		recordProxyRoute(req, ProxyDirect)
+	}
+	return selected, err
 }
 
 // parseProxyURL 解析代理 URL

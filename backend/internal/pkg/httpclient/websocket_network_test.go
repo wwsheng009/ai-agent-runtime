@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -34,6 +35,75 @@ func TestProviderWebSocketDialPolicy(test *testing.T) {
 			_, _, err = dialer.DialContext(test.Context(), NormalizeWebSocketURLScheme(server.URL), nil)
 			require.ErrorIs(test, err, blocked)
 		})
+	}
+}
+
+func TestWebSocketProxyRoute(t *testing.T) {
+	const proxyURL = "http://user:private@proxy.invalid:8080"
+	for _, key := range []string{"https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"} {
+		t.Setenv(key, "")
+	}
+	explicit := &agentconfig.ProxyConfig{Enabled: true, HTTPS: proxyURL}
+	for _, tc := range []struct {
+		name, env, bypass string
+		cfg               *agentconfig.ProxyConfig
+		want, target      string
+	}{
+		{"direct", "", "", nil, "direct", "service.invalid:443"},
+		{"environment", proxyURL, "", nil, "environment", "proxy.invalid:8080"},
+		{"NO_PROXY", proxyURL, "service.invalid:443", nil, "bypass", "service.invalid:443"},
+		{"explicit", "", "", explicit, "explicit", "proxy.invalid:8080"},
+		{"config bypass", "", "", &agentconfig.ProxyConfig{Enabled: true, HTTPS: proxyURL, NoProxy: ".invalid"}, "bypass", "service.invalid:443"},
+		{"disabled", proxyURL, "", &agentconfig.ProxyConfig{HTTPS: proxyURL}, "direct", "service.invalid:443"},
+		{"invalid", "", "", &agentconfig.ProxyConfig{Enabled: true, HTTPS: "http://%zz"}, "unknown", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HTTPS_PROXY", tc.env)
+			t.Setenv("NO_PROXY", tc.bypass)
+			dialer, err := ProviderWebSocketDialer(nil, tc.cfg, time.Second)
+			require.NoError(t, err)
+			var target string
+			dialer.NetDialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+				target = addr
+				return nil, errors.New("stop before network")
+			}
+			_, _, trace, err := DialWebSocketWithRoute(t.Context(), dialer, "wss://service.invalid", nil)
+			require.Error(t, err)
+			require.Equal(t, tc.target, target)
+			require.Equal(t, tc.want, string(trace.Route))
+			require.Equal(t, tc.target == "", trace.ResolutionFailed)
+		})
+	}
+}
+
+func TestWebSocketInheritedProxyResolvedOnce(t *testing.T) {
+	calls := 0
+	transport := &http.Transport{
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			calls++
+			require.Equal(t, "https", r.URL.Scheme)
+			switch calls {
+			case 1:
+				return url.Parse("http://proxy.invalid:8080")
+			case 2:
+				return nil, nil // opaque custom dialer; direct is not established
+			default:
+				return nil, errors.New("resolver failed")
+			}
+		},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("stop before network")
+		},
+	}
+	client := &http.Client{Transport: WithDefaultUserAgent(transport)}
+	dialer, err := ProviderWebSocketDialer(client, nil, time.Second)
+	require.NoError(t, err)
+	for i, want := range []string{"inherited", "unknown", "unknown"} {
+		_, _, trace, err := DialWebSocketWithRoute(t.Context(), dialer, "wss://service.invalid", nil)
+		require.Error(t, err)
+		require.Equal(t, i+1, calls)
+		require.Equal(t, want, string(trace.Route))
+		require.Equal(t, i == 2, trace.ResolutionFailed)
 	}
 }
 
