@@ -72,6 +72,44 @@ func TestNewManager_PathBackedStoreStaysLazyOnBootstrap(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "manager bootstrap must not create background_logs early")
 }
 
+func TestSQLiteStoreEventPagesUseUniqueIndex(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(&StoreConfig{Path: filepath.Join(t.TempDir(), "background.sqlite")})
+	require.NoError(t, err)
+	defer store.Close()
+	for _, id := range []string{"first", "second"} {
+		job := Job{ID: id, SessionID: "s", Kind: "shell", Status: StatusRunning, CreatedAt: time.Now().UTC()}
+		require.NoError(t, store.SaveJob(ctx, job))
+		for i := 0; i < 5; i++ {
+			require.NoError(t, store.AppendEvent(ctx, id, "progress", map[string]interface{}{"step": i}))
+		}
+	}
+	var unique, redundant int
+	require.NoError(t, store.db.QueryRow(`SELECT count(*) FILTER (WHERE origin='u'),
+		count(*) FILTER (WHERE name='idx_background_job_events_job_seq')
+		FROM pragma_index_list('background_job_events')`).Scan(&unique, &redundant))
+	require.Equal(t, 1, unique)
+	require.Zero(t, redundant)
+	var a, b, c int
+	var plan string
+	require.NoError(t, store.db.QueryRow(`EXPLAIN QUERY PLAN
+		SELECT seq,type,payload_json,created_at FROM background_job_events
+		WHERE job_id=? AND seq>? ORDER BY seq LIMIT ?`, "first", 2, 2).Scan(&a, &b, &c, &plan))
+	require.Contains(t, plan, "sqlite_autoindex_background_job_events")
+	var seqs []int64
+	var after int64
+	for _, size := range []int{2, 2, 1, 0} {
+		page, err := store.ListEvents(ctx, "first", after, 2)
+		require.NoError(t, err)
+		require.Len(t, page, size)
+		for _, event := range page {
+			seqs = append(seqs, event.Seq)
+			after = event.Seq
+		}
+	}
+	require.Equal(t, []int64{1, 2, 3, 4, 5}, seqs)
+}
+
 func TestSQLiteStorePersistsJobsAndEventsAcrossReopen(t *testing.T) {
 	ctx := context.Background()
 	storePath := filepath.Join(t.TempDir(), "runtime", "background.sqlite")

@@ -88,12 +88,12 @@ type Store struct {
 	dsn  string
 	path string
 
-	openOnce   sync.Once
-	openMu     sync.RWMutex
-	openErr    error
-	closed     bool
-	db         *sql.DB
-	ftsEnabled bool
+	openOnce sync.Once
+	openMu   sync.RWMutex
+	openErr  error
+	closed   bool
+	db       *sql.DB
+	index    artifactIndex
 }
 
 // NewStore 创建一个 artifact store。
@@ -209,7 +209,7 @@ func (s *Store) ensure() error {
 			return
 		}
 		s.db = db
-		s.ftsEnabled = bootstrap.ftsEnabled
+		s.index = bootstrap.index
 	})
 
 	s.openMu.RLock()
@@ -286,7 +286,20 @@ func (s *Store) Put(ctx context.Context, record Record) (string, error) {
 		metadataJSON = string(payload)
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	// v6 triggers run in the INSERT's transaction. A v5 database still
+	// needs two statements; commit them together or neither.
+	exec := s.db.ExecContext
+	var tx *sql.Tx
+	if s.index == indexLegacy {
+		var err error
+		tx, err = s.db.BeginTx(ctx, sqliteutil.WriteTxOptions)
+		if err != nil {
+			return "", fmt.Errorf("begin artifact insert: %w", err)
+		}
+		defer tx.Rollback()
+		exec = tx.ExecContext
+	}
+	_, err := exec(ctx, `
 		INSERT INTO artifacts (
 			id, session_id, tool_name, tool_call_id, summary, content, metadata_json, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -304,11 +317,17 @@ func (s *Store) Put(ctx context.Context, record Record) (string, error) {
 		return "", fmt.Errorf("insert artifact: %w", err)
 	}
 
-	if s.ftsEnabled {
-		_, _ = s.db.ExecContext(ctx, `
+	if tx != nil {
+		_, err = exec(ctx, `
 			INSERT INTO artifacts_fts (id, session_id, tool_name, content)
 			VALUES (?, ?, ?, ?)
 		`, record.ID, record.SessionID, record.ToolName, record.Content)
+		if err != nil {
+			return "", fmt.Errorf("index artifact: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return "", fmt.Errorf("commit artifact insert: %w", err)
+		}
 	}
 
 	return record.ID, nil
@@ -457,12 +476,17 @@ func (s *Store) Search(ctx context.Context, sessionID, query string, limit int) 
 		limit = 5
 	}
 
+	indexed := s.index != indexNone && strings.TrimSpace(query) != ""
 	searchWithFallback := func(useFTS bool) (*sql.Rows, error) {
-		if useFTS && s.ftsEnabled && strings.TrimSpace(query) != "" {
+		if useFTS && indexed {
+			join := "a.docid = f.rowid"
+			if s.index == indexLegacy {
+				join = "a.id = f.id AND a.session_id = f.session_id"
+			}
 			return s.db.QueryContext(ctx, `
 				SELECT a.id, a.session_id, a.tool_name, a.tool_call_id, a.summary, a.content, a.metadata_json, a.created_at
 				FROM artifacts_fts f
-				JOIN artifacts a ON a.id = f.id
+				JOIN artifacts a ON `+join+`
 				WHERE a.session_id = ? AND artifacts_fts MATCH ?
 				ORDER BY a.created_at DESC
 				LIMIT ?
@@ -488,7 +512,7 @@ func (s *Store) Search(ctx context.Context, sessionID, query string, limit int) 
 		return nil, fmt.Errorf("search artifacts: %w", err)
 	}
 	results, err := scanSearchResults(rows, limit)
-	if err != nil && s.ftsEnabled && strings.TrimSpace(query) != "" {
+	if err != nil && indexed {
 		rows, fallbackErr := searchWithFallback(false)
 		if fallbackErr != nil {
 			return nil, fmt.Errorf("search artifacts fallback: %w", fallbackErr)
@@ -498,7 +522,7 @@ func (s *Store) Search(ctx context.Context, sessionID, query string, limit int) 
 	if err != nil {
 		return nil, err
 	}
-	if len(results) > 0 || !s.ftsEnabled || strings.TrimSpace(query) == "" {
+	if len(results) > 0 || !indexed {
 		return results, nil
 	}
 
@@ -1103,17 +1127,7 @@ func (s *Store) init(ctx context.Context) error {
 			`,
 		},
 	}
-	if err := migrate.Apply(ctx, s.db, migrations); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx, `
-		CREATE VIRTUAL TABLE IF NOT EXISTS artifacts_fts
-		USING fts5(id UNINDEXED, session_id UNINDEXED, tool_name, content)
-	`); err == nil {
-		s.ftsEnabled = true
-	}
-
-	return nil
+	return s.initArtifactSchema(ctx, migrations)
 }
 
 // clampArtifactHealthDetail keeps a damaged database from producing an

@@ -2,9 +2,11 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -95,6 +97,50 @@ func TestStoragePruneSessionsDryRunThenApply(t *testing.T) {
 	require.Equal(t, int64(0), countSQLite(t, history, `SELECT COUNT(*) FROM sessions WHERE id='old'`))
 	require.Equal(t, int64(0), countSQLite(t, history, `SELECT COUNT(*) FROM session_messages WHERE session_id='old'`))
 	require.Equal(t, int64(1), countSQLite(t, history, `SELECT COUNT(*) FROM sessions WHERE id='recent'`))
+}
+
+func TestStoragePruneBackgroundEventsOfflineCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "background.sqlite")
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	for _, statement := range []string{
+		`CREATE TABLE background_jobs (id TEXT PRIMARY KEY)`,
+		`CREATE TABLE background_job_events (job_id TEXT, created_at TEXT)`,
+		`INSERT INTO background_job_events VALUES ('gone','2020-01-01T00:00:00Z'), ('keep','2020-01-01T00:00:00Z'), ('keep','2099-01-01T00:00:00Z')`,
+	} {
+		_, err = db.Exec(statement)
+		require.NoError(t, err)
+	}
+	run := func(want int, args ...string) sessionpurge.OrphanEventReport {
+		t.Helper()
+		cmd := newStoragePruneBackgroundEventsCommand()
+		cmd.SetContext(context.Background())
+		var out, stderr bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&stderr)
+		require.NoError(t, cmd.ParseFlags(append([]string{"--db", path, "--json"}, args...)))
+		require.Equal(t, want, runStoragePruneBackgroundEvents(cmd), stderr.String())
+		var r sessionpurge.OrphanEventReport
+		if want == statsExitOK {
+			require.NoError(t, json.Unmarshal(out.Bytes(), &r))
+		}
+		return r
+	}
+	run(statsExitUsage, "--older-than", "6d")
+	plan := run(statsExitOK)
+	require.Equal(t, "planned", plan.Status)
+	require.Equal(t, int64(1), plan.CandidateEvents)
+	run(statsExitDeterministic, "--apply")
+	require.NoError(t, db.Close())
+	const query = `SELECT COUNT(*) FROM background_job_events`
+	require.Equal(t, int64(3), countSQLite(t, path, query))
+	if runtime.GOOS == "windows" {
+		result := run(statsExitOK, "--apply")
+		require.Equal(t, "pruned", result.Status)
+		require.Equal(t, int64(1), result.DeletedEvents)
+		require.Equal(t, int64(2), countSQLite(t, path, query))
+		require.Zero(t, run(statsExitOK).CandidateEvents)
+	}
 }
 
 func countSQLite(t *testing.T, path, query string) int64 {

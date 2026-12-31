@@ -13,10 +13,11 @@ import (
 const runtimeBusyProtectionWindow = 24 * time.Hour
 
 type historySession struct {
-	ID        string
-	UpdatedAt time.Time
-	HasTime   bool
-	ExpiresAt time.Time
+	ID         string
+	Generation int64
+	UpdatedAt  time.Time
+	HasTime    bool
+	ExpiresAt  time.Time
 }
 
 func loadHistorySessions(ctx context.Context, path string) ([]historySession, error) {
@@ -34,14 +35,19 @@ func loadHistorySessions(ctx context.Context, path string) ([]historySession, er
 		return nil, err
 	}
 	defer func() { _ = db.Close() }()
-	ok, err := tableExists(ctx, db, "sessions")
+	return readHistory(ctx, db)
+}
+
+func readHistory(ctx context.Context, db rowQueryer) ([]historySession, error) {
+	hasGeneration, err := hasColumn(ctx, db, "sessions", "session_generation")
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, nil
+	generation := "0"
+	if hasGeneration {
+		generation = "session_generation"
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, updated_at, COALESCE(expires_at, '') FROM sessions`)
+	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(updated_at,''), COALESCE(expires_at,''), `+generation+` FROM sessions`)
 	if err != nil {
 		return nil, fmt.Errorf("load history sessions: %w", err)
 	}
@@ -50,7 +56,7 @@ func loadHistorySessions(ctx context.Context, path string) ([]historySession, er
 	for rows.Next() {
 		var session historySession
 		var updatedRaw, expiresRaw string
-		if err := rows.Scan(&session.ID, &updatedRaw, &expiresRaw); err != nil {
+		if err := rows.Scan(&session.ID, &updatedRaw, &expiresRaw, &session.Generation); err != nil {
 			return nil, err
 		}
 		session.ID = strings.TrimSpace(session.ID)
@@ -63,6 +69,8 @@ func loadHistorySessions(ctx context.Context, path string) ([]historySession, er
 		}
 		if ts, ok := parseRuntimeTime(expiresRaw); ok {
 			session.ExpiresAt = ts
+		} else if expiresRaw != "" {
+			session.HasTime = false // malformed TTL is not proof of expiration
 		}
 		sessions = append(sessions, session)
 	}
@@ -169,7 +177,7 @@ func loadArtifactLastSeen(ctx context.Context, path string) (map[string]time.Tim
 
 func loadAgentLastSeen(ctx context.Context, path string) (map[string]time.Time, error) {
 	return loadMergedStringTimes(ctx, path, []string{
-		`SELECT session_id, MAX(updated_at) FROM agent_control_agents GROUP BY session_id`,
+		`SELECT session_id, MAX(updated_at) FROM agent_control_agents WHERE session_id IS NOT NULL GROUP BY session_id`,
 	})
 }
 
@@ -338,7 +346,13 @@ func loadProtection(ctx context.Context, paths Paths, candidates map[string]stri
 	}
 
 	if err := protect("protection_runtime", func() error {
-		return protectRuntimeSessions(ctx, paths.Runtime, opts.Now, add)
+		if err := protectRuntimeSessions(ctx, paths.Runtime, opts.Now, cutoff, add); err != nil {
+			return err
+		}
+		if paths.SessionLease != paths.Runtime {
+			return protectRuntimeSessions(ctx, paths.SessionLease, opts.Now, cutoff, add)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -348,8 +362,20 @@ func loadProtection(ctx context.Context, paths Paths, candidates map[string]stri
 		return nil, err
 	}
 	if err := protect("protection_agent_control", func() error {
-		return protectAgentControlSessions(ctx, paths.AgentControl, add)
+		seen := make(map[string]bool)
+		for _, path := range []string{paths.AgentControl, paths.AgentRegistry, paths.AgentMailbox, paths.LegacyAgentControl} {
+			if path != "" && !seen[path] {
+				if err := protectAgentControlSessions(ctx, path, cutoff, add); err != nil {
+					return fmt.Errorf("check agent control %s: %w", path, err)
+				}
+				seen[path] = true
+			}
+		}
+		return nil
 	}); err != nil {
+		return nil, err
+	}
+	if err := protectHistoryOwners(ctx, paths, add); err != nil {
 		return nil, err
 	}
 	if err := protect("protection_schedule", func() error {
@@ -357,16 +383,15 @@ func loadProtection(ctx context.Context, paths Paths, candidates map[string]stri
 	}); err != nil {
 		return nil, err
 	}
-	if opts.IncludeTeam {
-		if err := protect("protection_team", func() error {
-			return protectTeamSessions(ctx, paths.Team, opts.Now, add)
-		}); err != nil {
-			return nil, err
-		}
+	// Omitting Team limits what may be deleted, not which owners are protected.
+	if err := protect("protection_team", func() error {
+		return protectTeamSessions(ctx, paths.Team, opts.Now, add)
+	}); err != nil {
+		return nil, err
 	}
-	if opts.FastCandidates {
+	if len(candidates) > 0 {
 		if err := protect("protection_recent", func() error {
-			return protectRecentActivity(ctx, paths, candidates, opts, cutoff, add)
+			return protectRecentActivity(ctx, paths, candidates, cutoff, add)
 		}); err != nil {
 			return nil, err
 		}
@@ -374,8 +399,8 @@ func loadProtection(ctx context.Context, paths Paths, candidates map[string]stri
 	return reasons, nil
 }
 
-func protectRecentActivity(ctx context.Context, paths Paths, candidates map[string]string, opts Options, cutoff time.Time, add func(string, string)) error {
-	cutoffText := cutoff.UTC().Format(time.RFC3339Nano)
+func protectRecentActivity(ctx context.Context, paths Paths, candidates map[string]string, cutoff time.Time, add func(string, string)) error {
+	cutoffText := cutoff.UTC().Format(time.RFC3339)
 	cutoffNano := cutoff.UnixNano()
 	if err := protectRecentSummaryIDs(ctx, paths, cutoff, add); err != nil {
 		return err
@@ -389,11 +414,16 @@ func protectRecentActivity(ctx context.Context, paths Paths, candidates map[stri
 		queries []string
 		unix    bool
 	}{
+		// Compare instants, not RFC3339 strings. Retain invalid clocks and
+		// conservatively keep the entire second containing the boundary.
+		{paths.History, []string{
+			recentTextQuery("session_messages", "session_id", "created_at"),
+		}, false},
 		{paths.Runtime, []string{
-			`SELECT session_id FROM session_events WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM session_tool_receipts WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM cache_requests WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM agent_control_mailbox_records WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
+			recentTextQuery("session_events", "session_id", "created_at"),
+			recentTextQuery("session_tool_receipts", "session_id", "created_at"),
+			recentTextQuery("cache_requests", "session_id", "created_at"),
+			recentTextQuery("agent_control_mailbox_records", "session_id", "created_at"),
 		}, false},
 		{paths.UsageAnalytics, []string{
 			`SELECT session_id FROM usage_requests WHERE started_at_unix_nano >= ? AND session_id IN (SELECT value FROM json_each(?))`,
@@ -406,34 +436,35 @@ func protectRecentActivity(ctx context.Context, paths Paths, candidates map[stri
 			`SELECT child_session_id FROM usage_routes WHERE recorded_at_unix_nano >= ? AND child_session_id IN (SELECT value FROM json_each(?))`,
 			`SELECT parent_session_id FROM usage_subagents WHERE COALESCE(NULLIF(completed_at_unix_nano, 0), started_at_unix_nano, 0) >= ? AND parent_session_id IN (SELECT value FROM json_each(?))`,
 			`SELECT child_session_id FROM usage_subagents WHERE COALESCE(NULLIF(completed_at_unix_nano, 0), started_at_unix_nano, 0) >= ? AND child_session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT child_session_id FROM usage_subagents WHERE COALESCE(NULLIF(completed_at_unix_nano, 0), started_at_unix_nano, 0) >= ? AND child_session_id IN (SELECT value FROM json_each(?))`,
 		}, true},
 		{paths.Artifacts, []string{
-			`SELECT session_id FROM artifacts WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM checkpoints WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM memory_entries WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
+			recentTextQuery("artifacts", "session_id", "created_at"),
+			recentTextQuery("checkpoints", "session_id", "created_at"),
+			recentTextQuery("memory_entries", "session_id", "created_at"),
 		}, false},
-		{paths.AgentControl, []string{
-			`SELECT session_id FROM agent_control_agent_wake_events WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT session_id FROM agent_control_global_mailbox_records WHERE created_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-		}, false},
+		{paths.Cells, []string{
+			`SELECT session_id FROM session_cells WHERE (created_at >= ? OR created_at IS NULL OR created_at <= 0) AND session_id IN (SELECT value FROM json_each(?))`,
+		}, true},
 		{paths.Background, []string{
-			`SELECT session_id FROM background_jobs WHERE COALESCE(NULLIF(finished_at, ''), NULLIF(started_at, ''), created_at) >= ? AND session_id IN (SELECT value FROM json_each(?))`,
+			recentTextQuery("background_jobs", "session_id", "COALESCE(NULLIF(finished_at,''),NULLIF(started_at,''),created_at)"),
+			`SELECT DISTINCT j.session_id FROM background_job_events e JOIN background_jobs j ON e.job_id=j.id
+			 WHERE (unixepoch(e.created_at) < unixepoch(?)) IS NOT TRUE AND j.session_id IN (SELECT value FROM json_each(?))`,
 		}, false},
 		{paths.Schedule, []string{
-			`SELECT session_id FROM schedule_tasks WHERE updated_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
-			`SELECT created_by_session_id FROM schedule_tasks WHERE updated_at >= ? AND created_by_session_id IN (SELECT value FROM json_each(?))`,
+			recentTextQuery("schedule_tasks", "session_id", "updated_at"),
+			recentTextQuery("schedule_tasks", "created_by_session_id", "updated_at"),
+			recentTextQuery("schedule_pending_messages", "session_id", "created_at"),
 		}, false},
 	}
-	if opts.IncludeTeam {
+	if paths.Team != "" {
 		stores = append(stores, struct {
 			path    string
 			queries []string
 			unix    bool
 		}{paths.Team, []string{
-			`SELECT session_id FROM team_run_workers WHERE updated_at >= ? AND session_id IN (SELECT value FROM json_each(?))`,
+			recentTextQuery("team_run_workers", "session_id", "updated_at"),
 			`SELECT json_extract(config_snapshot_json, '$.config.lead_session_id') FROM team_runs
-			 WHERE updated_at >= ? AND json_valid(config_snapshot_json)
+			 WHERE (unixepoch(updated_at) < unixepoch(?)) IS NOT TRUE AND json_valid(config_snapshot_json)
 			   AND json_extract(config_snapshot_json, '$.config.lead_session_id') IN (SELECT value FROM json_each(?))`,
 		}, false})
 	}
@@ -443,6 +474,11 @@ func protectRecentActivity(ctx context.Context, paths Paths, candidates map[stri
 		}
 	}
 	return nil
+}
+
+func recentTextQuery(table, id, clock string) string {
+	return fmt.Sprintf(`SELECT DISTINCT %[2]s FROM %[1]s WHERE (unixepoch(%[3]s) < unixepoch(?)) IS NOT TRUE
+		AND %[2]s IN (SELECT value FROM json_each(?))`, table, id, clock)
 }
 
 func protectRecentSummaryIDs(ctx context.Context, paths Paths, cutoff time.Time, add func(string, string)) error {
@@ -470,9 +506,6 @@ func protectRecentSummaryIDs(ctx context.Context, paths Paths, cutoff time.Time,
 			`SELECT session_id, MAX(created_at) FROM artifacts GROUP BY session_id`,
 			`SELECT session_id, MAX(created_at) FROM checkpoints GROUP BY session_id`,
 			`SELECT session_id, MAX(created_at) FROM memory_entries GROUP BY session_id`,
-		}, false},
-		{paths.AgentControl, []string{
-			`SELECT session_id, MAX(updated_at) FROM agent_control_agents GROUP BY session_id`,
 		}, false},
 		{paths.Background, []string{
 			`SELECT session_id, MAX(COALESCE(NULLIF(finished_at, ''), NULLIF(started_at, ''), created_at)) FROM background_jobs WHERE session_id IS NOT NULL AND session_id <> '' GROUP BY session_id`,
@@ -606,7 +639,7 @@ func protectRecentIDsWithQuery(ctx context.Context, db *sql.DB, query string, cu
 	return rows.Err()
 }
 
-func protectRuntimeSessions(ctx context.Context, path string, now time.Time, add func(string, string)) error {
+func protectRuntimeSessions(ctx context.Context, path string, now, cutoff time.Time, add func(string, string)) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -621,7 +654,9 @@ func protectRuntimeSessions(ctx context.Context, path string, now time.Time, add
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "session_runtime_state"); ok {
+	if ok, err := tableExists(ctx, db, "session_runtime_state"); err != nil {
+		return err
+	} else if ok {
 		rows, err := db.QueryContext(ctx, `SELECT session_id, status, updated_at FROM session_runtime_state`)
 		if err != nil {
 			return err
@@ -631,6 +666,9 @@ func protectRuntimeSessions(ctx context.Context, path string, now time.Time, add
 			if err := rows.Scan(&sessionID, &status, &updatedRaw); err != nil {
 				_ = rows.Close()
 				return err
+			}
+			if updated, valid := parseRuntimeTime(updatedRaw); !valid || !updated.Before(cutoff) {
+				add(sessionID, "runtime_recent_or_unknown")
 			}
 			switch strings.ToLower(strings.TrimSpace(status)) {
 			case "running", "waiting_approval", "waiting_input", "rewinding":
@@ -642,28 +680,31 @@ func protectRuntimeSessions(ctx context.Context, path string, now time.Time, add
 				}
 			}
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
 	}
-	if ok, _ := tableExists(ctx, db, "session_actor_leases"); ok {
-		rows, err := db.QueryContext(ctx, `SELECT session_id, expires_at FROM session_actor_leases`)
+	if ok, err := tableExists(ctx, db, "session_actor_leases"); err != nil {
+		return err
+	} else if ok {
+		rows, err := db.QueryContext(ctx, `SELECT session_id, COALESCE(expires_at,''), COALESCE(heartbeat_at,'') FROM session_actor_leases`)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var sessionID, expiresRaw string
-			if err := rows.Scan(&sessionID, &expiresRaw); err != nil {
+			var sessionID, expiresRaw, heartbeat string
+			if err := rows.Scan(&sessionID, &expiresRaw, &heartbeat); err != nil {
 				_ = rows.Close()
 				return err
 			}
-			if expires, ok := parseRuntimeTime(expiresRaw); ok && expires.After(now) {
+			if expires, ok := parseRuntimeTime(expiresRaw); !ok || expires.After(now) {
 				add(sessionID, "runtime_lease")
 			}
+			if seen, ok := parseRuntimeTime(heartbeat); !ok || !seen.Before(cutoff) {
+				add(sessionID, "lease_heartbeat_recent_or_unknown")
+			}
 		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
+		return rows.Err()
 	}
 	return nil
 }
@@ -683,10 +724,10 @@ func protectBackgroundSessions(ctx context.Context, path string, candidates map[
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "background_jobs"); !ok {
-		return nil
+	if ok, err := tableExists(ctx, db, "background_jobs"); err != nil || !ok {
+		return err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT session_id, status FROM background_jobs`)
+	rows, err := db.QueryContext(ctx, `SELECT session_id, status FROM background_jobs WHERE session_id IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -716,7 +757,7 @@ func isTerminalBackgroundStatus(status string) bool {
 	}
 }
 
-func protectAgentControlSessions(ctx context.Context, path string, add func(string, string)) error {
+func protectAgentControlSessions(ctx context.Context, path string, cutoff time.Time, add func(string, string)) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -731,13 +772,16 @@ func protectAgentControlSessions(ctx context.Context, path string, add func(stri
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "agent_control_agents"); !ok {
-		return nil
+	if err := protectAgentActivity(ctx, db, cutoff, add); err != nil {
+		return err
+	}
+	if ok, err := tableExists(ctx, db, "agent_control_agents"); err != nil || !ok {
+		return err
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT session_id, COALESCE(parent_session_id, ''), COALESCE(root_session_id, '')
+		SELECT COALESCE(session_id, ''), COALESCE(parent_session_id, ''), COALESCE(root_session_id, '')
 		FROM agent_control_agents
-		WHERE status = 'active' AND closed_at IS NULL
+		WHERE lower(trim(status)) = 'active' AND COALESCE(closed_at, '') = ''
 	`)
 	if err != nil {
 		return err
@@ -770,8 +814,8 @@ func protectScheduleSessions(ctx context.Context, path string, now time.Time, ad
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "schedule_tasks"); !ok {
-		return nil
+	if ok, err := tableExists(ctx, db, "schedule_tasks"); err != nil || !ok {
+		return err
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT COALESCE(session_id, ''), COALESCE(created_by_session_id, ''), status,
@@ -815,7 +859,9 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if ok, _ := tableExists(ctx, db, "team_runs"); ok {
+	if ok, err := tableExists(ctx, db, "team_runs"); err != nil {
+		return err
+	} else if ok {
 		rows, err := db.QueryContext(ctx, `
 			SELECT json_extract(config_snapshot_json, '$.config.lead_session_id'), status
 			FROM team_runs
@@ -835,11 +881,13 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 				add(sessionID, "team_active")
 			}
 		}
-		if err := rows.Close(); err != nil {
+		if err := rows.Err(); err != nil {
 			return err
 		}
 	}
-	if ok, _ := tableExists(ctx, db, "team_run_owner_leases"); ok {
+	if ok, err := tableExists(ctx, db, "team_run_owner_leases"); err != nil {
+		return err
+	} else if ok {
 		rows, err := db.QueryContext(ctx, `
 			SELECT json_extract(t.config_snapshot_json, '$.config.lead_session_id'), l.lease_until
 			FROM team_run_owner_leases l
@@ -856,7 +904,7 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 			if err := rows.Scan(&sessionID, &leaseRaw); err != nil {
 				return err
 			}
-			if lease, ok := parseRuntimeTime(leaseRaw); ok && lease.After(now) {
+			if lease, ok := parseRuntimeTime(leaseRaw); !ok || lease.After(now) {
 				add(sessionID, "team_orchestrator_lease")
 			}
 		}
@@ -864,7 +912,9 @@ func protectTeamSessions(ctx context.Context, path string, now time.Time, add fu
 			return err
 		}
 	}
-	if ok, _ := tableExists(ctx, db, "team_run_workers"); ok {
+	if ok, err := tableExists(ctx, db, "team_run_workers"); err != nil {
+		return err
+	} else if ok {
 		rows, err := db.QueryContext(ctx, `SELECT session_id, state FROM team_run_workers WHERE session_id IS NOT NULL AND session_id <> ''`)
 		if err != nil {
 			return err

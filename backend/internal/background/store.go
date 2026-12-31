@@ -1121,12 +1121,8 @@ func (s *SQLiteStore) init(ctx context.Context) error {
     `); err != nil {
 		return fmt.Errorf("create background_job_events table: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `
-        CREATE INDEX IF NOT EXISTS idx_background_job_events_job_seq
-        ON background_job_events(job_id, seq)
-    `); err != nil {
-		return fmt.Errorf("create background_job_events index: %w", err)
-	}
+	// UNIQUE(job_id, seq) already supplies the range index for ListEvents.
+	// Do not build a second copy or drop existing indexes during startup.
 	if _, err := s.db.ExecContext(ctx, `
         CREATE TABLE IF NOT EXISTS runtime_instances (
             instance_id TEXT PRIMARY KEY,

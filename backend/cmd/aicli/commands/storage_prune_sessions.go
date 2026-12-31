@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -16,8 +17,6 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionpurge"
-	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
-	"github.com/wwsheng009/ai-agent-runtime/internal/usageanalytics"
 )
 
 const storagePruneSessionsDefaultTimeout = 30 * time.Minute
@@ -48,21 +47,21 @@ func newStoragePruneSessionsCommand() *cobra.Command {
 		Long: `按会话最后活动时间，跨 history/runtime/analytics/artifacts/agent-control/
 background/schedule 清理过期会话。默认只预演，必须显式加 --apply 才删除。
 
-已经验证过删除语义且不需要预演时，可以直接执行：
-  aicli storage prune-sessions --older-than 7d --apply --fast --compact-after --json
---fast 不做 orphan 全表扫描和逐表预计行数统计；--compact-after 在删除成功后
-紧接着 VACUUM 回收空间，避免为同一批数据再次启动命令并重新扫描。
+Windows 离线维护：先等使用相关库的进程正常退出，再预演：
+  aicli storage prune-sessions --older-than 7d --include-team --require-exclusive --json
+核对目标、保护原因和预计行数后，使用相同参数追加 --apply。执行会重新扫描，
+不读取上次预演的清单。--fast 跳过孤儿会话扫描，不适用于完整清理。
 
 保护规则（候选会话满足任一即跳过）：
-  - runtime 状态 running / waiting_approval / waiting_input / rewinding
-  - 未过期的 session_actor_leases
+  - 近期活动、时间不明的运行状态，或最近 24 小时内的忙碌状态
+  - 未过期的 session_actor_leases 或近期心跳
   - 未终结的 background job
   - status=active 的 agent-control agent（并保护其父/根会话）
   - active/paused 的 schedule task（并保护创建者会话）
-  - 可选：active team（--include-team 时）
+  - 活跃 Team、拆分租约/注册/邮箱、其他 Profile 的归属和未完成清退
 
-默认清理范围不包含 team store；使用 --include-team 显式纳入。
-删除完成后，建议运行 aicli storage compact --target all --require-exclusive 回收文件页。`,
+默认不删除 team store 的记录；使用 --include-team 显式纳入。
+删除后空闲页可在原库复用，不自动压缩。`,
 		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			olderThan, err := parsePruneSessionsAge(stringFlag(cmd, "older-than"))
@@ -98,7 +97,7 @@ background/schedule 清理过期会话。默认只预演，必须显式加 --app
 	cmd.Flags().Bool("compact-skip-integrity-check", false, "离线压缩时跳过 quick_check；仅 compact-after 生效")
 	cmd.Flags().Bool("include-orphans", true, "包含 history 已不存在、但其它库仍有的 orphan 会话")
 	cmd.Flags().Bool("include-team", false, "纳入 team store（teams/teammates 及团队历史）")
-	cmd.Flags().Bool("require-exclusive", false, "Windows 句柄级独占探测；任一库被其它进程打开时立即失败")
+	cmd.Flags().Bool("require-exclusive", false, "预演也做 Windows 句柄级独占探测；Windows 上执行删除时强制探测")
 	cmd.Flags().Int("timeout", int(storagePruneSessionsDefaultTimeout/time.Second), "总超时（秒）")
 	cmd.Flags().Bool("json", false, "以 JSON 输出")
 	return cmd
@@ -166,23 +165,14 @@ func runStoragePruneSessions(opts storagePruneSessionsOptions) int {
 		}
 		paths = resolved
 	}
-	if opts.requireExclusive {
-		for _, path := range []string{paths.History, paths.Cells, paths.Runtime, paths.UsageAnalytics, paths.Artifacts, paths.AgentControl, paths.Background, paths.Schedule, paths.Team} {
-			if strings.TrimSpace(path) == "" {
-				continue
-			}
-			if _, err := os.Stat(path); err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				fmt.Fprintf(opts.errOut, "读取库文件失败：%v\n", err)
-				return statsExitDeterministic
-			}
-			if err := storageExclusiveProbe(path); err != nil {
-				fmt.Fprintf(opts.errOut, "库仍被占用或无法探测：%s：%v\n", path, err)
-				return statsExitDeterministic
-			}
+	var beforeWrite func() error
+	if opts.requireExclusive || (opts.apply && runtime.GOOS == "windows") {
+		probe := storagePruneProbe(paths.DatabasePaths())
+		if err := probe(); err != nil {
+			fmt.Fprintln(opts.errOut, err)
+			return statsExitDeterministic
 		}
+		beforeWrite = probe
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
@@ -193,6 +183,7 @@ func runStoragePruneSessions(opts storagePruneSessionsOptions) int {
 		IncludeTeam:    opts.includeTeam,
 		DryRun:         !opts.apply,
 		FastCandidates: opts.fast,
+		BeforeWrite:    beforeWrite,
 		Profile:        opts.profile,
 	})
 	var compactExit int
@@ -200,7 +191,7 @@ func runStoragePruneSessions(opts storagePruneSessionsOptions) int {
 		encoder := json.NewEncoder(opts.out)
 		encoder.SetIndent("", "  ")
 		var payload interface{} = report
-		if opts.compactAfter {
+		if opts.compactAfter && err == nil {
 			compactReports, exitCode := runStorageCompactCaptured(storageCompactOptions{
 				out:              io.Discard,
 				errOut:           opts.errOut,
@@ -265,25 +256,24 @@ func runStoragePruneSessions(opts storagePruneSessionsOptions) int {
 }
 
 func resolvePruneSessionsPaths() (sessionpurge.Paths, error) {
-	config, configFile := storageLoadRuntimeConfig()
-	resolved := sessionruntime.ResolvePaths(sessionruntime.ResolveOptions{
-		Config:     config,
-		ConfigFile: configFile,
-		Mode:       sessionruntime.ModeCLILocal,
-	})
-	paths := sessionpurge.Paths{
-		History:          storageHistoryStorePath(config, configFile, resolved),
-		Cells:            filepath.Join(resolved.SessionDir, "session_cells.sqlite"),
-		Runtime:          resolved.SessionRuntimeStorePath,
-		UsageAnalytics:   usageanalytics.DefaultDBPath(),
-		Artifacts:        resolved.ArtifactStorePath,
-		AgentControl:     resolved.AgentControlStorePath,
-		Background:       resolved.BackgroundStorePath,
-		BackgroundLogDir: resolved.BackgroundLogDir,
-		Team:             resolved.TeamStorePath,
+	cfg := agentconfig.GetGlobalConfig()
+	path := resolveGlobalRuntimeConfigPath(cfg)
+	var config *runtimecfg.RuntimeConfig
+	if path != "" {
+		loaded, file, err := loadCachedRuntimeConfig(path)
+		if err != nil || loaded == nil {
+			return sessionpurge.Paths{}, fmt.Errorf("无法加载 runtime 配置 %s，停止清理: %v", path, err)
+		}
+		config = loaded
+		if file != "" {
+			path = file
+		}
 	}
-	paths.Schedule = resolvePruneSessionsSchedulePath(config, configFile)
-	return paths, nil
+	roots, err := legacyProfileRoots(cfg)
+	if err != nil {
+		return sessionpurge.Paths{}, err
+	}
+	return pruneStorePaths(config, path, roots)
 }
 
 func resolvePruneSessionsSchedulePath(config *runtimecfg.RuntimeConfig, configFile string) string {

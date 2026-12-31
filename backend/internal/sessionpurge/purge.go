@@ -20,6 +20,20 @@ type Paths struct {
 	BackgroundLogDir string
 	Schedule         string
 	Team             string
+	// Additional stores are guards only. They may be shared by other profiles;
+	// never use them to discover new orphans or as cascade targets.
+	SessionLease       string
+	AgentRegistry      string
+	AgentMailbox       string
+	LegacyAgentControl string
+	ProfileHistories   []string
+}
+
+// DatabasePaths includes read-only guards in the CLI's exclusive preflight.
+func (p Paths) DatabasePaths() []string {
+	return append([]string{p.History, p.Cells, p.Runtime, p.UsageAnalytics, p.Artifacts,
+		p.AgentControl, p.Background, p.Schedule, p.Team, p.SessionLease,
+		p.AgentRegistry, p.AgentMailbox, p.LegacyAgentControl}, p.ProfileHistories...)
 }
 
 // Options 控制按龄会话清退。
@@ -38,6 +52,9 @@ type Options struct {
 	Now            time.Time
 	// ArtifactSessionRoot 是 session-artifacts 目录，默认取 history 库同目录。
 	ArtifactSessionRoot string
+	// BeforeWrite repeats the offline probe after the potentially long scan.
+	BeforeWrite     func() error
+	expectedHistory map[string]historySession
 }
 
 type TableResult struct {
@@ -72,6 +89,8 @@ type Report struct {
 	CandidateCount      int                `json:"candidate_count"`
 	CandidateSamples    []string           `json:"candidate_samples,omitempty"`
 	ProtectedSamples    []ProtectedSession `json:"protected_samples,omitempty"`
+	ProtectionCounts    map[string]int     `json:"protection_counts,omitempty"`
+	GuardPaths          []string           `json:"guard_paths,omitempty"`
 	Stores              []StoreResult      `json:"stores,omitempty"`
 	Warnings            []string           `json:"warnings,omitempty"`
 	DurationMS          int64              `json:"duration_ms"`
@@ -127,11 +146,11 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 	}
 	timer := &purgeTimer{enabled: opts.Profile, report: &report}
 	if !opts.DryRun {
-		report.Status = "pruned"
-		if root := artifactSessionRoot(paths.History, opts.ArtifactSessionRoot); root != "" {
-			if err := cleanupArtifactPurgeRetries(root, opts.Now, artifactPurgeRetryAge); err != nil {
-				report.Warnings = append(report.Warnings, "artifact retry cleanup failed: "+err.Error())
-			}
+		report.Status = "blocked"
+	}
+	for _, path := range append([]string{paths.SessionLease, paths.AgentRegistry, paths.AgentMailbox, paths.LegacyAgentControl}, paths.ProfileHistories...) {
+		if path != "" {
+			report.GuardPaths = append(report.GuardPaths, path)
 		}
 	}
 
@@ -143,10 +162,10 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 		return report, err
 	}
 	report.HistorySessions = len(history)
-	historyIDs := make(map[string]struct{}, len(history))
+	historyIDs := make(map[string]historySession, len(history))
 	candidates := make(map[string]string)
 	for _, session := range history {
-		historyIDs[session.ID] = struct{}{}
+		historyIDs[session.ID] = session
 		if !session.HasTime || !session.UpdatedAt.Before(cutoff) {
 			continue
 		}
@@ -185,10 +204,14 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 	}
 	finalIDs := make([]string, 0, len(candidates))
 	protectedSamples := make([]ProtectedSession, 0)
+	report.ProtectionCounts = make(map[string]int)
 	for sessionID := range candidates {
 		reasons := protection[sessionID]
 		if len(reasons) > 0 {
 			report.ProtectedCandidates++
+			for _, reason := range reasons {
+				report.ProtectionCounts[reason]++
+			}
 			if len(protectedSamples) < 50 {
 				protectedSamples = append(protectedSamples, ProtectedSession{
 					SessionID: sessionID,
@@ -209,6 +232,35 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 		report.CandidateSamples = append([]string(nil), finalIDs[:20]...)
 	} else {
 		report.CandidateSamples = append([]string(nil), finalIDs...)
+	}
+	if !opts.DryRun {
+		if opts.BeforeWrite != nil {
+			if err := opts.BeforeWrite(); err != nil {
+				report.Status = "blocked"
+				return report, err
+			}
+		}
+		if len(finalIDs) != 0 {
+			// Revalidate the fixed set, never add newly eligible sessions.
+			planned := make(map[string]string, len(finalIDs))
+			for _, id := range finalIDs {
+				planned[id] = candidates[id]
+			}
+			changed, err := loadProtection(ctx, paths, planned, opts, cutoff, nil)
+			if err != nil {
+				return report, err
+			}
+			if len(changed) != 0 {
+				return report, fmt.Errorf("session protection changed during scan; repeat dry-run")
+			}
+			opts.expectedHistory = historyIDs
+		}
+		report.Status = "pruned"
+		if root := artifactSessionRoot(paths.History, opts.ArtifactSessionRoot); root != "" {
+			if err := cleanupArtifactPurgeRetries(root, opts.Now, artifactPurgeRetryAge); err != nil {
+				report.Warnings = append(report.Warnings, "artifact retry cleanup failed: "+err.Error())
+			}
+		}
 	}
 	if len(finalIDs) == 0 {
 		report.DurationMS = time.Since(started).Milliseconds()
@@ -252,6 +304,9 @@ func Run(ctx context.Context, paths Paths, opts Options) (Report, error) {
 				storeOpts.SkipRowCounts = true
 			}
 			result, err = run.fn(ctx, run.path, finalIDs, storeOpts)
+			if err == nil && result.Status == "absent" && run.name == "history" {
+				return fmt.Errorf("missing history registry; cannot verify session ownership")
+			}
 			return err
 		}); err != nil {
 			result.Status = "failed"

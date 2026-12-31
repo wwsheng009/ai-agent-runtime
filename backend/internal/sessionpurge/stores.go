@@ -188,16 +188,41 @@ func purgeHistoryStore(ctx context.Context, path string, ids []string, opts Opti
 	var artifactDirs []string
 	root := artifactSessionRoot(path, opts.ArtifactSessionRoot)
 	result, err := withStore(ctx, path, opts, "history", func(r *purgeRunner) error {
-		if err := r.delete("session_messages", []string{"session_id"}, ids); err != nil {
+		// Re-read under BEGIN IMMEDIATE. A previously missing ID that now
+		// has an owner is just as unsafe as a changed generation or TTL.
+		if r.tx != nil && opts.expectedHistory != nil {
+			history, err := readHistory(ctx, r.tx)
+			if err != nil {
+				return err
+			}
+			current := make(map[string]historySession, len(history))
+			for _, session := range history {
+				current[session.ID] = session
+			}
+			fenced := make(map[string]bool)
+			if err := protectHistoryDB(ctx, r.tx, false, func(id, _ string) { fenced[id] = true }); err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if current[id] != opts.expectedHistory[id] || fenced[id] {
+					return fmt.Errorf("history ownership changed during scan; repeat dry-run")
+				}
+			}
+		}
+		// Drop the projection first so v10 need not re-inline messages about to be purged.
+		if err := r.delete("session_prompt_messages", []string{"session_id"}, ids); err != nil {
 			return err
 		}
-		if err := r.delete("session_prompt_messages", []string{"session_id"}, ids); err != nil {
+		if err := r.delete("session_messages", []string{"session_id"}, ids); err != nil {
 			return err
 		}
 		if err := r.delete("sessions", []string{"id"}, ids); err != nil {
 			return err
 		}
 		for _, sessionID := range ids {
+			if sessionID == "." || sessionID == ".." || strings.ContainsAny(sessionID, `/\`) {
+				continue
+			}
 			target := filepath.Join(root, sessionID)
 			if !pathWithin(root, target) {
 				continue
@@ -358,6 +383,9 @@ func purgeArtifactsStore(ctx context.Context, path string, ids []string, opts Op
 		if err != nil {
 			return err
 		}
+		if err := purgeArtifactIndex(r, ids); err != nil {
+			return err
+		}
 		if err := r.delete("artifacts", []string{"session_id"}, ids); err != nil {
 			return err
 		}
@@ -379,6 +407,51 @@ func purgeArtifactsStore(ctx context.Context, path string, ids []string, opts Op
 		}
 		return nil
 	}, nil)
+}
+
+func purgeArtifactIndex(r *purgeRunner, ids []string) error {
+	q := r.queryer()
+	external, err := hasColumn(r.ctx, q, "artifacts", "docid")
+	if err != nil {
+		return err
+	}
+	if external {
+		// v6 AFTER DELETE removes the exact postings. Never DELETE from an
+		// external-content FTS table directly as well.
+		var ready bool
+		err := q.QueryRowContext(r.ctx, `SELECT EXISTS(
+			SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='artifacts' AND name='artifacts_fts_ad'
+		) AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifacts_fts')`).Scan(&ready)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return fmt.Errorf("artifact external index or delete trigger missing")
+		}
+		return nil
+	}
+	if ok, err := r.hasTable("artifacts_fts"); err != nil || !ok {
+		return err
+	}
+	// v5 has independent, undated copies. Only remove copies whose artifact
+	// and session both match a row about to be deleted.
+	predicate, args, err := idSetPredicate([]string{"session_id"}, ids)
+	if err != nil {
+		return err
+	}
+	where := ` FROM artifacts_fts WHERE ` + predicate + ` AND EXISTS (
+		SELECT 1 FROM artifacts a WHERE a.id=artifacts_fts.id AND a.session_id=artifacts_fts.session_id)`
+	var rows int64
+	if r.dryRun {
+		err = q.QueryRowContext(r.ctx, "SELECT count(*)"+where, args...).Scan(&rows)
+	} else {
+		rows, err = execAffected(r.ctx, r.execer(), "DELETE"+where, args...)
+	}
+	if err != nil {
+		return fmt.Errorf("purge legacy artifact index: %w", err)
+	}
+	r.result.Tables = append(r.result.Tables, TableResult{Table: "artifacts_fts", Rows: rows})
+	return nil
 }
 
 func queryArtifactBlobIDs(r *purgeRunner, ids []string) ([]string, error) {
