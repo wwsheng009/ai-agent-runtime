@@ -67,7 +67,7 @@ export function ProviderPrivacyFields({ value, onChange, global = false }: Props
           size="sm"
           variant="secondary"
           onClick={() => onChange({
-            ...value, rules: [...rules, { kind: "literal", pattern: "", replacement: "" }],
+            ...value, rules: [...rules, { kind: "literal", pattern: "", replacement: "", enabled: true }],
           })}
         >
           {t("add")}
@@ -82,7 +82,16 @@ export function ProviderPrivacyFields({ value, onChange, global = false }: Props
       {rules.map((rule, i) => (
         <fieldset key={i} className="min-w-0 space-y-2 rounded-card border border-border p-3">
           <legend className="px-1 text-xs text-muted-foreground">{t("number", { number: String(i + 1) })}</legend>
-          <div className="grid items-start gap-3 md:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1fr)]">
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <CheckboxInput
+              checked={rule.enabled !== false}
+              onChange={(event) => update(i, { enabled: event.target.checked })}
+            />
+            {t("enabled")}
+          </label>
+          <div
+            className={"grid items-start gap-3 md:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1fr)]" + (rule.enabled === false ? " opacity-60" : "")}
+          >
             <div className="grid gap-1 text-sm">
               {t("kind")}
               <Select
@@ -102,8 +111,8 @@ export function ProviderPrivacyFields({ value, onChange, global = false }: Props
                 <textarea
                   rows={2}
                   className={editorTextareaClassName + " min-w-0 resize-y font-mono"}
-                  aria-required={field === "pattern" || undefined}
-                  aria-invalid={field === "pattern" && rule.pattern === "" || undefined}
+                  aria-required={field === "pattern" && rule.enabled !== false || undefined}
+                  aria-invalid={field === "pattern" && rule.enabled !== false && rule.pattern === "" || undefined}
                   value={rule[field]}
                   placeholder={field === "pattern" ? t(rule.kind === "regex" ? "regexExample" : "example") : "[PRIVATE_1]"}
                   spellCheck={false}

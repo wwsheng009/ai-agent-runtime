@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 
 const modeKeys = {
   auto: "Auto", summary: "Summary", native: "Native",
-  deterministic: "Deterministic", handoff: "Handoff",
+  deterministic: "Deterministic", custom: "Custom", handoff: "Handoff",
 } as const;
 
 type CompactNotice = {

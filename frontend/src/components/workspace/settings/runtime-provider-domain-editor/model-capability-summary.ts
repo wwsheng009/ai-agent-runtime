@@ -17,6 +17,7 @@ export type ProviderModelDraftSummary = {
   autoCompactRoundLimit: number;
   autoCompactRoundMode: "turn" | "request";
   autoCompactMode: ProviderAutoCompactMode | "";
+  compactSessionStrategy: ProviderModelDraft["compactSessionStrategy"];
   autoCompactRatio: number;
   autoCompactTokenLimit: number;
   compactReasoningEffort: string;
@@ -52,6 +53,7 @@ export function summarizeProviderModelDraft(
     autoCompactRoundLimit: parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) ?? 0,
     autoCompactRoundMode: draft.autoCompactRoundMode || "turn",
     autoCompactMode: draft.autoCompactMode,
+    compactSessionStrategy: draft.compactSessionStrategy,
     supportsRemoteCompact: draft.supportsRemoteCompact,
     privacyEnabled: draft.privacyEnabled,
     replayReasoningContent: draft.replayReasoningContent,

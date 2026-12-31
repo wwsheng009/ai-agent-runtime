@@ -47,7 +47,11 @@ it("edits provider-local rules and switches between local and global rules", () 
     expect(saved.rules.map((r) => r.pattern)).toEqual([" 项目 X ", "EMP-[0-9]+"]);
     click(t("remove"));
     const toggles = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    expect(toggles).toHaveLength(1);
+    expect(toggles).toHaveLength(2);
+    act(() => toggles[1].click());
+    expect(saved.rules[0].enabled).toBe(false);
+    act(() => toggles[1].click());
+    expect(saved.rules[0].enabled).toBe(true);
     act(() => toggles[0].click());
     expect(saved.inherit_rules).toBe(true);
     expect(host.querySelector("fieldset")!.closest("[hidden]")).toBeTruthy();
@@ -56,7 +60,7 @@ it("edits provider-local rules and switches between local and global rules", () 
     expect(saved).toEqual({
       enabled: false,
       inherit_rules: false,
-      rules: [{ kind: "regex", pattern: "EMP-[0-9]+", replacement: "" }],
+      rules: [{ kind: "regex", pattern: "EMP-[0-9]+", replacement: "", enabled: true }],
     });
     expect(readPrivacy(null).inherit_rules).toBe(true);
   } finally {

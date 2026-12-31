@@ -46,6 +46,32 @@ function createDraft(overrides?: Partial<ProviderDraftInput>): ProviderDraftInpu
 }
 
 describe("runtime-provider-domain-editor", () => {
+  it("migrates old Codex handoffs once and validates the inherited session strategy", () => {
+    const [provider] = listRuntimeProviderSummaries({ providers: { items: { sample: {
+      protocol: "codex", model_capabilities: { chat: {
+        auto_compact_mode: "custom", auto_compact_prompt: "write", auto_compact_resume_prompt: "read",
+      } },
+    } } } });
+    const draft = createProviderDraftInput(provider, "sample");
+    const chat = draft.modelCapabilityDrafts.chat;
+    expect(chat.compactSessionMigrated).toBe(true);
+    expect(chat.compactSessionStrategy).toBe("new_session");
+    chat.compactSessionStrategy = "";
+    const saved = buildProviderRecordFromDraft(draft).record!;
+    expect(saved.compact_session_version).toBe(1);
+    expect(saved.model_capabilities).not.toHaveProperty("chat.compact_session_strategy");
+    const reloaded = createProviderDraftInput({ ...provider, raw: saved }, "sample");
+    expect(reloaded.modelCapabilityDrafts.chat.compactSessionStrategy).toBe("");
+    draft.modelCapabilityDrafts["*"] = { ...emptyProviderModelDraft(), compactSessionStrategy: "new_session" };
+    chat.autoCompactMode = "native";
+    expect(buildProviderRecordFromDraft(draft).error).toContain("chat");
+    chat.compactSessionStrategy = "codex";
+    expect(buildProviderRecordFromDraft(draft).record?.model_capabilities).toMatchObject({
+      chat: { compact_session_strategy: "codex", auto_compact_prompt: "write", auto_compact_resume_prompt: "read" },
+      "*": { compact_session_strategy: "new_session" },
+    });
+  });
+
   it("leaves the Codex title model unset even when Luna is available", () => {
     const luna = "gpt-5.6-luna";
     const [provider] = listRuntimeProviderSummaries({
@@ -246,6 +272,9 @@ describe("runtime-provider-domain-editor", () => {
           "deepseek-reasoner": {
             ...emptyProviderModelDraft(),
             reasoningModel: true,
+            autoCompactMode: "custom",
+            autoCompactPrompt: "  记录目标\n进度到 notes/next.md\n",
+            autoCompactResumePrompt: "读取 notes/next.md",
             reasoningEffortsText: "low, high",
             reasoningEffortBudgetsText: "high: 32768",
           },
@@ -266,10 +295,28 @@ describe("runtime-provider-domain-editor", () => {
       },
       "deepseek-reasoner": {
         reasoning_model: true,
+        auto_compact_mode: "custom",
+        auto_compact_prompt: "  记录目标\n进度到 notes/next.md\n",
+        auto_compact_resume_prompt: "读取 notes/next.md",
         reasoning_efforts: ["low", "high"],
         reasoning_effort_budgets: { high: 32768 },
       },
     });
+  });
+
+  it.each([[" ", "{{file}}"], ["write", " \n"]])("rejects incomplete custom handoff prompts", (prompt, resume) => {
+    const result = buildProviderRecordFromDraft(createDraft({
+      modelCapabilityDrafts: {
+        "deepseek-chat": {
+          ...emptyProviderModelDraft(),
+          autoCompactMode: "custom",
+          autoCompactPrompt: prompt,
+          autoCompactResumePrompt: resume,
+        },
+      },
+    }));
+    expect(result.record).toBeNull();
+    expect(result.error).toContain("deepseek-chat");
   });
 
   it.each(["-1", "2.5", "1e20"])("rejects invalid count threshold %s", (limit) => {

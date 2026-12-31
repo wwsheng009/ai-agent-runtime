@@ -29,6 +29,7 @@ import { ProviderModelDetailPanel } from "./provider-model-detail-panel";
 import { ModelListRow } from "./provider-model-list-row";
 
 type ProviderModelEditorProps = {
+  codex?: boolean;
   defaultModel?: string;
   disabled?: boolean;
   drafts: Record<string, ProviderModelDraft>;
@@ -47,6 +48,7 @@ type RemovedModelRecord = {
 };
 
 export function ProviderModelEditor({
+  codex = false,
   defaultModel = "",
   disabled = false,
   drafts,
@@ -377,6 +379,8 @@ export function ProviderModelEditor({
         <div>
           {activeModel ? (
             <ProviderModelDetailPanel
+              codex={codex}
+              wildcard={activeModel === "*" ? undefined : drafts["*"]?.compactSessionStrategy}
               draft={activeDraft ?? emptyProviderModelDraft()}
               model={activeModel}
               onChange={(draft) => handleDraftChange(activeModel, draft)}
@@ -417,7 +421,10 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
     draft.autoCompactTokenLimitText.trim() !== "" ||
     !!parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) ||
     draft.autoCompactRoundMode !== "" ||
-    draft.autoCompactMode.trim() !== ""
+    draft.autoCompactMode.trim() !== "" ||
+    Boolean(draft.compactSessionStrategy) ||
+    draft.autoCompactPrompt.trim() !== "" ||
+    draft.autoCompactResumePrompt.trim() !== ""
   );
 }
 

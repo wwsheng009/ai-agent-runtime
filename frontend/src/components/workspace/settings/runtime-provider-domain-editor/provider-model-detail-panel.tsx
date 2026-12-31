@@ -8,25 +8,16 @@
  *   * 未识别字段在草稿 extraFields 里原样保留。
  */
 
-import { useId } from "react";
 import { useTranslation } from "react-i18next";
-
-import type { TFunction } from "i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
-import { COMPACT_MODES, resolveCompactMode } from "@/types/runtime";
 
 import { ConfigFormField } from "../config-form-field";
 import { editorControlClassName } from "../editor-control-class";
-import {
-  effectiveProviderModelUserAgentMode,
-  extractCodexVersionFromUserAgent,
-  parseAutoCompactRoundLimit,
-  type ProviderModelDraft,
-  type ProviderModelUserAgentMode,
-  validateProviderModelUserAgent,
-} from "./model-capability-draft";
+import type { ProviderModelDraft } from "./model-capability-draft";
+import { ProviderModelCompactFields } from "./provider-model-compact-fields";
+import { ProviderModelTransportFields } from "./provider-model-transport-fields";
 import { ModelSearchField } from "./model-search-field";
 import { ProviderInlineReasoningSection } from "./provider-inline-reasoning-section";
 import {
@@ -36,12 +27,16 @@ import {
 import { CheckboxInput } from "@/components/ui/checkbox";
 
 type ProviderModelDetailPanelProps = {
+  codex?: boolean;
+  wildcard?: ProviderModelDraft["compactSessionStrategy"];
   draft: ProviderModelDraft;
   model: string;
   onChange: (draft: ProviderModelDraft) => void;
 };
 
 export function ProviderModelDetailPanel({
+  codex,
+  wildcard,
   draft,
   model,
   onChange,
@@ -50,43 +45,6 @@ export function ProviderModelDetailPanel({
 
   const update = (patch: Partial<ProviderModelDraft>) =>
     onChange({ ...draft, ...patch });
-  const roundHintId = useId();
-  const compactModeHintId = useId();
-  const roundMode = draft.autoCompactRoundMode || "turn";
-  const modeKeys = { "": "Inherit", auto: "Auto", summary: "Summary", native: "Native", deterministic: "Deterministic" } as const;
-  const compactModeOptions = (["", ...COMPACT_MODES] as const).map((value) => ({
-    value,
-    label: t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}`),
-    description: value === "native" && draft.supportsRemoteCompact === false
-      ? t("editor.providers.models.editor.fields.nativeDisabledHint")
-      : t(`editor.providers.models.editor.fields.autoCompactMode${modeKeys[value]}Description`),
-  }));
-  const userAgentMode = effectiveProviderModelUserAgentMode(draft);
-  const userAgentError = userAgentValidationMessage(
-    validateProviderModelUserAgent(draft),
-    t,
-  );
-
-  function handleUserAgentModeChange(value: string) {
-    const mode = value as Exclude<ProviderModelUserAgentMode, "">;
-    if (mode === "codex") {
-      const version =
-        userAgentMode === "custom"
-          ? extractCodexVersionFromUserAgent(draft.userAgent)
-          : draft.codexVersion.trim();
-      update({
-        userAgentMode: "codex",
-        userAgent: "",
-        codexVersion: version,
-      });
-      return;
-    }
-    update({
-      userAgentMode: mode,
-      userAgent: "",
-      codexVersion: "",
-    });
-  }
 
   return (
     <div className="max-h-[30rem] overflow-y-auto rounded-card border border-border bg-surface-softer">
@@ -110,148 +68,7 @@ export function ProviderModelDetailPanel({
           <SectionTitle
             text={t("editor.providers.models.editor.sections.transport")}
           />
-          <div className="grid gap-2 md:grid-cols-2">
-            <ConfigFormField
-              label={t("editor.providers.models.editor.fields.userAgentMode")}
-              description={t(
-                "editor.providers.models.editor.fields.userAgentModeHint",
-              )}
-            >
-              <Select
-                ariaLabel={t(
-                  "editor.providers.models.editor.fields.userAgentMode",
-                )}
-                value={userAgentMode}
-                onChange={handleUserAgentModeChange}
-                options={[
-                  {
-                    value: "inherit",
-                    label: t(
-                      "editor.providers.models.editor.fields.userAgentModeInherit",
-                    ),
-                  },
-                  {
-                    value: "codex",
-                    label: t(
-                      "editor.providers.models.editor.fields.userAgentModeCodex",
-                    ),
-                  },
-                  {
-                    value: "custom",
-                    label: t(
-                      "editor.providers.models.editor.fields.userAgentModeCustom",
-                    ),
-                  },
-                ]}
-                className="w-full"
-                triggerClassName={editorControlClassName}
-                optionClassName="text-sm"
-              />
-            </ConfigFormField>
-            {userAgentMode === "codex" ? (
-              <>
-                <ConfigFormField
-                  label={t("editor.providers.models.editor.fields.codexVersion")}
-                  description={t(
-                    "editor.providers.models.editor.fields.codexVersionHint",
-                  )}
-                  error={userAgentError}
-                >
-                  <input
-                    className={editorControlClassName}
-                    value={draft.codexVersion}
-                    onChange={(event) =>
-                      update({
-                        userAgentMode: "codex",
-                        userAgent: "",
-                        codexVersion: event.target.value,
-                      })
-                    }
-                    placeholder={t(
-                      "editor.providers.models.editor.fields.codexVersionPlaceholder",
-                    )}
-                    spellCheck={false}
-                  />
-                </ConfigFormField>
-                <p
-                  className="self-end pb-3 text-xs text-muted-foreground"
-                  aria-live="polite"
-                >
-                  {t("editor.providers.models.editor.fields.codexExample", {
-                    version:
-                      draft.codexVersion.trim() ||
-                      t(
-                        "editor.providers.models.editor.fields.codexVersionPlaceholder",
-                      ),
-                  })}
-                </p>
-              </>
-            ) : userAgentMode === "custom" ? (
-              <ConfigFormField
-                label={t("editor.providers.models.editor.fields.customUserAgent")}
-                description={t(
-                  "editor.providers.models.editor.fields.customUserAgentHint",
-                )}
-                error={userAgentError}
-              >
-                <input
-                  className={editorControlClassName}
-                  value={draft.userAgent}
-                  onChange={(event) =>
-                    update({
-                      userAgentMode: "custom",
-                      userAgent: event.target.value,
-                      codexVersion: "",
-                    })
-                  }
-                  placeholder={t(
-                    "editor.providers.models.editor.fields.customUserAgentPlaceholder",
-                  )}
-                  spellCheck={false}
-                />
-              </ConfigFormField>
-            ) : null}
-            <ConfigFormField
-              label={t("editor.providers.privacy.title")}
-              description={t("editor.providers.privacy.overrideHint")}
-            >
-              <Select
-                ariaLabel={t("editor.providers.privacy.title")}
-                className="w-full"
-                triggerClassName={editorControlClassName}
-                value={String(draft.privacyEnabled ?? "")}
-                onChange={(value) => update({
-                  privacyEnabled: value === "" ? null : value === "true",
-                })}
-                options={[
-                  { value: "", label: t("editor.providers.privacy.inherit") },
-                  { value: "true", label: t("editor.providers.privacy.on") },
-                  { value: "false", label: t("editor.providers.privacy.off") },
-                ]}
-              />
-            </ConfigFormField>
-            <ConfigFormField
-              label={t("editor.providers.models.editor.fields.preferWebsockets")}
-              description={t(
-                "editor.providers.models.editor.fields.preferWebsocketsHint",
-              )}
-            >
-              <Select
-                ariaLabel={t("editor.providers.models.editor.fields.preferWebsockets")}
-                className="w-full"
-                triggerClassName={editorControlClassName}
-                value={String(draft.preferWebsockets ?? "")}
-                onChange={(value) => update({
-                  preferWebsockets: value === "" ? null : value === "true",
-                })}
-                options={[
-                  { value: "", label: t("editor.providers.models.editor.fields.preferWebsocketsUnset") },
-                  { value: "true", label: t("editor.providers.models.editor.fields.preferWebsocketsToggle") },
-                  { value: "false", label: t("editor.providers.models.editor.fields.preferWebsocketsHttp") },
-                ]}
-              />
-            </ConfigFormField>
-          </div>
+          <ProviderModelTransportFields draft={draft} onChange={update} />
         </section>
 
         <section className="space-y-2">
@@ -435,143 +252,7 @@ export function ProviderModelDetailPanel({
 
         <section className="space-y-2">
           <SectionTitle text={t("editor.providers.models.editor.sections.compact")} />
-          <div className="grid gap-2 md:grid-cols-2">
-            <ConfigFormField
-              label={t(
-                "editor.providers.models.editor.fields.autoCompactRatio",
-              )}
-              description={t(
-                "editor.providers.models.editor.fields.autoCompactRatioHint",
-              )}
-            >
-              <input
-                type="number"
-                min={0}
-                step="any"
-                className={editorControlClassName}
-                value={draft.autoCompactRatioText}
-                onChange={(event) =>
-                  update({ autoCompactRatioText: event.target.value })
-                }
-                placeholder="0.75"
-              />
-            </ConfigFormField>
-            <ConfigFormField
-              label={t(
-                "editor.providers.models.editor.fields.autoCompactTokenLimit",
-              )}
-              description={t(
-                "editor.providers.models.editor.fields.autoCompactTokenLimitHint",
-              )}
-            >
-              <input
-                type="number"
-                min={0}
-                className={editorControlClassName}
-                value={draft.autoCompactTokenLimitText}
-                onChange={(event) =>
-                  update({ autoCompactTokenLimitText: event.target.value })
-                }
-                placeholder="200000"
-              />
-            </ConfigFormField>
-            <ConfigFormField
-              label={t("editor.providers.models.editor.fields.autoCompactRoundMode")}
-              description={t("editor.providers.models.editor.fields.autoCompactRoundModeHint")}
-            >
-              <Select
-                ariaLabel={t("editor.providers.models.editor.fields.autoCompactRoundMode")}
-                ariaDescribedBy={roundHintId}
-                value={roundMode}
-                onChange={(value) =>
-                  update({ autoCompactRoundMode: value === "request" ? "request" : "turn" })
-                }
-                options={[
-                  { value: "turn", label: t("editor.providers.models.editor.fields.autoCompactRoundTurn") },
-                  { value: "request", label: t("editor.providers.models.editor.fields.autoCompactRoundRequest") },
-                ]}
-                className="w-full"
-                triggerClassName={editorControlClassName}
-                optionClassName="text-sm"
-              />
-            </ConfigFormField>
-            <ConfigFormField
-              label={t("editor.providers.models.editor.fields.autoCompactRoundLimit")}
-              description={t("editor.providers.models.editor.fields.autoCompactRoundLimitHint")}
-              error={
-                parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) === null
-                  ? t("editor.providers.models.editor.fields.autoCompactRoundLimitInvalid")
-                  : undefined
-              }
-            >
-              <input
-                type="number"
-                min={0}
-                step={1}
-                aria-describedby={roundHintId}
-                className={editorControlClassName}
-                value={draft.autoCompactRoundLimitText}
-                onChange={(event) => update({ autoCompactRoundLimitText: event.target.value })}
-                placeholder="0"
-              />
-            </ConfigFormField>
-            <p id={roundHintId} className="text-xs leading-relaxed text-muted-foreground md:col-span-2">
-              {roundMode === "request"
-                ? t("editor.providers.models.editor.fields.autoCompactRoundRequestHint")
-                : t("editor.providers.models.editor.fields.autoCompactRoundTurnHint")}{" "}
-              {t("editor.providers.models.editor.fields.autoCompactRoundTriggerHint")}
-            </p>
-            <ConfigFormField
-              label={t("editor.providers.models.editor.fields.autoCompactMode")}
-              description={t(
-                "editor.providers.models.editor.fields.autoCompactModeHint",
-              )}
-            >
-              <div>
-                <Select
-                  ariaLabel={t("editor.providers.models.editor.fields.autoCompactMode")}
-                  ariaDescribedBy={compactModeHintId}
-                  value={draft.autoCompactMode}
-                  onChange={(value) =>
-                    update({ autoCompactMode: resolveCompactMode(value) })
-                  }
-                  options={compactModeOptions}
-                  className="w-full"
-                  triggerClassName={editorControlClassName}
-                  optionClassName="text-sm"
-                />
-                <p
-                  id={compactModeHintId}
-                  className="mt-1.5 text-xs leading-relaxed text-muted-foreground"
-                >
-                  {compactModeOptions.find((option) => option.value === draft.autoCompactMode)?.description}
-                </p>
-              </div>
-            </ConfigFormField>
-            <ConfigFormField
-              label={t(
-                "editor.providers.models.editor.fields.supportsRemoteCompact",
-              )}
-              description={t(
-                "editor.providers.models.editor.fields.supportsRemoteCompactHint",
-              )}
-            >
-              <Select
-                ariaLabel={t("editor.providers.models.editor.fields.supportsRemoteCompact")}
-                className="w-full"
-                triggerClassName={editorControlClassName}
-                value={String(draft.supportsRemoteCompact ?? "")}
-                onChange={(value) => update({
-                  supportsRemoteCompact: value === "" ? null : value === "true",
-                })}
-                options={[
-                  { value: "", label: t("editor.providers.models.editor.fields.autoCompactModeInherit") },
-                  { value: "true", label: t("editor.providers.models.editor.fields.nativeEnabled") },
-                  { value: "false", label: t("editor.providers.models.editor.fields.nativeDisabled") },
-                ]}
-              />
-            </ConfigFormField>
-          </div>
+          <ProviderModelCompactFields codex={codex} wildcard={wildcard} draft={draft} onChange={update} />
         </section>
 
         <section className="space-y-2">
@@ -621,24 +302,6 @@ export function ProviderModelDetailPanel({
       </div>
     </div>
   );
-}
-
-function userAgentValidationMessage(
-  error: ReturnType<typeof validateProviderModelUserAgent>,
-  t: TFunction<"runtimeConfig">,
-): string | undefined {
-  switch (error) {
-    case "codex_version_required":
-      return t("editor.providers.models.editor.fields.codexVersionRequired");
-    case "codex_version_invalid":
-      return t("editor.providers.models.editor.fields.codexVersionInvalid");
-    case "user_agent_required":
-      return t("editor.providers.models.editor.fields.userAgentRequired");
-    case "invalid_mode":
-      return t("editor.providers.models.editor.fields.userAgentModeInvalid");
-    default:
-      return undefined;
-  }
 }
 
 function SectionTitle({ text }: { text: string }) {

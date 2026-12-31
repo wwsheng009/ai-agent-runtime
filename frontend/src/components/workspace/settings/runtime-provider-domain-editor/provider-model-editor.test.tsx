@@ -24,20 +24,21 @@ const t = i18n.getFixedT(null, "runtimeConfig") as unknown as (
 ) => string;
 
 function Harness({
+  codex,
   defaultModel = "",
   drafts: initialDrafts = {},
   models: initialModels,
 }: {
+  codex?: boolean;
   defaultModel?: string;
   drafts?: Record<string, ProviderModelDraft>;
   models: string[];
 }) {
   const [models, setModels] = useState(initialModels);
-  const [drafts, setDrafts] = useState<Record<string, ProviderModelDraft>>(
-    initialDrafts,
-  );
+  const [drafts, setDrafts] = useState(initialDrafts);
   return (
     <ProviderModelEditor
+      codex={codex}
       defaultModel={defaultModel}
       drafts={drafts}
       models={models}
@@ -67,9 +68,9 @@ function findModelRow(container: HTMLElement, model: string) {
   ).find((button) => (button.textContent ?? "").includes(model));
 }
 
-function setInputValue(input: HTMLInputElement, value: string) {
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
+    Object.getPrototypeOf(input),
     "value",
   )?.set;
   setter?.call(input, value);
@@ -85,9 +86,7 @@ describe("ProviderModelEditor", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    (
-      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
-    ).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   });
 
   afterEach(() => {
@@ -96,9 +95,23 @@ describe("ProviderModelEditor", () => {
     }
     container.remove();
     vi.unstubAllGlobals();
-    delete (
-      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
-    ).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  it("limits session selection to Codex and flags native incompatibility without changing the mode", async () => {
+    const drafts = providerModelDraftsFromRecord({ sample: { auto_compact_mode: "native" }, "*": { compact_session_strategy: "codex" } });
+    const fields = "editor.providers.models.editor.fields";
+    const selector = () => findButtonByAriaLabel(container, t(`${fields}.compactSession`));
+    act(() => root?.render(<Harness models={["sample"]} drafts={drafts} />));
+    await act(async () => { findModelRow(container, "sample")!.click(); });
+    expect(selector()).toBeUndefined();
+    act(() => root?.render(<Harness codex models={["sample"]} drafts={drafts} />));
+    expect(selector()?.textContent).toContain("*");
+    act(() => selector()!.click());
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((item) => item.textContent?.startsWith(t(`${fields}.compactSessionNew`)));
+    act(() => option!.click());
+    expect(container.textContent).toContain(t(`${fields}.compactSessionInvalid`));
+    expect(findButtonByAriaLabel(container, t(`${fields}.autoCompactMode`))?.textContent).toContain(t(`${fields}.autoCompactModeNative`));
   });
 
   it("ignores a late policy response after a focus refresh locks native search", async () => {
@@ -421,7 +434,26 @@ describe("ProviderModelEditor", () => {
     expect(findModelRow(container, "o3")?.textContent).toContain(
       t(`${key}.chipCompactModeNative`),
     );
+    chooseCompactMode(t(`${fields}.autoCompactModeCustom`));
+    expect(container.textContent).toContain(t(`${fields}.autoCompactPrompt`));
+    expect(container.textContent).toContain("{{file}}");
+    const prompts = () => ["autoCompactPromptExample", "autoCompactResumeExample"].map(
+      (key) => container.querySelector<HTMLTextAreaElement>(`textarea[placeholder="${t(`${fields}.${key}`)}"]`)!,
+    );
+    expect(prompts().map((field) => field.value)).toEqual([
+      t(`${fields}.autoCompactPromptExample`),
+      t(`${fields}.autoCompactResumeExample`),
+    ]);
+    expect(prompts()[0].value).toContain("write");
+    expect(prompts()[0].value).toContain("{{file}}");
+    expect(prompts()[1].value).toContain("{{file}}");
+    act(() => setInputValue(prompts()[0], "Write notes/next.md"));
+    act(() => setInputValue(prompts()[1], "Read notes/next.md"));
     chooseCompactMode(inheritMode);
+    chooseCompactMode(t(`${fields}.autoCompactModeCustom`));
+    expect(prompts().map((field) => field.value)).toEqual(["Write notes/next.md", "Read notes/next.md"]);
+    chooseCompactMode(inheritMode);
+    expect(container.textContent).not.toContain(t(`${fields}.autoCompactPrompt`));
     expect(compactMode().textContent).toBe(inheritMode);
     expect(findModelRow(container, "o3")?.textContent).not.toContain(
       t(`${key}.chipCompactModeNative`),

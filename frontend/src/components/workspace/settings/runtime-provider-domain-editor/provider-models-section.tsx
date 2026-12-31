@@ -142,6 +142,7 @@ export function ProviderModelsSection({
 
       <div className="mt-3">
         <ProviderModelEditor
+          codex={draft.protocol.trim().toLowerCase() === "codex"}
           defaultModel={draft.defaultModel.trim()}
           disabled={disabled}
           drafts={draft.modelCapabilityDrafts}

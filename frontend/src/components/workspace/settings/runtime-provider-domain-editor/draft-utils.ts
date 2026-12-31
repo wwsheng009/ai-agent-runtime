@@ -149,6 +149,7 @@ export function createProviderDraftInput(
     ),
     modelCapabilityDrafts: providerModelDraftsFromRecord(
       provider.raw.model_capabilities,
+      provider.protocol.trim().toLowerCase() === "codex" && !provider.raw.compact_session_version,
     ),
     modelMappingsJson: JSON.stringify(
       isConfigRecord(provider.raw.model_mappings) ? provider.raw.model_mappings : {},

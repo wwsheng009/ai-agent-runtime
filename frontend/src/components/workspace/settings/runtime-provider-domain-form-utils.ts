@@ -1,6 +1,6 @@
 import { i18n } from "@/i18n";
 import type { ProviderAccountCache } from "@/types/runtime";
-import type { PrivacyDraft } from "./runtime-provider-domain-editor/privacy-draft";
+import { serializePrivacyRules, type PrivacyDraft } from "./runtime-provider-domain-editor/privacy-draft";
 
 import {
   isConfigRecord,
@@ -97,10 +97,24 @@ export function buildProviderRecordFromDraft(
     draft.modelCapabilityDrafts,
   )) {
     const model = rawModel.trim();
+    const strategy = modelDraft.compactSessionStrategy || draft.modelCapabilityDrafts["*"]?.compactSessionStrategy;
+    if (strategy === "new_session" && modelDraft.autoCompactMode === "native") {
+      return {
+        error: `${model}: ${i18n.t("runtimeConfig:editor.providers.models.editor.fields.compactSessionInvalid")}`,
+        record: null,
+      };
+    }
     const userAgentError = validateProviderModelUserAgent(modelDraft);
     if (userAgentError) {
       return {
         error: `模型 ${model || rawModel} 的 User-Agent 配置无效（${userAgentError}）。`,
+        record: null,
+      };
+    }
+    if (modelDraft.autoCompactMode === "custom" &&
+      (!modelDraft.autoCompactPrompt.trim() || !modelDraft.autoCompactResumePrompt.trim())) {
+      return {
+        error: `${model || rawModel}: ${i18n.t("runtimeConfig:editor.providers.models.editor.fields.autoCompactCustomInvalid")}`,
         record: null,
       };
     }
@@ -112,7 +126,7 @@ export function buildProviderRecordFromDraft(
     }
   }
   if (draft.privacy.inherit_rules === false) {
-    const missing = draft.privacy.rules.findIndex((rule) => !rule.pattern);
+    const missing = draft.privacy.rules.findIndex((rule) => rule.enabled !== false && !rule.pattern);
     if (missing >= 0) {
       return {
         error: i18n.t("runtimeConfig:editor.providers.privacy.missing", { number: String(missing + 1) }),
@@ -124,13 +138,14 @@ export function buildProviderRecordFromDraft(
     draft.modelCapabilityDrafts,
   );
   const privacy = draft.privacy.inherit_rules === false
-    ? { inherit_rules: false, rules: draft.privacy.rules }
+    ? { inherit_rules: false, rules: serializePrivacyRules(draft.privacy.rules) }
     : undefined;
 
   return {
     error: null,
     record: {
       ...extraFields.record,
+      ...(draft.protocol.trim().toLowerCase() === "codex" ? { compact_session_version: 1 } : {}),
       enabled: draft.enabled,
       ...(!draft.sessionTitle.enabled || draft.sessionTitle.model.trim()
         ? { session_title: {

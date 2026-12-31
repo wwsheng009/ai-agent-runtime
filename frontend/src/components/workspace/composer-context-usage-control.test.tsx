@@ -236,7 +236,7 @@ describe("ComposerContextUsageControl", () => {
     const choose = (label: string) => {
       click(select);
       const options = Array.from(document.querySelectorAll('[role="option"]'));
-      expect(options).toHaveLength(5);
+      expect(options).toHaveLength(6);
       const item = options.find((option) => option.textContent?.startsWith(label))!;
       for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
         act(() => {
@@ -266,6 +266,13 @@ describe("ComposerContextUsageControl", () => {
       choose("模型摘要压缩");
       await run();
       expect(mockCompact).toHaveBeenLastCalledWith("session-1", { mode: "summary" });
+      mockCompact.mockResolvedValue({
+        result: null,
+        status: { ...compactStatus, mode: "custom", reason: "" },
+      });
+      choose("自定义文件交接");
+      await run();
+      expect(mockCompact).toHaveBeenLastCalledWith("session-1", { mode: "custom" });
       mockCompact.mockResolvedValue({
         result: null,
         handoffText: "current goal",

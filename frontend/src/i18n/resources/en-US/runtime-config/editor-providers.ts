@@ -47,7 +47,7 @@ export const enRuntimeConfigEditorProviders = {
     privacy: {
       globalHint: "Manage shared redaction rules. When the global switch is on, all providers are redacted by default.",
       globalEnable: "Global switch: redact all providers by default",
-      globalScope: "When off, only models explicitly switched on are redacted; model switches always take priority. Presets cover Bearer, skey, API keys and sk- tokens in messages. Request headers are unchanged.",
+      globalScope: "When off, only models explicitly switched on are redacted; model switches always take priority. Presets cover Bearer, skey, API keys, sk- tokens, auth/credential fields, private references and private- strings. Request headers are unchanged. Each rule can be enabled or disabled individually.",
       inheritRules: "Use global rules",
       inheritHint: "Selects the rule set only: checked uses the global Privacy & redaction rules; unchecked uses the local rules below. The global switch and per-model switch decide whether redaction is enabled.",
       restore: "Restore preset rules",
@@ -58,7 +58,8 @@ export const enRuntimeConfigEditorProviders = {
       scope: "Local rules apply only when not using global rules. Redacts outbound message text, including instructions, history, tool arguments and results. Local history keeps the original text. Enabled by default when the global switch is on; models can override.",
       rules: "Replacement rules",
       add: "Add rule",
-      hint: "Rules run in order. Replacement text is literal. Leave it blank to assign placeholders like [PRIVATE_1] consistently within each request. Rules are stored in plain text. Use patterns to avoid storing secrets.",
+      hint: "Each rule has its own enable switch; disabled rules are skipped and their pattern is not validated. Enabled rules run in order. Replacement text is literal. Leave it blank to assign placeholders like [PRIVATE_1] consistently within each request. Rules are stored in plain text. Use patterns to avoid storing secrets.",
+      enabled: "Enable this rule",
       empty: "No rules yet. Enabling redaction alone will leave messages unchanged.",
       number: "Rule {{number}}",
       kind: "Match type",
@@ -300,6 +301,7 @@ export const enRuntimeConfigEditorProviders = {
           chipCompactModeSummary: "model summary",
           chipCompactModeNative: "native protocol",
           chipCompactModeDeterministic: "local summary",
+          chipCompactModeCustom: "file handoff",
           chipRemoteCompactDisabled: "native compaction off",
           chipRemoteCompact: "supports native compaction",
          chipUserAgentCodex: "Codex UA",
@@ -397,6 +399,14 @@ export const enRuntimeConfigEditorProviders = {
           autoCompactRoundTriggerHint:
             "At the threshold, compaction runs before the next request. It recounts messages in the new window and resets the request count to zero without changing the upstream quota.",
           autoCompactMode: "Auto compact mode",
+          compactSession: "Session after compaction",
+          compactSessionHint: "Codex keeps the session and original questions that fit the budget by default. A new upstream session carries only the summary or file resume prompt and pending inputs, not previous turns or tool traces. Local history stays intact. Changes apply after the next successful compaction.",
+          compactSessionCodex: "Keep session (Codex)",
+          compactSessionNew: "New upstream session",
+          compactSessionDefault: "default",
+          compactSessionInherit: "Inherit: {{value}} ({{source}})",
+          compactSessionLegacy: "Legacy file handoff: the new-session preference will be persisted on save.",
+          compactSessionInvalid: "Native compaction cannot start a new session. Keep the session or choose a different compression mode.",
           autoCompactModeHint:
             "Choose how to compact context without changing when compaction starts.",
           autoCompactModeInherit: "Inherit / clear",
@@ -412,6 +422,14 @@ export const enRuntimeConfigEditorProviders = {
           autoCompactModeNativeDescription:
             "Try the provider’s native compaction protocol first. Use a model summary if it is unavailable.",
           autoCompactModeDeterministic: "Local summary",
+          autoCompactModeCustom: "Custom file handoff",
+          autoCompactModeCustomDescription:
+            "The model calls write to save the handoff. {{file}} supplies only the filename HANDOFF-*.md, not the directory. Use the same path in both prompts, e.g. ./tmp/{{file}} or notes/next.md.",
+          autoCompactPrompt: "Handoff prompt",
+          autoCompactPromptExample: "Use write to save this session's handoff to {{file}}. Briefly describe the goal, completed and remaining work, key considerations, and next steps.",
+          autoCompactResumePrompt: "Resume prompt",
+          autoCompactResumeExample: "Read {{file}} to review progress and continue the unfinished work.",
+          autoCompactCustomInvalid: "Enter both the handoff and resume prompts.",
           autoCompactModeDeterministicDescription:
             "Extract key points and replace context using local rules without requesting a model summary.",
           supportsRemoteCompact: "Native compaction endpoint",

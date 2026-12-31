@@ -110,6 +110,12 @@ export function ComposerContextUsageControl({
     setCompactOverride(null);
   }, [surface]);
 
+  // 主动关闭才回到用量环；外点关闭时保留用户刚选中的目标。
+  const closeAndRestoreFocus = useCallback(() => {
+    closePanel();
+    triggerRef.current?.focus({ preventScroll: true });
+  }, [closePanel]);
+
   const panelPositionFromTrigger = useCallback((): PopoverPosition | null => {
     const rect = triggerRef.current?.getBoundingClientRect();
     return rect ? resolvePopoverPosition(rect, PANEL_POSITION_OPTIONS) : null;
@@ -147,8 +153,7 @@ export function ComposerContextUsageControl({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
-        closePanel();
-        triggerRef.current?.focus();
+        closeAndRestoreFocus();
       }
     }
 
@@ -161,7 +166,7 @@ export function ComposerContextUsageControl({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [closePanel, open, panelPositionFromTrigger]);
+  }, [closeAndRestoreFocus, closePanel, open, panelPositionFromTrigger]);
 
   function togglePanel() {
     if (open) {
@@ -282,7 +287,7 @@ export function ComposerContextUsageControl({
               aria-label={t("composer.contextUsage.title")}
               data-testid="composer-context-usage-panel"
               style={{ position: "fixed", ...position }}
-              className="z-[160] flex flex-col gap-3 overflow-y-auto rounded-card-lg border border-border bg-surface-overlay shadow-[0_10px_24px_rgba(0,0,0,0.24)] p-3.5 text-sm"
+              className="z-[160] flex max-w-[var(--popover-available-width)] flex-col gap-3 overflow-y-auto rounded-card-lg border border-border bg-surface-overlay shadow-[0_10px_24px_rgba(0,0,0,0.24)] p-3.5 text-sm"
             >
               <div className="flex items-start justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
@@ -293,7 +298,7 @@ export function ComposerContextUsageControl({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 w-6 px-0"
+                    className="size-8 px-0 sm:size-6"
                     aria-label={t("composer.contextUsage.refresh")}
                     title={t("composer.contextUsage.refresh")}
                     disabled={loading || !normalizedSessionId}
@@ -304,10 +309,10 @@ export function ComposerContextUsageControl({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 w-6 px-0"
+                    className="size-8 px-0 sm:size-6"
                     aria-label={t("composer.contextUsage.close")}
                     title={t("composer.contextUsage.close")}
-                    onClick={closePanel}
+                    onClick={closeAndRestoreFocus}
                   >
                     <XIcon size={12} />
                   </Button>

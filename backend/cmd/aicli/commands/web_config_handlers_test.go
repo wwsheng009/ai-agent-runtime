@@ -732,6 +732,63 @@ func TestHandleChatWebAPIConfigProviders_RejectsInvalidCodexWebSocket(t *testing
 	}
 }
 
+func TestWebCompactSessionStrategy(t *testing.T) {
+	path := withWebConfigTestSession(t, `providers:
+  items:
+    test:
+      protocol: codex
+      enabled: true
+      supported_models: [sample]
+      model_capabilities:
+        '*': {compact_session_strategy: new_session}
+`)
+	save := func(patch map[string]any, want, source string) {
+		t.Helper()
+		rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+			"name": "test", "model_capabilities": map[string]any{"sample": patch},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save: %d", rec.Code)
+		}
+		rec = httptest.NewRecorder()
+		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, "/web/api/config", nil))
+		provider := configProviderByName(t, decodeConfigSnapshot(t, rec.Body.String()), "test")
+		for _, model := range provider.Models {
+			if model.Name == "sample" && model.CompactSessionSource == source && model.EffectiveCompactSessionStrategy == want {
+				return
+			}
+		}
+		t.Fatalf("expected %s from %s", want, source)
+	}
+	save(map[string]any{"compact_session_strategy": "codex"}, "codex", "model")
+	save(map[string]any{"auto_compact_mode": "summary"}, "codex", "model")
+	save(map[string]any{"compact_session_strategy": ""}, "new_session", "wildcard")
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(data), "compact_session_strategy:") != 1 {
+		t.Fatal("explicit strategy was not removed")
+	}
+}
+
+func TestWebCustomHandoffModelSettings(t *testing.T) {
+	withWebConfigTestSession(t, webConfigTestYAML)
+	patch := map[string]any{"auto_compact_mode": "custom", "auto_compact_prompt": "  记录目标\n进度到 notes/next.md\n", "auto_compact_resume_prompt": "读取 notes/next.md"}
+	rec := postConfigJSON(t, HandleChatWebAPIConfigProviders, map[string]any{
+		"name": "alpha", "model_capabilities": map[string]any{"gpt-4o": patch},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, "/web/api/config", nil))
+	snap := decodeConfigSnapshot(t, rec.Body.String())
+	for _, model := range configProviderByName(t, snap, "alpha").Models {
+		if model.Name == "gpt-4o" && model.AutoCompactMode == "custom" && model.AutoCompactPrompt == patch["auto_compact_prompt"] && model.AutoCompactResumePrompt == patch["auto_compact_resume_prompt"] {
+			return
+		}
+	}
+	t.Fatal("missing custom handoff settings on gpt-4o")
+}
+
 func TestHandleChatWebAPIConfigProviders_AutoCompactRoundMode(t *testing.T) {
 	path := withWebConfigTestSession(t, webConfigTestYAML)
 	saveAndCheck := func(patch map[string]any, wantMode string, wantLimit int) {

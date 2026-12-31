@@ -45,7 +45,7 @@ export const zhRuntimeConfigEditorProviders = {
     privacy: {
       globalHint: "管理全局脱敏规则；全局开关开启时默认对所有 Provider 生效。",
       globalEnable: "全局开关：默认对所有 Provider 启用脱敏",
-      globalScope: "关闭时仅显式开启的模型生效；模型开关始终优先。预置规则匹配消息中的 Bearer、skey、API Key 和 sk- 密钥，实际请求的认证头保持不变。",
+      globalScope: "关闭时仅显式开启的模型生效；模型开关始终优先。预置规则覆盖 Bearer、skey、API Key、sk-、认证头/凭据字段、私有引用与 private- 敏感串，实际请求的认证头保持不变。每条规则可单独启用或停用。",
       inheritRules: "继承全局规则",
       inheritHint: "仅决定规则来源：勾选后使用全局「隐私/脱敏」的规则，取消勾选则使用本地规则。是否启用由全局开关和模型开关决定。",
       restore: "恢复预置规则",
@@ -56,7 +56,8 @@ export const zhRuntimeConfigEditorProviders = {
       scope: "本地规则仅在未继承全局规则时生效。只处理发往模型的消息文本，包括系统指令、历史消息、工具参数和结果；本地历史保留原文。全局开启时默认生效，模型可单独开启或关闭。",
       rules: "替换规则",
       add: "添加规则",
-      hint: "规则按顺序执行，替换内容按原文写入。留空会自动生成 [PRIVATE_1] 等占位符，同一请求中相同内容共用编号。规则明文保存在配置中，建议用正则匹配敏感值。",
+      hint: "每条规则均可单独启用或停用；停用的规则不参与脱敏，也不校验匹配内容。启用的规则按顺序执行，替换内容按原文写入。留空会自动生成 [PRIVATE_1] 等占位符，同一请求中相同内容共用编号。规则明文保存在配置中，建议用正则匹配敏感值。",
+      enabled: "启用此规则",
       empty: "尚无规则。开启后也不会替换任何内容。",
       number: "规则 {{number}}",
       kind: "匹配方式",
@@ -291,6 +292,7 @@ export const zhRuntimeConfigEditorProviders = {
         chipCompactModeSummary: "模型摘要压缩",
         chipCompactModeNative: "原生协议压缩",
         chipCompactModeDeterministic: "本地规则摘要",
+        chipCompactModeCustom: "文件交接",
         chipRemoteCompactDisabled: "已关闭原生压缩",
         chipRemoteCompact: "支持原生协议压缩",
         chipUserAgentCodex: "Codex UA",
@@ -383,6 +385,14 @@ export const zhRuntimeConfigEditorProviders = {
           autoCompactRoundTriggerHint:
             "达到阈值后，在下一次请求前压缩。压缩成功后按新窗口重新计算消息数，请求次数归零，不影响上游配额。",
           autoCompactMode: "自动压缩模式",
+          compactSession: "压缩后会话",
+          compactSessionHint: "默认沿用 Codex 会话，在预算内保留原始问题。新建上游会话不重放已处理的问答和工具记录，只带摘要或文件续接提示及未处理输入。两种策略都保留本地记录，下次成功压缩后生效。",
+          compactSessionCodex: "沿用会话（Codex）",
+          compactSessionNew: "新建上游会话",
+          compactSessionDefault: "默认",
+          compactSessionInherit: "继承：{{value}}（{{source}}）",
+          compactSessionLegacy: "兼容旧版文件交接，首次保存时写入新会话策略。",
+          compactSessionInvalid: "原生压缩不能新建上游会话，请改用沿用会话或其他压缩模式。",
           autoCompactModeHint:
             "选择触发自动压缩后使用的方式，不影响触发阈值。",
           autoCompactModeInherit: "继承 / 清空",
@@ -398,6 +408,14 @@ export const zhRuntimeConfigEditorProviders = {
           autoCompactModeNativeDescription:
             "优先使用供应商的原生压缩协议，不可用时尝试模型摘要。",
           autoCompactModeDeterministic: "本地规则摘要",
+          autoCompactModeCustom: "自定义文件交接",
+          autoCompactModeCustomDescription:
+            "模型调用 write 写入交接文档。{{file}} 只替换为文件名 HANDOFF-*.md，不指定目录。请在两段提示词中使用同一路径，例如 ./tmp/{{file}} 或 notes/next.md。",
+          autoCompactPrompt: "交接提示词",
+          autoCompactPromptExample: "请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。",
+          autoCompactResumePrompt: "续接提示词",
+          autoCompactResumeExample: "阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。",
+          autoCompactCustomInvalid: "请填写交接提示词和续接提示词。",
           autoCompactModeDeterministicDescription:
             "根据已有历史提取要点并替换上下文，生成摘要时不请求模型。",
           supportsRemoteCompact: "原生压缩接口",

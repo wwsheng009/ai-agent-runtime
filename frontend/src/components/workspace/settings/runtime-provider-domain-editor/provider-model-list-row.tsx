@@ -174,6 +174,14 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
       label: t(compactModeChipKeys[summary.autoCompactMode]),
     });
   }
+  if (summary.compactSessionStrategy) {
+    chips.push({
+      key: "compact-session",
+      label: t(summary.compactSessionStrategy === "codex"
+        ? "editor.providers.models.editor.fields.compactSessionCodex"
+        : "editor.providers.models.editor.fields.compactSessionNew"),
+    });
+  }
   if (summary.supportsRemoteCompact !== null) {
     chips.push({
       key: "remote-compact",
@@ -259,4 +267,5 @@ const compactModeChipKeys = {
   summary: "editor.providers.models.editor.chipCompactModeSummary",
   native: "editor.providers.models.editor.chipCompactModeNative",
   deterministic: "editor.providers.models.editor.chipCompactModeDeterministic",
+  custom: "editor.providers.models.editor.chipCompactModeCustom",
 } as const;

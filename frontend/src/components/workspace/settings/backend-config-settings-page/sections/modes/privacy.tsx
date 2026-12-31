@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { getConfigValueAtPath, setConfigValueAtPath } from "../../../runtime-config-editor-utils";
-import { readPrivacy, type PrivacyDraft } from "../../../runtime-provider-domain-editor/privacy-draft";
+import { readPrivacy, serializePrivacyRules, type PrivacyDraft } from "../../../runtime-provider-domain-editor/privacy-draft";
 import { ProviderPrivacyFields } from "../../../runtime-provider-domain-editor/provider-privacy-fields";
 import type { ConfigEditorCore } from "../../use-config-core";
 
@@ -13,7 +13,10 @@ export function PrivacyModeSection({ core }: { core: ConfigEditorCore }) {
   const value = readPrivacy(getConfigValueAtPath(core.draftParsed, path) ?? defaults);
   function change(next: PrivacyDraft) {
     const { enabled, rules } = next;
-    core.setDraftParsed((current: unknown) => setConfigValueAtPath(current, path, { enabled, rules }));
+    core.setDraftParsed((current: unknown) => setConfigValueAtPath(current, path, {
+      enabled,
+      rules: serializePrivacyRules(rules),
+    }));
   }
 
   return (

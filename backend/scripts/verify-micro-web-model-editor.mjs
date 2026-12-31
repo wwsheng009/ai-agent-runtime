@@ -197,7 +197,7 @@ check("auto compact limit echoed", field("m-a", "auto_compact_token_limit").valu
 const modeSelect = field("m-a", "auto_compact_mode");
 check("compact mode includes local rules but not read-only handoff",
   modeSelect.tagName === "SELECT" && modeSelect.value === "native" &&
-  Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native|deterministic" &&
+  Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native|deterministic|custom" &&
   panel.textContent.includes("普通模型接口") && panel.textContent.includes("Codex 原生压缩协议"), modeSelect.outerHTML);
 editCompact("m-a", "auto_compact_mode", "summary");
 check("compact mode chip distinguishes summary from native capability",
@@ -255,7 +255,20 @@ check("inline reasoning unset for m-b",
   field("m-b", "inline_reasoning_mode").value);
 
 // ---- 3. 编辑上下文大小并保存 ----
-editCompact("m-c", "auto_compact_mode", "auto");
+editCompact("m-c", "auto_compact_mode", "custom");
+check("custom fields visible", !$("cfg-custom-handoff").hidden);
+check("both prompts start with editable defaults",
+  field("m-c", "auto_compact_prompt").value === "请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。" &&
+  field("m-c", "auto_compact_resume_prompt").value === "阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。");
+field("m-c", "auto_compact_prompt").value = "  交接目标\n验证结果写入 notes/next.md\n";
+field("m-c", "auto_compact_resume_prompt").value = "  ";
+field("m-a", "auto_compact_mode");
+check("custom fields hidden on other model", $("cfg-custom-handoff").hidden);
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+check("blank resume prompt blocks save", lastSaveBody === null && document.activeElement.dataset.field === "auto_compact_resume_prompt");
+field("m-c", "auto_compact_resume_prompt").value = "读取 notes/next.md 继续";
+editCompact("m-c", "auto_compact_mode", "summary");
+editCompact("m-c", "auto_compact_mode", "custom");
 editCompact("m-c", "auto_compact_round_mode", "request");
 editCompact("m-c", "auto_compact_round_limit", "2.5");
 field("m-a", "auto_compact_round_mode");
@@ -337,8 +350,10 @@ if (lastSaveBody) {
   check("preserved auto compact submitted",
     caps["m-a"].auto_compact_ratio === 0.85 && caps["m-a"].auto_compact_token_limit === 150000 &&
     caps["m-a"].auto_compact_mode === "summary" && caps["m-a"].supports_remote_compact === true, caps["m-a"]);
-  check("explicit auto and unset mode stay distinct",
-    caps["m-c"].auto_compact_mode === "auto" && caps["m-b"].auto_compact_mode === "", caps);
+  check("custom handoff prompts stay model scoped",
+    caps["m-c"].auto_compact_mode === "custom" && caps["m-b"].auto_compact_mode === "" &&
+    caps["m-c"].auto_compact_prompt === "  交接目标\n验证结果写入 notes/next.md\n" && caps["m-c"].auto_compact_resume_prompt === "读取 notes/next.md 继续" &&
+    !caps["m-a"].auto_compact_prompt && !caps["m-b"].auto_compact_resume_prompt, caps);
   check("request setting saved independently and untouched defaults stay empty",
     caps["m-a"].auto_compact_round_mode === "request" && caps["m-a"].auto_compact_round_limit === 8 &&
     caps["m-c"].auto_compact_round_mode === "request" && caps["m-c"].auto_compact_round_limit === 12 &&
@@ -647,17 +662,29 @@ async function submitWS() {
 mod.openProviderEditor("alpha");
 check("WS settings hidden for OpenAI", ws("ws").hidden && !lastSaveBody?.codex);
 check("non-Codex hides the provider compaction protocol", ws("compaction").hidden);
+check("non-Codex hides session strategy", !field("m-a", "compact_session_strategy"));
 $("cfg-provider-protocol").value = "codex";
 $("cfg-provider-protocol").dispatchEvent(new window.Event("input", { bubbles: true }));
+check("strategy inherits by default", field("m-a", "compact_session_strategy").value === "");
 const protocolVersion = ws("remote-compaction");
 check("Codex reveals default V1 and both explicit versions", !ws("compaction").hidden &&
   protocolVersion.value === "" && protocolVersion.selectedOptions[0].textContent.includes("V1") &&
   Array.from(protocolVersion.options, option => option.value).join("|") === "|v1|v2");
+editCompact("m-a", "auto_compact_mode", "native");
+editCompact("m-a", "compact_session_strategy", "new_session");
+lastSaveBody = null;
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+await flush();
+check("native cannot change sessions", !lastSaveBody && document.activeElement.dataset.field === "compact_session_strategy");
+editCompact("m-a", "auto_compact_mode", "summary");
+field("m-b", "auto_compact_mode");
+check("model switch keeps session strategy", field("m-a", "compact_session_strategy").value === "new_session");
 check("Codex protocol reveals WS defaults", !ws("ws").hidden &&
   ws("reuse").selectedOptions[0].textContent.includes("同一会话") &&
   ws("incremental").selectedOptions[0].textContent.includes("开启") &&
   ws("startup").selectedOptions[0].textContent.includes("预热"));
 check("inherited WS defaults not written", await submitWS() === undefined);
+check("session change submitted", lastSaveBody.model_capabilities["m-a"].compact_session_strategy === "new_session");
 
 async function reopenWS(codex) {
   Object.assign(snapshot.providers[0], { protocol: "codex", codex });

@@ -86,6 +86,7 @@ function selectProtocolFromPopup(value) {
   if (!input || !value) { return; }
   input.value = value;
   refreshCodexEditor();
+  refreshCompactSessionEditor();
   closeProtocolPopup();
   input.focus();
 }
@@ -439,6 +440,11 @@ function emptyModelDraft() {
     auto_compact_round_limit: 0,
     auto_compact_round_mode: "",
     auto_compact_mode: "",
+    compact_session_strategy: "",
+    compact_session_source: "",
+    effective_compact_session_strategy: "",
+    auto_compact_prompt: "",
+    auto_compact_resume_prompt: "",
     supports_remote_compact: null,
     // replay_reasoning_content 是三态：null=未声明（回退名称启发式）。
     replay_reasoning_content: null,
@@ -573,8 +579,32 @@ const compactModeOptions = [
   { value: "auto", label: "自动选择" },
   { value: "summary", label: "模型摘要压缩" },
   { value: "native", label: "原生协议压缩" },
-  { value: "deterministic", label: "本地规则摘要" }
+  { value: "deterministic", label: "本地规则摘要" },
+  { value: "custom", label: "自定义文件交接" }
 ];
+
+function usesFileHandoff(mode) {
+  return mode === "custom";
+}
+
+function isCompactSessionProvider() {
+  return configEl("cfg-provider-protocol").value.trim().toLowerCase() === "codex";
+}
+
+function refreshCompactSessionEditor() {
+  if (!cfgModelSelected) return;
+  collectModelDrafts();
+  renderModelEditorPanel();
+}
+
+function inheritedCompactSession(draft) {
+  if (draft !== cfgModelDraft["*"] && cfgModelDraft["*"]) return cfgModelDraft["*"].compact_session_strategy;
+  return draft.compact_session_source === "wildcard" ? draft.effective_compact_session_strategy : "";
+}
+
+function compactSessionLabel(value) {
+  return value === "new_session" ? "新建上游会话" : "沿用会话（Codex）";
+}
 
 function compactModeOption(value) {
   var mode = String(value || "").trim().toLowerCase();
@@ -589,8 +619,8 @@ function normalizeCompactRoundMode(value) {
 function compactRoundHint(mode) {
   var counting = mode === "request"
     ? "只统计本会话中该提供商和模型的成功对话请求，包括工具返回后发给模型的请求。不计工具调用本身、失败请求或摘要请求。此计数不代表上游配额。"
-    : "每次用户发起对话计一轮，工具调用不会增加轮次。";
-  return counting + "达到阈值后，在下一次请求前压缩。压缩成功后重置本地计数；本地计数重置不代表上游配额变化。";
+    : "统计当前请求中的 user 消息和已提交的助手消息。以 user 发送的上下文也计入，工具结果不计。";
+  return counting + "达到阈值后，在下一次请求前压缩。压缩成功后按新窗口重新计算消息数，请求次数归零，不影响上游配额。";
 }
 
 // 已保存 provider 快照中该模型的完整 capability → 草稿（未保存过返回 null）。
@@ -617,6 +647,11 @@ function providerModelDraft(provider, model) {
       draft.auto_compact_round_limit = Number(m.auto_compact_round_limit) || 0;
       draft.auto_compact_round_mode = normalizeCompactRoundMode(m.auto_compact_round_mode);
       draft.auto_compact_mode = compactModeOption(m.auto_compact_mode).value;
+      draft.compact_session_strategy = m.compact_session_strategy || "";
+      draft.compact_session_source = m.compact_session_source || "";
+      draft.effective_compact_session_strategy = m.effective_compact_session_strategy || "";
+      draft.auto_compact_prompt = m.auto_compact_prompt || "";
+      draft.auto_compact_resume_prompt = m.auto_compact_resume_prompt || "";
       draft.supports_remote_compact = m.supports_remote_compact ?? null;
       draft.replay_reasoning_content = (m.replay_reasoning_content === true || m.replay_reasoning_content === false)
         ? m.replay_reasoning_content
@@ -654,6 +689,8 @@ function modelDraftFromMetadata(meta) {
   draft.auto_compact_round_limit = Number(meta.auto_compact_round_limit) || 0;
   draft.auto_compact_round_mode = normalizeCompactRoundMode(meta.auto_compact_round_mode);
   draft.auto_compact_mode = compactModeOption(meta.auto_compact_mode).value;
+  draft.auto_compact_prompt = meta.auto_compact_prompt || "";
+  draft.auto_compact_resume_prompt = meta.auto_compact_resume_prompt || "";
   draft.supports_remote_compact = meta.supports_remote_compact ?? null;
   draft.replay_reasoning_content = (meta.replay_reasoning_content === true || meta.replay_reasoning_content === false)
     ? meta.replay_reasoning_content
@@ -809,7 +846,7 @@ function modelDraftIsEmpty(d) {
   var scalars = [
     d.default_reasoning_effort, d.compact_reasoning_effort, d.max_context_tokens,
     d.max_tokens, d.auto_compact_ratio, d.auto_compact_token_limit, d.auto_compact_round_limit,
-    d.auto_compact_round_mode, d.auto_compact_mode
+    d.auto_compact_round_mode, d.auto_compact_mode, d.compact_session_strategy, d.auto_compact_prompt, d.auto_compact_resume_prompt
   ];
   for (var i = 0; i < scalars.length; i++) {
     if (scalars[i] !== "" && scalars[i] !== 0 && scalars[i] !== null && scalars[i] !== undefined) { return false; }
@@ -835,6 +872,7 @@ function modelSummaryChips(model, d) {
     add("按计数压缩已关闭", "compact");
   }
   if (d.auto_compact_mode) { add(compactModeOption(d.auto_compact_mode).label, "compact"); }
+  if (d.compact_session_strategy) { add(compactSessionLabel(d.compact_session_strategy), "compact"); }
   if (d.supports_remote_compact) { add("支持原生协议压缩", "compact"); }
   else if (d.supports_remote_compact === false) { add("已关闭原生压缩", "compact"); }
   if (d.replay_reasoning_content === true) { add("回传 reasoning", "contract"); }
@@ -1243,17 +1281,29 @@ function renderModelEditorPanel() {
       numField("auto_compact_token_limit", "Token 阈值", d.auto_compact_token_limit, "如 150000",
         "auto_compact_token_limit：超过该 token 数触发压缩（0 = 不限制）") +
       selectField("auto_compact_mode", "自动压缩模式", d.auto_compact_mode, compactModeOptions, "auto_compact_mode") +
+      (isCompactSessionProvider() ? selectField("compact_session_strategy", "压缩后会话", d.compact_session_strategy, [
+        { value: "", label: "继承：" + compactSessionLabel(inheritedCompactSession(d)) + (inheritedCompactSession(d) ? "（*）" : "（默认）") },
+        { value: "codex", label: compactSessionLabel("codex") },
+        { value: "new_session", label: compactSessionLabel("new_session") }
+      ], "compact_session_strategy") + '<small>' + (d.compact_session_source === "legacy_custom" ? "兼容旧版文件交接。" : "") +
+        '默认沿用 Codex 会话，在预算内保留原始问题。新建上游会话不重放已处理的问答和工具记录，只带摘要或文件续接提示及未处理输入。两种策略都保留本地记录，下次成功压缩后生效。</small>' : "") +
       selectField("supports_remote_compact", "原生压缩接口", d.supports_remote_compact == null ? "" : String(d.supports_remote_compact), [
         { value: "", label: "继承 / 清空" },
         { value: "true", label: "启用" },
         { value: "false", label: "关闭" }
       ], "supports_remote_compact")
     ) +
-      note("此项控制模型是否支持原生压缩，关闭后自动和手动压缩都不会使用原生协议。Codex 的 V1 / V2 在供应商的「Codex 原生压缩协议」中选择。模型摘要使用普通模型接口；本地规则摘要不请求模型。")
+      note("此项控制模型是否支持原生压缩，关闭后自动和手动压缩都不会使用原生协议。Codex 的 V1 / V2 在供应商的「Codex 原生压缩协议」中选择。模型摘要使用普通模型接口；本地规则摘要不请求模型。") +
+      '<div id="cfg-custom-handoff"' + (usesFileHandoff(d.auto_compact_mode) ? "" : " hidden") + '>' +
+      note("模型调用 write 写入交接文档。{{file}} 只替换为文件名 HANDOFF-*.md，不指定目录。请在两段提示词中使用同一路径，例如 ./tmp/{{file}} 或 notes/next.md。") +
+      '<label class="cfg-item cfg-item-wide">' + labelOf("交接提示词", "auto_compact_prompt") +
+      '<textarea rows="4" data-field="auto_compact_prompt" placeholder="请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。">' + esc(d.auto_compact_prompt) + '</textarea></label>' +
+      '<label class="cfg-item cfg-item-wide">' + labelOf("续接提示词", "auto_compact_resume_prompt") +
+      '<textarea rows="3" data-field="auto_compact_resume_prompt" placeholder="阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。">' + esc(d.auto_compact_resume_prompt) + '</textarea></label></div>'
     ) +
     section("按计数自动压缩", grid(
       selectField("auto_compact_round_mode", "压缩计数方式", d.auto_compact_round_mode || "turn", [
-        { value: "turn", label: "用户轮次（默认）" },
+        { value: "turn", label: "消息数（turn，默认）" },
         { value: "request", label: "模型请求次数" }
       ]) +
       numField("auto_compact_round_limit", "计数阈值（0 关闭）", d.auto_compact_round_limit, "0",
@@ -1310,6 +1360,9 @@ function modelConfiguredCount(d) {
   if (d.auto_compact_round_limit) { n++; }
   if (d.auto_compact_round_mode) { n++; }
   if (d.auto_compact_mode) { n++; }
+  if (d.compact_session_strategy) { n++; }
+  if (d.auto_compact_prompt) { n++; }
+  if (d.auto_compact_resume_prompt) { n++; }
   if (d.supports_remote_compact != null) { n++; }
   if (d.replay_reasoning_content !== null && d.replay_reasoning_content !== undefined) { n++; }
   if (effectiveInlineReasoningMode(d)) { n++; }
@@ -1355,6 +1408,8 @@ function collectModelDrafts() {
       if (budgets !== null) { d[field] = budgets; }
     } else if (field === "auto_compact_round_limit") {
       d[field] = Number(el.value);
+    } else if (field === "auto_compact_prompt" || field === "auto_compact_resume_prompt") {
+      d[field] = el.value;
     } else if (el.type === "number") {
       var n = parseFloat(el.value);
       d[field] = Number.isFinite(n) && n >= 0 ? n : 0;
@@ -1408,6 +1463,20 @@ function saveProvider(ev) {
       field = "auto_compact_round_limit";
       error = "压缩计数阈值必须是非负整数。";
     }
+    if (!error && isCompactSessionProvider() && (draft.compact_session_strategy || inheritedCompactSession(draft)) === "new_session" &&
+        draft.auto_compact_mode === "native") {
+      field = "compact_session_strategy";
+      error = "原生压缩不能新建上游会话。";
+    }
+    if (!error && usesFileHandoff(draft.auto_compact_mode)) {
+      if (!draft.auto_compact_prompt.trim()) {
+        field = "auto_compact_prompt";
+        error = "请填写交接提示词。";
+      } else if (!draft.auto_compact_resume_prompt.trim()) {
+        field = "auto_compact_resume_prompt";
+        error = "请填写续接提示词。";
+      }
+    }
     if (error) {
       if (cfgModelSelected !== models[i]) { toggleModelEditor(models[i]); }
       setCfgStatus(statusEl, models[i] + "：" + error, "err");
@@ -1438,6 +1507,9 @@ function saveProvider(ev) {
       auto_compact_round_limit: d.auto_compact_round_limit || 0,
       auto_compact_round_mode: d.auto_compact_round_mode || "",
       auto_compact_mode: d.auto_compact_mode || "",
+      compact_session_strategy: isCompactSessionProvider() ? d.compact_session_strategy : undefined,
+      auto_compact_prompt: d.auto_compact_prompt || "",
+      auto_compact_resume_prompt: d.auto_compact_resume_prompt || "",
       supports_remote_compact: d.supports_remote_compact,
       clear_supports_remote_compact: d.supports_remote_compact == null,
       replay_reasoning_content: (d.replay_reasoning_content === true || d.replay_reasoning_content === false)
@@ -1657,8 +1729,20 @@ function replaceFetchedModels(fetched, metadata, metadataAuthoritative) {
   models.forEach((model) => {
     const local = previous[model] || providerModelDraft(provider, model);
     if (local) cfgModelDraft[model].privacy_enabled = local.privacy_enabled;
+    if (local) {
+      for (const key of ["compact_session_strategy", "compact_session_source", "effective_compact_session_strategy"]) {
+        cfgModelDraft[model][key] = local[key];
+      }
+    }
+    if (local && usesFileHandoff(local.auto_compact_mode)) {
+      for (const key of ["auto_compact_mode", "auto_compact_prompt", "auto_compact_resume_prompt",
+        "auto_compact_ratio", "auto_compact_token_limit", "auto_compact_round_limit", "auto_compact_round_mode"]) {
+        cfgModelDraft[model][key] = local[key];
+      }
+    }
   });
   renderModelList(models);
+  renderModelEditorPanel();
   return models.length;
 }
 
@@ -1867,6 +1951,7 @@ export function initProviderEditor() {
     if (protoInput) {
       protoInput.addEventListener("input", function () {
         refreshCodexEditor();
+        refreshCompactSessionEditor();
         // 输入时同步 popup 高亮与自定义值附加（popup 打开时）。
         var popup = configEl("cfg-provider-protocol-popup");
         if (popup && popup.style.display !== "none") { renderProtocolPopup(); }
@@ -2109,9 +2194,22 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
+        if (e.target.dataset.field === "compact_session_strategy") {
+          collectModelDrafts();
+          renderModelList(currentModels());
+        }
         if (e.target.matches('[data-field="web_search"], [data-field="auto_compact_mode"], [data-field="supports_remote_compact"], [data-field="auto_compact_round_mode"], [data-field="auto_compact_round_limit"]')) {
+          if (e.target.dataset.field === "auto_compact_mode" && usesFileHandoff(e.target.value)) {
+            var prompt = modelPanel.querySelector('[data-field="auto_compact_prompt"]');
+            var resume = modelPanel.querySelector('[data-field="auto_compact_resume_prompt"]');
+            if (!prompt.value && !resume.value) {
+              prompt.value = prompt.placeholder;
+              resume.value = resume.placeholder;
+            }
+          }
           collectModelDrafts();
           var draft = cfgModelDraft[cfgModelSelected];
+          configEl("cfg-custom-handoff").hidden = !usesFileHandoff(draft.auto_compact_mode);
           if (e.target.dataset.field === "web_search") updateModelSearchField();
           else configEl("cfg-compact-round-note").textContent = compactRoundHint(draft.auto_compact_round_mode);
           var count = modelConfiguredCount(draft);

@@ -213,6 +213,9 @@ type chatWebModelCapabilityUpdate struct {
 	AutoCompactRoundLimit      *int    `json:"auto_compact_round_limit"`
 	AutoCompactRoundMode       *string `json:"auto_compact_round_mode"`
 	AutoCompactMode            *string `json:"auto_compact_mode"`
+	CompactSessionStrategy     *string `json:"compact_session_strategy"`
+	AutoCompactPrompt          *string `json:"auto_compact_prompt"`
+	AutoCompactResumePrompt    *string `json:"auto_compact_resume_prompt"`
 	SupportsRemoteCompact      *bool   `json:"supports_remote_compact"`
 	ClearSupportsRemoteCompact bool    `json:"clear_supports_remote_compact"`
 	// ReplayReasoningContent 是三态端点契约：nil=未声明（回退名称启发式）、
@@ -517,6 +520,16 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 		}
 		if upd.AutoCompactMode != nil {
 			spec.AutoCompactMode = strings.TrimSpace(*upd.AutoCompactMode)
+		}
+		if upd.CompactSessionStrategy != nil {
+			spec.CompactSessionStrategy, _ = agentconfig.NormalizeCompactSessionStrategy(*upd.CompactSessionStrategy)
+			spec.CompactSessionMigrated = false
+		}
+		if upd.AutoCompactPrompt != nil {
+			spec.AutoCompactPrompt = *upd.AutoCompactPrompt
+		}
+		if upd.AutoCompactResumePrompt != nil {
+			spec.AutoCompactResumePrompt = *upd.AutoCompactResumePrompt
 		}
 		if upd.SupportsRemoteCompact != nil {
 			spec.SupportsRemoteCompact = new(*upd.SupportsRemoteCompact)
@@ -840,7 +853,11 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 		for _, model := range collectRuntimeProviderModels(provider) {
 			// 与 fetch-models 的 model_metadata 共用 providerops.ModelCapabilityView：
 			// 「模型编辑器」面板的回显字段集合必须与它的写回字段集合一致。
-			entry.Models = append(entry.Models, providerops.ModelCapabilityView(model, provider.ModelCapabilities[model]))
+			view := providerops.ModelCapabilityView(model, provider.ModelCapabilities[model])
+			if provider.GetProtocol() == "codex" {
+				view.EffectiveCompactSessionStrategy, view.CompactSessionSource = agentconfig.ResolveCompactSession(provider.ModelCapabilities, model)
+			}
+			entry.Models = append(entry.Models, view)
 		}
 		snap.Providers = append(snap.Providers, entry)
 	}
@@ -1489,6 +1506,7 @@ func HandleChatWebAPIConfigProvidersAutoImport(w http.ResponseWriter, r *http.Re
 		ModelsPath:     strings.TrimSpace(req.ModelsPath),
 		SetDefault:     req.SetDefault,
 		Interactive:    false,
+		ProbeModels:    true, // Web 自动导入保留原有协议实测行为，与终端登录的交互确认独立。
 		Timeout:        timeout,
 		SkipSiteDetect: true, // Web 端不做站点类型探测/账号同步，保持导入快速聚焦
 		SkipAccount:    true,

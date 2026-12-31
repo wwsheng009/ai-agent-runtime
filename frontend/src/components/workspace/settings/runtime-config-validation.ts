@@ -85,6 +85,7 @@ export function validateRuntimeConfigStructuredDraft(
   const privacy = providers.privacy;
   if (isConfigRecord(privacy) && Array.isArray(privacy.rules)) {
     privacy.rules.forEach((rule, index) => {
+      if (isConfigRecord(rule) && rule.enabled === false) return;
       // A literal made of whitespace is valid. Leave regex parsing to Go.
       if (!isConfigRecord(rule) || typeof rule.pattern !== "string" || rule.pattern === "") {
         issues.push({

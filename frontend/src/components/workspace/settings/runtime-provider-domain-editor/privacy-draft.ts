@@ -4,6 +4,7 @@ export type PrivacyRule = {
   kind: "literal" | "regex";
   pattern: string;
   replacement: string;
+  enabled: boolean;
 };
 
 export type PrivacyDraft = { enabled: boolean; inherit_rules: boolean; rules: PrivacyRule[] };
@@ -23,6 +24,17 @@ export function readPrivacy(raw: unknown): PrivacyDraft {
       kind: rule.kind === "regex" ? "regex" : "literal",
       pattern: typeof rule.pattern === "string" ? rule.pattern : "",
       replacement: typeof rule.replacement === "string" ? rule.replacement : "",
+      enabled: rule.enabled !== false,
     })),
   };
+}
+
+/** Enabled defaults to true in the backend; only persist explicit opt-outs. */
+export function serializePrivacyRules(rules: PrivacyRule[]) {
+  return rules.map(({ kind, pattern, replacement, enabled }) => ({
+    kind,
+    pattern,
+    replacement,
+    ...(enabled ? {} : { enabled: false }),
+  }));
 }
