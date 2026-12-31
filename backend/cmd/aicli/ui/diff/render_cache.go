@@ -78,9 +78,8 @@ func newRenderTextCache(max, maxBytes int) *renderTextCache {
 	}
 }
 
-// get returns an independent document clone so callers may mutate rows/spans
-// without corrupting the cached IR.
-func (c *renderTextCache) get(key renderTextCacheKey) (render.Document, bool) {
+// view returns immutable cached IR. Eviction drops only the reference.
+func (c *renderTextCache) view(key renderTextCacheKey) (render.Document, bool) {
 	if c == nil {
 		return render.Document{}, false
 	}
@@ -93,11 +92,9 @@ func (c *renderTextCache) get(key renderTextCacheKey) (render.Document, bool) {
 	if entry.lruElem != nil {
 		c.lru.MoveToBack(entry.lruElem)
 	}
-	// Keep a shallow immutable reference and clone outside the lock: large
-	// documents should not serialize all cache lookups while spans are copied.
 	doc := entry.doc
 	c.mu.Unlock()
-	return doc.Clone(), true
+	return doc, true
 }
 
 func (c *renderTextCache) put(key renderTextCacheKey, doc render.Document) {

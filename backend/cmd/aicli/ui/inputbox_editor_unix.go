@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,9 @@ import (
 )
 
 func platformInteractiveReader(file *os.File) io.Reader { return file }
+
+// Poll already sleeps until input arrives on Unix.
+func waitForIdleConsoleSignal(context.Context, uintptr) error { return nil }
 
 func platformWaitForInteractiveInputReady(fd int, timeout time.Duration) (bool, error) {
 	if timeout < 0 {

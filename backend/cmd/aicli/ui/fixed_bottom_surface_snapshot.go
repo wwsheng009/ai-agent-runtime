@@ -328,7 +328,11 @@ func (s *FixedBottomSurface) expandHistoryLinesLocked(lines []string) [][]vt.Cel
 		}
 		height += (displayWidth+width-1)/width + 1
 	}
-	screen := vt.NewScreen(width, height)
+	// Reuse the bounded scratch-screen pool. CellRows still returns an owned
+	// deep copy, so the materializer can safely be reset after this function;
+	// pooling only removes the width×height blank matrix allocation.
+	screen := acquireScratchScreen(width, height)
+	defer releaseScratchScreen(screen)
 	for _, line := range lines {
 		screen.Feed(line)
 		screen.Feed("\r\n")
@@ -417,7 +421,11 @@ func (s *FixedBottomSurface) bottomRowsWithOwnersLocked() []renderengine.PlanRow
 		owner: renderengine.RowOwnerStatus,
 	}}, height)
 
-	screen := vt.NewScreen(width, height)
+	// The returned CellRows are detached copies; reuse the VT matrix between
+	// frames instead of allocating a blank width×height screen on every bottom
+	// pane snapshot.
+	screen := acquireScratchScreen(width, height)
+	defer releaseScratchScreen(screen)
 	screen.Feed(frame.String())
 	bottomRows := s.effectiveBottomRowsLocked(height)
 	cells := screen.CellRows(height-bottomRows+1, height)

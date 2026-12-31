@@ -169,12 +169,22 @@ func (b *BufferBackend) Render(doc Document) string {
 }
 
 // Layout applies frame height and terminal-cell width constraints while
-// retaining span boundaries and semantic roles.
+// retaining span boundaries and semantic roles. The caller owns the spans.
 func (b *BufferBackend) Layout(doc Document) []Line {
+	return b.layout(doc, false)
+}
+
+// LayoutView borrows unwrapped spans from an immutable document. Neither
+// the document nor the returned spans may be mutated while the view is used.
+func (b *BufferBackend) LayoutView(doc Document) []Line {
+	return b.layout(doc, true)
+}
+
+func (b *BufferBackend) layout(doc Document, borrow bool) []Line {
 	if b == nil {
 		return nil
 	}
-	lines := bufferLayoutLines(doc, b.Height)
+	lines := bufferLayoutLines(doc, b.Height, borrow)
 	if b.Width > 0 {
 		wrapped := make([]Line, 0, len(lines))
 		for _, line := range lines {
@@ -192,10 +202,14 @@ func (b *BufferBackend) Layout(doc Document) []Line {
 	return lines
 }
 
-func bufferLayoutLines(doc Document, height int) []Line {
+func bufferLayoutLines(doc Document, height int, borrow bool) []Line {
 	if height <= 0 {
 		lines := make([]Line, 0, doc.LineCount())
 		for _, block := range doc.Blocks {
+			if borrow {
+				lines = append(lines, block.Lines...)
+				continue
+			}
 			for _, line := range block.Lines {
 				lines = append(lines, cloneRenderLine(line))
 			}
@@ -226,7 +240,10 @@ outer:
 			if LineWidth(line) == 0 && len(reversed) >= height-1 {
 				continue
 			}
-			reversed = append(reversed, cloneRenderLine(line))
+			if !borrow {
+				line = cloneRenderLine(line)
+			}
+			reversed = append(reversed, line)
 			if len(reversed) >= height {
 				break outer
 			}

@@ -2,13 +2,16 @@
 
 package ui
 
-import "os"
+import (
+	"os"
 
-// platformScreenGeometry returns no screen-buffer geometry on Unix: CUP is
-// window-relative there, so the inline projection's absolute rows are always
-// valid.
-func platformScreenGeometry(fd int) ScreenGeometry {
-	return ScreenGeometry{}
+	"golang.org/x/term"
+)
+
+// Unix exposes the visible window but no separate screen buffer.
+func platformScreenGeometry(fd int) (ScreenGeometry, error) {
+	width, height, err := term.GetSize(fd)
+	return ScreenGeometry{WindowWidth: width, WindowHeight: height}, err
 }
 
 func platformTerminalSupportsANSI(stdout *os.File) bool {

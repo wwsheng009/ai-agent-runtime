@@ -990,6 +990,7 @@ func isSilentSystemEventType(eventType string) bool {
 		"task.started",
 		"team.task.started",
 		"context.tool_schema.frozen",
+		"context.window.updated",
 		"tool.reduced",
 		"goal.driver.decision":
 		return true

@@ -19,10 +19,10 @@ var fixedChatShortcuts = []struct {
 	Keys    string
 	Summary string
 }{
-	{"enter", "提交当前输入"},
-	{"esc", "中断运行中的回合；空输入时打开回退选择器"},
-	{"ctrl+c", "中断当前输入；空输入时退出 chat"},
-	{"ctrl+d", "空输入时退出 chat，否则删除前向字符"},
+	{"enter", "提交当前输入；运行中将普通消息排队"},
+	{"esc", "中断运行中的回合并保留草稿；空闲且输入为空时打开回退选择器"},
+	{"ctrl+c", "清空草稿；空输入时，运行中中断回合，空闲时退出 chat"},
+	{"ctrl+d", "删除光标后的字符；仅空闲且输入为空时退出 chat"},
 	{"shift+enter / ctrl+enter", "插入换行（需终端能区分组合键和普通回车）"},
 	{"ctrl+g", "聊天时提交；运行中将当前输入和排队消息转发到下一次模型请求（也可用 /queue steer）"},
 	{"/keytest [on|off|clear]", "记录程序实际识别到的按键事件到 aicli-keytest.log"},

@@ -138,19 +138,35 @@ func RenderPlain(fd FileDiff, opts RenderOptions) string {
 	return render.PlainBackend{}.Render(Document(fd, opts))
 }
 
-// RenderText is a convenience that parses unified or edited-supplement text.
+// RenderText parses unified or edited-supplement text into a caller-owned document.
 func RenderText(text string, opts RenderOptions) render.Document {
+	return renderText(text, opts, false)
+}
+
+// RenderTextView returns an immutable document for read-only layout caches.
+// Callers that modify lines or spans must use RenderText instead.
+func RenderTextView(text string, opts RenderOptions) render.Document {
+	return renderText(text, opts, true)
+}
+
+func renderText(text string, opts RenderOptions, borrow bool) render.Document {
 	key, cacheable := renderTextCacheKeyFor(text, opts)
-	if cacheable {
-		if doc, ok := sharedRenderTextCache.get(key); ok {
+	if !cacheable {
+		return renderTextUncached(text, opts)
+	}
+	if doc, ok := sharedRenderTextCache.view(key); ok {
+		if borrow {
 			return doc
 		}
+		return doc.Clone()
 	}
 	doc := renderTextUncached(text, opts)
-	if cacheable {
-		// Store an independent copy: the caller owns the fresh document and may
-		// mutate its lines/spans after RenderText returns.
-		sharedRenderTextCache.put(key, doc.Clone())
+	// Keep only the compact copy (not the renderer's spare slice capacity)
+	// in both the document cache and read-only physical row cache.
+	compact := doc.Clone()
+	sharedRenderTextCache.put(key, compact)
+	if borrow {
+		return compact
 	}
 	return doc
 }

@@ -37,9 +37,8 @@ type TerminalCapabilities struct {
 	// renderer's row arithmetic is only valid when the window origin is (0,0)
 	// and the buffer width equals the window width.
 	//
-	// On Unix terminals (and Windows Terminal, which reports through ConPTY)
-	// Screen.Supported stays false: CUP is window-relative and the inline
-	// projection is always valid.
+	// On Unix, only the visible dimensions are known (Supported=false).
+	// ConPTY normally reports a buffer that matches its visible window.
 	Screen ScreenGeometry
 }
 
@@ -84,9 +83,8 @@ type TerminalDriver struct {
 	caps   TerminalCapabilities
 }
 
-// driverSizeProbe 是唯一 raw GetSize 调用的测试接缝：生产恒为 term.GetSize，
-// 测试可替换以验证「单探针 + 缓存转发」而不依赖真实 TTY。
-var driverSizeProbe = term.GetSize
+// One raw probe supplies both the visible size and any host buffer metadata.
+var driverSizeProbe = platformScreenGeometry
 
 // EnsureConsoleUTF8Output 在任何输出发生前调用一次，确保无 VT 的 Windows
 // 控制台（如 Win7 conhost）按 UTF-8 解码程序输出，避免中文显示为乱码。
@@ -119,8 +117,10 @@ func (d *TerminalDriver) RefreshCapabilities() TerminalCapabilities {
 	}
 
 	width, height := 80, 24
+	var screen ScreenGeometry
 	if w, h, err := d.ProbeSize(); err == nil && w > 0 && h > 0 {
 		width, height = w, h
+		screen = d.caps.Screen
 	}
 
 	interactive := stdinFD >= 0 && stdoutFD >= 0 && term.IsTerminal(stdinFD) && term.IsTerminal(stdoutFD)
@@ -154,6 +154,7 @@ func (d *TerminalDriver) RefreshCapabilities() TerminalCapabilities {
 		SynchronizedOutput: ansi && vt,
 		Width:              width,
 		Height:             height,
+		Screen:             screen,
 		TerminalName:       firstNonEmptyEnv("WT_SESSION", "TERM_PROGRAM", "TERM"),
 		MultiplexerName:    firstNonEmptyEnv("ZELLIJ", "TMUX"),
 		ColorEnabled:       profile.Enabled,
@@ -201,20 +202,20 @@ func (d *TerminalDriver) Capabilities() TerminalCapabilities {
 	return d.caps
 }
 
-// ProbeSize 是 ui 包唯一允许直接调用 term.GetSize 的位置（P1-2b 单探针）。
-// 探测成功后把尺寸写入能力缓存并发布到进程级尺寸备忘；失败返回错误且不改写
+// ProbeSize 探测成功后把尺寸写入能力缓存并发布到进程级尺寸备忘；失败返回错误且不改写
 // 缓存。调用方：Terminal.updateSize/RefreshSize、surface 尺寸刷新。
 func (d *TerminalDriver) ProbeSize() (width, height int, err error) {
 	if d == nil || d.stdout == nil {
 		return 0, 0, nil
 	}
-	width, height, err = driverSizeProbe(int(d.stdout.Fd()))
+	screen, err := driverSizeProbe(int(d.stdout.Fd()))
+	width, height = screen.WindowWidth, screen.WindowHeight
 	if err != nil || width <= 0 || height <= 0 {
 		return 0, 0, err
 	}
 	d.caps.Width = width
 	d.caps.Height = height
-	d.caps.Screen = platformScreenGeometry(int(d.stdout.Fd()))
+	d.caps.Screen = screen
 	publishProcessTerminalSize(width, height)
 	return width, height, nil
 }

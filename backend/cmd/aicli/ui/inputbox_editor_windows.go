@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -132,6 +133,21 @@ func (r *consoleEditorReader) encode(dst []byte, count int) int {
 // 偿同样安全（序列被逐字节转发，语义不变）。
 func interactiveOutputNeedsTrailingNewline() bool {
 	return !interactiveStdinNeedsPolledReadiness()
+}
+
+// An empty console input handle is waitable. Keep the 50ms cancellation
+// bound without repeatedly asking conhost for the event count, peeking the
+// queue and rechecking the console mode. A signal may be just a resize or
+// a held modifier: leave filtering (and the unsupported-handle fallback)
+// to the regular readiness probe. Never wait this way on pipes.
+func waitForIdleConsoleSignal(ctx context.Context, fd uintptr) error {
+	for ctx.Err() == nil {
+		status, err := windows.WaitForSingleObject(windows.Handle(fd), 50)
+		if err != nil || status != uint32(windows.WAIT_TIMEOUT) {
+			break
+		}
+	}
+	return ctx.Err()
 }
 
 func platformWaitForInteractiveInputReady(fd int, timeout time.Duration) (bool, error) {

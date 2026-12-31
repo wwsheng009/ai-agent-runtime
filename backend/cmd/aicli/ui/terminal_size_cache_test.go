@@ -12,9 +12,10 @@ func TestTerminalDriverProbeSizeIsSingleProbeAndPublishesCache(t *testing.T) {
 	resetProcessTerminalSizeCacheForTest()
 	originalProbe := driverSizeProbe
 	probes := 0
-	driverSizeProbe = func(fd int) (int, int, error) {
+	screen := ScreenGeometry{Supported: true, WindowWidth: 111, WindowHeight: 33, WindowOriginRow: 17, BufferWidth: 120, BufferHeight: 400}
+	driverSizeProbe = func(fd int) (ScreenGeometry, error) {
 		probes++
-		return 111, 33, nil
+		return screen, nil
 	}
 	t.Cleanup(func() {
 		driverSizeProbe = originalProbe
@@ -27,6 +28,9 @@ func TestTerminalDriverProbeSizeIsSingleProbeAndPublishesCache(t *testing.T) {
 	}
 	if probes != 1 {
 		t.Fatalf("ProbeSize issued %d raw probes, want 1", probes)
+	}
+	if got := driver.Capabilities().Screen; got != screen {
+		t.Fatalf("ProbeSize lost buffer geometry: %+v", got)
 	}
 
 	// 展示宽度调用点走缓存转发，不得触发第二次探测。
@@ -56,13 +60,17 @@ func TestTerminalDriverProbeSizeIsSingleProbeAndPublishesCache(t *testing.T) {
 	if probes != 2 {
 		t.Fatalf("RefreshSize probe count = %d, want 2", probes)
 	}
+	screen.WindowOriginRow++
+	if caps := driver.RefreshCapabilities(); caps.Screen != screen || probes != 3 {
+		t.Fatalf("RefreshCapabilities: screen=%+v probes=%d", caps.Screen, probes)
+	}
 }
 
 // 探测失败不得污染缓存，也不得改写能力缓存。
 func TestTerminalDriverProbeSizeFailureLeavesCacheUntouched(t *testing.T) {
 	resetProcessTerminalSizeCacheForTest()
 	originalProbe := driverSizeProbe
-	driverSizeProbe = func(fd int) (int, int, error) { return 0, 0, errors.New("no tty") }
+	driverSizeProbe = func(fd int) (ScreenGeometry, error) { return ScreenGeometry{}, errors.New("no tty") }
 	t.Cleanup(func() {
 		driverSizeProbe = originalProbe
 		resetProcessTerminalSizeCacheForTest()

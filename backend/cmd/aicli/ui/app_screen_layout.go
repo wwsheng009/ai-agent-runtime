@@ -618,7 +618,7 @@ func structuredTranscriptScreenRows(cell scene.TranscriptCell, width int, theme 
 	var doc render.Document
 	switch cell.Presentation.Kind {
 	case scene.PresentationDocument:
-		doc = cell.Presentation.Document.Clone()
+		doc = cell.Presentation.Document
 	case scene.PresentationDiffSupplement:
 		// 带标签的 supplement 文本自带 "• Edited/• Diff" 头部，空 DiffLabel
 		// 走渲染器默认；raw unified diff 使用编码器按工具语义标注的动词，
@@ -627,13 +627,9 @@ func structuredTranscriptScreenRows(cell scene.TranscriptCell, width int, theme 
 		if cell.Presentation.DiffLabel != "" {
 			opts.HeaderLabel = cell.Presentation.DiffLabel
 		}
-		doc = uidiff.RenderText(cell.Source, opts)
-	case scene.PresentationAssistantMarkdown:
-		doc, _ = renderengine.SharedRenderCache().Render("assistant", cell.Source, markdown.AssistantBodyOptions(width, theme))
-		doc = doc.Clone()
+		doc = uidiff.RenderTextView(cell.Source, opts)
 	default:
 		doc, _ = renderengine.SharedRenderCache().Render("assistant", cell.Source, markdown.AssistantBodyOptions(width, theme))
-		doc = doc.Clone()
 	}
 	return documentScreenRows(doc, cell, width, theme)
 }
@@ -645,13 +641,20 @@ func documentScreenRows(doc render.Document, cell scene.TranscriptCell, width in
 		return nil
 	}
 	buffer := render.BufferBackend{Width: width}
-	lines := buffer.Layout(doc)
+	var lines []render.Line
+	if cell.Presentation.Kind == scene.PresentationDiffSupplement {
+		// RenderTextView 和 cellRowsCache 均只读：未折行的 diff span
+		// 可以跨两层缓存共享，不必让高亮后的大段历史常驻两份。
+		lines = buffer.LayoutView(doc)
+	} else {
+		// Layout 已隔离 span；不需要在布局之前和之后各深拷贝一次。
+		lines = buffer.Layout(doc)
+	}
 	rows := make([]AppScreenRow, 0, len(lines))
 	for _, line := range lines {
-		rendered := cloneAppRenderLine(line)
 		rows = append(rows, AppScreenRow{
-			Owner: renderengine.RowOwnerTranscript, Text: render.PlainBackend{}.Render(render.LinesDoc(rendered)),
-			CellID: cell.ID, RenderLine: rendered,
+			Owner: renderengine.RowOwnerTranscript, Text: render.PlainBackend{}.Render(render.LinesDoc(line)),
+			CellID: cell.ID, RenderLine: line,
 		})
 	}
 	return rows

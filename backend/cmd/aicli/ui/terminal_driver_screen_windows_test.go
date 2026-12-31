@@ -54,24 +54,26 @@ func TestScreenGeometryAbsoluteRowsReliable(t *testing.T) {
 
 // 需求：真实控制台（ConPTY 下测试自身就是 console 客户端）必须能取到
 // screen buffer 几何；普通管道则返回 Supported=false，不误报不可靠。
-func TestPlatformScreenGeometryForConsoleAndPipe(t *testing.T) {
-	console := platformScreenGeometry(int(os.Stdout.Fd()))
-	if !console.Supported {
+func TestPlatformScreenGeometryForConsole(t *testing.T) {
+	console, err := platformScreenGeometry(int(os.Stdout.Fd()))
+	if err != nil {
 		t.Skip("test stdout is not a console; buffer geometry unavailable")
 	}
-	if console.BufferWidth <= 0 || console.WindowWidth <= 0 || console.WindowHeight <= 0 {
+	if !console.Supported || console.BufferWidth <= 0 || console.WindowWidth <= 0 || console.WindowHeight <= 0 {
 		t.Fatalf("console geometry incomplete: %+v", console)
 	}
 	if console.BufferWidth < console.WindowWidth {
 		t.Fatalf("buffer narrower than window: %+v", console)
 	}
+}
 
+func TestPlatformScreenGeometryRejectsNonConsole(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "screen-geometry-*.txt")
 	if err != nil {
 		t.Fatalf("open temp file: %v", err)
 	}
 	defer file.Close()
-	if geo := platformScreenGeometry(int(file.Fd())); geo.Supported {
+	if geo, err := platformScreenGeometry(int(file.Fd())); err == nil || geo.Supported {
 		t.Fatalf("non-console handle reported buffer geometry: %+v", geo)
 	}
 }

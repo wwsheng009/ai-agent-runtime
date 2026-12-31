@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestConsoleEditorReaderSplitSurrogate(t *testing.T) {
@@ -20,6 +22,32 @@ func TestConsoleEditorReaderSplitSurrogate(t *testing.T) {
 	r.units[1], r.units[2] = 0xde00, '\r'
 	if got := string(dst[:r.encode(dst[:], 3)]); got != "\U0001f600\r" || r.held != 0 {
 		t.Fatalf("second read: %q held=%d", got, r.held)
+	}
+}
+
+func TestIdleConsoleSignal(t *testing.T) {
+	// Use a private waitable event, never the developer's input queue.
+	event, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(event)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := waitForIdleConsoleSignal(ctx, uintptr(event)); err != context.DeadlineExceeded {
+		t.Fatalf("empty queue: got %v, want deadline", err)
+	}
+
+	if err := windows.SetEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if err := waitForIdleConsoleSignal(ctx, uintptr(event)); err != nil {
+		t.Fatalf("signaled: %v", err)
+	}
+	if err := waitForIdleConsoleSignal(ctx, 0); err != nil {
+		t.Fatalf("wait failure should fall through to readiness probe: %v", err)
 	}
 }
 

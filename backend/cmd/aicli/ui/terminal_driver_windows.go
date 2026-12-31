@@ -62,14 +62,12 @@ func platformTerminalSupportsANSI(stdout *os.File) bool {
 // consoles. Windows Terminal goes through ConPTY, where the buffer tracks the
 // window, so the query happily reports a reliable geometry there.
 //
-// A non-console handle (pipe/file) returns the zero value (Supported=false).
-func platformScreenGeometry(fd int) ScreenGeometry {
-	if fd < 0 {
-		return ScreenGeometry{}
-	}
+// Use this same snapshot for the visible size. x/term.GetSize would issue
+// a second GetConsoleScreenBufferInfo and could see another resize.
+func platformScreenGeometry(fd int) (ScreenGeometry, error) {
 	var info windows.ConsoleScreenBufferInfo
-	if err := windows.GetConsoleScreenBufferInfo(windows.Handle(uintptr(fd)), &info); err != nil {
-		return ScreenGeometry{}
+	if err := windows.GetConsoleScreenBufferInfo(windows.Handle(fd), &info); err != nil {
+		return ScreenGeometry{}, err
 	}
 	return ScreenGeometry{
 		Supported:       true,
@@ -78,7 +76,7 @@ func platformScreenGeometry(fd int) ScreenGeometry {
 		WindowHeight:    int(info.Window.Bottom-info.Window.Top) + 1,
 		BufferWidth:     int(info.Size.X),
 		BufferHeight:    int(info.Size.Y),
-	}
+	}, nil
 }
 
 func platformEnableVirtualTerminalProcessing(stdout *os.File) bool {

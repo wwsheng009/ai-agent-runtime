@@ -2029,7 +2029,15 @@ func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, 
 			}
 		}
 
-		if stdinFile != nil && interactiveStdinNeedsPolledReadiness() {
+		poll := stdinFile != nil && interactiveStdinNeedsPolledReadiness()
+		if poll {
+			// The mode probe above only describes os.Stdin. Partial escape
+			// and UTF-8 sequences already have their own bounded waits.
+			if stdinFile == os.Stdin && len(*pending) == 0 {
+				if err := waitForIdleConsoleSignal(ctx, stdinFile.Fd()); err != nil {
+					return editorKey{}, false, err
+				}
+			}
 			ready, err := waitForInteractiveInputReady(int(stdinFile.Fd()), 50*time.Millisecond)
 			if err != nil {
 				if errors.Is(err, errInteractiveInputReadinessUnsupported) {
@@ -2053,9 +2061,7 @@ func nextInteractiveKey(ctx context.Context, reader io.Reader, pending *[]byte, 
 					return key, true, nil
 				}
 			}
-		}
-
-		if stdinFile != nil && !interactiveStdinNeedsPolledReadiness() {
+		} else if stdinFile != nil {
 			// 非控制台（管道/PTY，如 MobaXterm cygwin 桥接、SSH 管道）：
 			// readiness 轮询（PeekNamedPipe）在 cygwin 桥接管道上可能永远
 			// 报告「无数据」或 unsupported，导致空转读不到键。peek 可用时
