@@ -12,14 +12,17 @@ import (
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 )
 
-func TestFormatRuntimeHTTPDebugEvent_SurfacesPromptLayoutSeparately(t *testing.T) {
+func TestFormatRuntimeHTTPDebugEvent_PreservesFingerprintNotPromptLayout(t *testing.T) {
 	layout := "base: system.md\ndeveloper: tools.md\nuser: AGENTS.md"
 	output := formatRuntimeHTTPDebugEvent(runtimellm.HTTPDebugEvent{
-		Source:   "gateway_client",
-		Phase:    "request",
-		Provider: "openai",
-		Protocol: "responses",
-		Model:    "gpt-5",
+		Source:      "gateway_client",
+		Phase:       "request",
+		Provider:    "openai",
+		Protocol:    "responses",
+		Model:       "gpt-5",
+		URL:         "https://private-endpoint",
+		RequestBody: "private-input", ResponseBodyPreview: "private-response",
+		Error: "HTTP 502: private-response", RetryReason: "error: private-response",
 		RequestMetadata: map[string]interface{}{
 			"prompt_layout": layout,
 			"trace_id":      "trace-1",
@@ -38,12 +41,10 @@ func TestFormatRuntimeHTTPDebugEvent_SurfacesPromptLayoutSeparately(t *testing.T
 	if !strings.Contains(output, "prompt_layout_length=51") {
 		t.Fatalf("expected prompt layout length in output:\n%s", output)
 	}
-	if !strings.Contains(output, "[http-debug/runtime] prompt_layout="+layout) {
-		t.Fatalf("expected prompt layout preview line in output:\n%s", output)
+	for _, unsafe := range []string{layout, "prompt_layout=", "request_metadata=", "trace-1", "private-"} {
+		require.NotContains(t, output, unsafe)
 	}
-	if !strings.Contains(output, "\"prompt_layout\":\"[omitted:51 chars]\"") {
-		t.Fatalf("expected prompt layout placeholder in request metadata:\n%s", output)
-	}
+	require.Contains(t, output, "request_failed")
 }
 
 func TestFormatRuntimeHTTPDebugEvent_GeminiAdjacentPrefix(t *testing.T) {
@@ -207,6 +208,46 @@ func TestRuntimeHTTPStartupReporterIsBoundToOriginalSession(t *testing.T) {
 	after, err := os.ReadFile(oldLog)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+func TestRuntimeHTTPHandshakeDiagnosticsRedactTextAndJSON(t *testing.T) {
+	logger := NewChatLogger("test", "codex", "test", false, "https://example.com")
+	require.NoError(t, logger.SetLogDir(t.TempDir()))
+	session := &ChatSession{Logger: logger, HTTPDebug: true, runtimeHTTPCapture: &chatRuntimeHTTPCapture{}}
+	report := newRuntimeHTTPDebugReporter(session)
+	event := runtimellm.HTTPDebugEvent{
+		Phase: "transport", Transport: "websocket", TransportEvent: "failed",
+		FailureStage: "handshake", ProxyRoute: "environment", ResponseStatusCode: 403,
+		ErrorCode: "websocket_handshake_forbidden", Error: "403 canaryPeer via http://canaryUser@canaryProxy.invalid",
+		URL: "wss://example.com/?q=canaryQuery", RequestBody: "canaryPrompt",
+		ResponseBodyRaw: []byte(`{"message":"canaryBody"}`), ResponseBodyPreview: "canaryText",
+	}
+	report(event)
+	// These would pass an ordinary token regexp. Neither is a local enum.
+	event.FailureStage, event.ProxyRoute = "canaryStage", "canaryProxy.invalid:8080"
+	report(event)
+	log, err := os.ReadFile(logger.DebugLogPath())
+	require.NoError(t, err)
+	for _, field := range []string{"failure_stage=handshake", "proxy_route=environment", "response_status=403", "websocket_handshake_forbidden"} {
+		require.Contains(t, string(log), field)
+	}
+	require.NotContains(t, string(log), "canary")
+	require.NotContains(t, string(log), "request_failed")
+	paths, err := filepath.Glob(filepath.Join(logger.RuntimeHTTPArtifactDir(), "*_transport_*.json"))
+	require.NoError(t, err)
+	require.Len(t, paths, 2)
+	for i, path := range paths {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "canary")
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		require.Equal(t, "websocket_handshake_forbidden", fields["error_code"])
+		if i == 0 {
+			require.Equal(t, "handshake", fields["failure_stage"])
+			require.Equal(t, "environment", fields["proxy_route"])
+		}
+	}
 }
 
 func TestRuntimeHTTPDebugReporterPersistsTransportWithoutVerboseHTTP(t *testing.T) {

@@ -532,6 +532,8 @@ func maybeAutoCompactSharedChatHistory(ctx context.Context, session *ChatSession
 	identity := sharedRequestSession(ctx, session)
 	sessionID := identity.ThreadID
 	result, status, err := compactruntime.New(llmRuntime, nil).MaybeCompact(ctx, compactruntime.Request{
+		HandoffWrite:      session.handoffWrite,
+		SummaryContext:    agent.CompactSummaryContext(ctx, localChatUserContext(session, session.WorkspaceAnchor)),
 		Session:           identity,
 		SessionID:         sessionID,
 		TaskID:            sessionID,
@@ -544,6 +546,7 @@ func maybeAutoCompactSharedChatHistory(ctx context.Context, session *ChatSession
 		ObservedTokens:    resolveChatContextSnapshotTokens(session, history),
 		HasObservedTokens: true,
 		Tools:             stableSharedToolDefinitions(session),
+		OmitTools:         session.DisableTools,
 	})
 	report := &sharedChatAutoCompactReport{
 		Result: result,
@@ -603,6 +606,12 @@ func commitSharedChatCompaction(ctx context.Context, session *ChatSession, repor
 		}
 	} else {
 		session.setPromptMessages(cloneRuntimeMessages(messages))
+	}
+	if report.Result.CompactSessionStrategy != "" {
+		session.codexResponses.CloseThread(report.Result.PreviousThreadID)
+		if runtime := aicliHostLLMRuntime(session.LocalRuntimeHost); runtime != nil {
+			runtime.Responses.CloseThread(report.Result.PreviousThreadID)
+		}
 	}
 	report.Result.PublishCommitted()
 	session.clearResumeHistory()
@@ -722,6 +731,8 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 			return history, false, nil
 		}
 		result, status, err := compactor.MaybeCompact(ctx, compactruntime.Request{
+			HandoffWrite:      session.handoffWrite,
+			SummaryContext:    agent.CompactSummaryContext(ctx, localChatUserContext(session, session.WorkspaceAnchor)),
 			Session:           sharedRequestSession(ctx, session),
 			TriggerReason:     runtimechatcore.HistoryCompactionReason(ctx),
 			Inputs:            runtimechatcore.HistoryInputs(ctx),
@@ -738,6 +749,7 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 			ObservedTokens:    resolveChatContextSnapshotTokens(session, history),
 			HasObservedTokens: true,
 			Tools:             stableSharedToolDefinitions(session),
+			OmitTools:         session.DisableTools,
 		})
 		report := &sharedChatAutoCompactReport{
 			Result: result,
@@ -923,6 +935,12 @@ func sharedChatAutoCompactChatEvent(report *sharedChatAutoCompactReport, err err
 		return runtimechatcore.ChatEvent{}, false
 	}
 	metadata["mode"] = report.Result.Mode
+	if report.Result.CompactSessionStrategy != "" {
+		metadata[runtimellm.CompactStrategyKey] = report.Result.CompactSessionStrategy
+	}
+	if report.Status.NativeFallbackReason != "" {
+		metadata["fallback_reason"] = report.Status.NativeFallbackReason
+	}
 	metadata["token_before"] = report.Result.TokenBefore
 	metadata["token_after"] = report.Result.TokenAfter
 	metadata["compacted_messages"] = report.Result.CompactedMessages

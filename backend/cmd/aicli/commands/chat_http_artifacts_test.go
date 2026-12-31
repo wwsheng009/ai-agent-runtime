@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
-	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 )
 
-func TestWriteRuntimeHTTPArtifact_PersistsRawBodiesAndTracksLatestPaths(t *testing.T) {
+func TestWriteRuntimeHTTPArtifact_DefaultOmitsBodiesAndTracksLatestPaths(t *testing.T) {
 	sessionDir := t.TempDir()
 	session := &ChatSession{
 		SessionDir:         sessionDir,
@@ -80,8 +79,8 @@ func TestWriteRuntimeHTTPArtifact_PersistsRawBodiesAndTracksLatestPaths(t *testi
 	if envelope.Sequence != 1 || envelope.Phase != "response" {
 		t.Fatalf("unexpected response envelope: %+v", envelope)
 	}
-	if envelope.BodyFormat != "text" || envelope.BodyText != responseBody {
-		t.Fatalf("expected full SSE response body, got %+v", envelope)
+	if envelope.BodyCapture != "not_captured" || envelope.BodyBytes != len(responseBody) || envelope.BodyTruncated {
+		t.Fatalf("expected metadata only, got %+v", envelope)
 	}
 
 	requestData, err := os.ReadFile(requestPath)
@@ -92,16 +91,13 @@ func TestWriteRuntimeHTTPArtifact_PersistsRawBodiesAndTracksLatestPaths(t *testi
 	if err := json.Unmarshal(requestData, &requestEnvelope); err != nil {
 		t.Fatalf("unmarshal request artifact: %v", err)
 	}
-	if requestEnvelope.RequestMetadata["trace_id"] != "trace-1" {
-		t.Fatalf("expected request trace metadata, got %+v", requestEnvelope.RequestMetadata)
+	if requestEnvelope.BodyCapture != "not_captured" || requestEnvelope.BodyBytes == 0 {
+		t.Fatalf("expected metadata only, got %+v", requestEnvelope)
 	}
-	availability, ok := requestEnvelope.RequestMetadata["tool_availability"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("expected tool_availability metadata, got %+v", requestEnvelope.RequestMetadata["tool_availability"])
-	}
-	requires, ok := availability["requires_active_team_run"].([]interface{})
-	if !ok || len(requires) != 1 || requires[0] != "team_task_spec" {
-		t.Fatalf("unexpected requires_active_team_run metadata: %+v", availability["requires_active_team_run"])
+	for _, key := range []string{"body_text", "body_json", "body_preview", "request_metadata", "hello", "choices", "example.com", "trace-1", "team_task_spec"} {
+		if strings.Contains(string(requestData)+string(responseData), key) {
+			t.Fatalf("unexpected HTTP data: %s", key)
+		}
 	}
 
 	snapshot := session.runtimeHTTPCapture.Snapshot()
@@ -198,8 +194,8 @@ func TestRuntimeHTTPArtifactResumeAfterLongWebSocketSession(t *testing.T) {
 	}
 }
 
-func TestBuildRuntimeHTTPArtifactEnvelopeMarksBoundedBody(t *testing.T) {
-	envelope := buildRuntimeHTTPArtifactEnvelope(1, runtimellm.HTTPDebugEvent{
+func TestBuildRuntimeHTTPArtifactEnvelopeSkipsIncompleteBody(t *testing.T) {
+	event := runtimellm.HTTPDebugEvent{
 		Phase:             "request",
 		LogicalTurnID:     "turn-1",
 		LLMRequestID:      "request-1",
@@ -209,11 +205,13 @@ func TestBuildRuntimeHTTPArtifactEnvelopeMarksBoundedBody(t *testing.T) {
 		ErrorCode:         "STREAM_INTERRUPTED",
 		RequestBodyBytes:  4096,
 		RequestBodyRaw:    []byte(`{"bounded":true}`),
-	})
-	if !envelope.BodyTruncated || envelope.BodyBytes != 4096 {
-		t.Fatalf("expected original body size and truncation marker, got %+v", envelope)
 	}
-	if envelope.BodyCapturedBytes != len(`{"bounded":true}`) {
+	envelope := buildRuntimeHTTPArtifactEnvelope(1, event)
+	envelope.captureJSON(event)
+	if envelope.BodyTruncated || envelope.BodyBytes != 4096 || envelope.BodyCapture != "incomplete" {
+		t.Fatalf("expected original size without capturing partial JSON, got %+v", envelope)
+	}
+	if envelope.BodyCapturedBytes != 0 {
 		t.Fatalf("unexpected captured body size: %+v", envelope)
 	}
 	if envelope.LogicalTurnID != "turn-1" || envelope.LLMRequestID != "request-1" ||
@@ -357,33 +355,24 @@ func TestWithRuntimeHTTPRouteMetadataUsesCurrentSessionRouteWithoutMutatingInput
 	}
 }
 
-func TestPruneRuntimeHTTPArtifactsEnforcesCountAndByteBudgets(t *testing.T) {
+func TestRuntimeHTTPArtifactDirectoryBudgetsDoNotEvictRecentFiles(t *testing.T) {
 	dir := t.TempDir()
-	baseTime := time.Now().Add(-time.Hour)
-	for index := 1; index <= 5; index++ {
-		path := filepath.Join(dir, fmt.Sprintf("%03d_request_runtime.json", index))
-		if err := os.WriteFile(path, []byte("12345678"), 0644); err != nil {
-			t.Fatalf("write artifact: %v", err)
-		}
-		stamp := baseTime.Add(time.Duration(index) * time.Second)
-		if err := os.Chtimes(path, stamp, stamp); err != nil {
-			t.Fatalf("set artifact timestamp: %v", err)
-		}
+	now := time.Now()
+	b := new(httpLogBudget)
+	event := runtimellm.HTTPDebugEvent{Phase: "request"}
+	first := filepath.Join(dir, "001_request_runtime.json")
+	if ok, err := b.write(first, buildRuntimeHTTPArtifactEnvelope(1, event), event, false, now); !ok || err != nil {
+		t.Fatalf("initial write: %v, %v", ok, err)
 	}
-	if err := pruneRuntimeHTTPArtifacts(dir, 3, 20); err != nil {
-		t.Fatalf("prune artifacts: %v", err)
+	for _, usage := range []httpDirUsage{{files: runtimeHTTPArtifactMaxFiles}, {bytes: runtimeHTTPArtifactMaxBytes - 1}} {
+		b.roots[dir].dirs[dir] = usage
+		next := filepath.Join(dir, "002_request_runtime.json")
+		if ok, err := b.write(next, buildRuntimeHTTPArtifactEnvelope(2, event), event, false, now); ok || err != nil {
+			t.Fatalf("over budget: %v, %v", ok, err)
+		}
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read artifact directory: %v", err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	sort.Strings(names)
-	want := []string{"004_request_runtime.json", "005_request_runtime.json"}
-	if !reflect.DeepEqual(names, want) {
-		t.Fatalf("expected newest artifacts %v, got %v", want, names)
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(first) {
+		t.Fatalf("unexpected rotation: %v, %v", entries, err)
 	}
 }

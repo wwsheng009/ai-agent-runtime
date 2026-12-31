@@ -153,7 +153,7 @@ func attachChatCompactLineage(report *chatCompactReport, session *ChatSession) {
 func normalizeChatCompactMode(value string) (string, error) {
 	mode, ok := compactruntime.ParseCommandMode(value)
 	if !ok {
-		return "", fmt.Errorf("无效的压缩模式: %s（可选值: auto|summary|native|deterministic|handoff）", value)
+		return "", fmt.Errorf("无效的压缩模式: %s（可选值: auto|summary|native|deterministic|custom|handoff）", value)
 	}
 	return mode, nil
 }

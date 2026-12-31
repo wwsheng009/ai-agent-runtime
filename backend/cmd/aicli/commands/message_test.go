@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -33,9 +34,9 @@ func (f *failingRichTestFunction) ExecuteWithMeta(ctx context.Context, args map[
 	return output, cloneFunctionSchema(f.metadata), err
 }
 
-func TestBuildRequestLogContent_IncludesFunctionExposureReport(t *testing.T) {
+func TestBuildRequestLogContent_IncludesOnlyFunctionExposureSummary(t *testing.T) {
 	requestBody := map[string]interface{}{
-		"model": "test-model",
+		"messages": []any{"private-message"},
 	}
 	report := &aicliFunctionExposureReport{
 		Prompt:             "search alpha data",
@@ -44,31 +45,20 @@ func TestBuildRequestLogContent_IncludesFunctionExposureReport(t *testing.T) {
 		SkillFunctions:     []string{"skill__alpha"},
 	}
 
-	content := buildRequestLogContent("https://example.com/v1/chat", requestBody, report)
-
-	if content["url"] != "https://example.com/v1/chat" {
-		t.Fatalf("unexpected url: %v", content["url"])
-	}
-	if body, ok := content["body"].(map[string]interface{}); !ok || body["model"] != "test-model" {
-		t.Fatalf("unexpected body: %#v", content["body"])
+	content := buildRequestLogContent(30, requestBody, report)
+	if content["request_bytes"] != 30 || content["messages_count"] != 1 || content["body"] != nil {
+		t.Fatalf("unexpected summary: %#v", content)
 	}
 	if count, ok := content["exposed_function_count"].(int); !ok || count != 1 {
 		t.Fatalf("unexpected exposed_function_count: %#v", content["exposed_function_count"])
 	}
-	if functions, ok := content["exposed_functions"].([]string); !ok || len(functions) != 1 || functions[0] != "skill__alpha" {
-		t.Fatalf("unexpected exposed_functions: %#v", content["exposed_functions"])
-	}
-	reportValue, ok := content["function_exposure"].(*aicliFunctionExposureReport)
-	if !ok || reportValue == nil {
-		t.Fatalf("unexpected function_exposure: %#v", content["function_exposure"])
-	}
-	if reportValue.Mode != skillExposurePrefer {
-		t.Fatalf("unexpected report mode: %#v", reportValue.Mode)
+	if content["exposure_mode"] != report.Mode || content["function_exposure"] != nil || content["exposed_functions"] != nil {
+		t.Fatalf("unexpected exposure details: %#v", content)
 	}
 }
 
 func TestBuildRequestLogContent_OmitsFunctionExposureWhenNil(t *testing.T) {
-	content := buildRequestLogContent("https://example.com/v1/chat", map[string]interface{}{"model": "test-model"}, nil)
+	content := buildRequestLogContent(22, map[string]interface{}{"model": "test-model"}, nil)
 
 	if _, exists := content["function_exposure"]; exists {
 		t.Fatalf("did not expect function_exposure in content: %#v", content)
@@ -449,8 +439,10 @@ func TestSendHTTPRequest_FailFastCapturesRetryableResponse(t *testing.T) {
 	if report.FinalStatusCode != http.StatusBadGateway {
 		t.Fatalf("unexpected final status: %+v", report)
 	}
-	if !strings.Contains(report.LastResponsePreview, "error code: 502") {
-		t.Fatalf("unexpected preview: %+v", report)
+	data, marshalErr := json.Marshal(report)
+	debug := string(data) + formatHTTPDebugReport(17, report) + err.Error()
+	if marshalErr != nil || report.LastResponseBytes != len(body) || strings.Contains(debug, string(body)) || strings.Contains(debug, server.URL) {
+		t.Fatalf("expected metadata only: %s, %v", debug, marshalErr)
 	}
 }
 

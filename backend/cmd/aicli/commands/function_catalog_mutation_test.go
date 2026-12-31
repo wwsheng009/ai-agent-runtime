@@ -8,9 +8,38 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/policy"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/tools"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func TestCustomHandoffLocalWrite(t *testing.T) {
+	root := t.TempDir()
+	catalog := newAICLIFunctionCatalog("openai", nil)
+	session := &ChatSession{FunctionCatalog: catalog, WorkspaceAnchor: root}
+	manager := tools.NewDefaultManager(nil)
+	for _, desc := range manager.ListTools() {
+		if desc.Name == "write" {
+			registerRuntimeBuiltinTool(catalog, manager, desc)
+		}
+	}
+	call := types.ToolCall{ID: "doc", Name: "write", Args: map[string]any{"file_path": "custom/next.md", "content": "progress"}}
+	_, _, err := catalog.ExecuteFunctionWithMeta(t.Context(), call.Name, map[string]any{"file_path": filepath.Join(root, "custom/next.md"), "content": "test"})
+	require.ErrorContains(t, err, "parent directory")
+	ctx := mutatecore.WithHandoffWrite(t.Context())
+	session.DisableTools = true
+	_, err = session.handoffWrite(ctx, "session", call, nil)
+	require.Error(t, err)
+	require.NoDirExists(t, filepath.Join(root, "custom"))
+	session.DisableTools = false
+	receipt, err := session.handoffWrite(ctx, "session", call, nil)
+	require.NoError(t, err)
+	require.Equal(t, mutatecore.Revision(true, "progress"), receipt["new_sha256"])
+	body, err := os.ReadFile(filepath.Join(root, "custom/next.md"))
+	require.NoError(t, err)
+	require.Equal(t, "progress", string(body))
+}
 
 func TestFunctionCatalogMutationChoices(t *testing.T) {
 	ctx := context.Background()

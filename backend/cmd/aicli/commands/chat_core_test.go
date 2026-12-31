@@ -509,6 +509,49 @@ func TestAICLIProviderTurnExecutor_UsesSanitizedProtocolMessagesForSharedReplay(
 	}
 }
 
+func TestAICLIProviderTurnExecutor_DiagnosticsExcludeHTTPBodies(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Contains(t, string(body), "private-input")
+				w.WriteHeader(status)
+				fmt.Fprint(w, `{"message":"private-wire-response"}`)
+			}))
+			defer server.Close()
+			logger := NewChatLogger("test", "openai", "model", false, server.URL)
+			require.NoError(t, logger.SetLogDir(t.TempDir()))
+			session := &ChatSession{
+				ProviderName: "test", Provider: config.Provider{Protocol: "openai", BaseURL: server.URL},
+				BaseURL: server.URL, Model: "model", HTTPClient: server.Client(), cancelCtx: context.Background(),
+				HTTPDebug: true, Logger: logger,
+				Adapter: &recordingProtocolAdapter{response: map[string]any{
+					"role": "assistant", "content": "private-output", "reasoning_content": "private-reasoning",
+				}},
+			}
+			executor := &aicliProviderTurnExecutor{session: session}
+			_, err := executor.Complete(context.Background(), runtimechatcore.ProviderTurnRequest{
+				Messages: []types.Message{*types.NewUserMessage("private-input")},
+			})
+			if status == http.StatusOK {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "400")
+				require.NotContains(t, err.Error(), "private-")
+			}
+			require.NoError(t, logger.FlushSession())
+			chat, err := os.ReadFile(logger.SessionLogPath())
+			require.NoError(t, err)
+			debug, err := os.ReadFile(logger.DebugLogPath())
+			require.NoError(t, err)
+			require.Contains(t, string(chat), "response_bytes")
+			require.Contains(t, string(debug), fmt.Sprintf("final_status=%d", status))
+			require.NotContains(t, string(chat)+string(debug), "private-")
+		})
+	}
+}
+
 func TestAICLIProviderTurnExecutor_AccumulatesProviderUsageTotalTokens(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1239,7 +1282,7 @@ func TestSendMessage_ActorFirstEmptyTerminalResponseReturnsError(t *testing.T) {
 	}
 }
 
-func TestHumanizeActorExecutorError_AppendsRuntimeHTTPPreview(t *testing.T) {
+func TestHumanizeActorExecutorError_AppendsRuntimeHTTPReferencesOnly(t *testing.T) {
 	session := &ChatSession{runtimeHTTPCapture: &chatRuntimeHTTPCapture{}}
 	session.runtimeHTTPCapture.SetArtifactDir(t.TempDir())
 	session.runtimeHTTPCapture.RecordArtifactPath("request", "E:\\logs\\001_request_gateway_client.json")
@@ -1257,8 +1300,8 @@ func TestHumanizeActorExecutorError_AppendsRuntimeHTTPPreview(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "response_preview=") || !strings.Contains(err.Error(), `"resp_1"`) {
-		t.Fatalf("expected runtime HTTP preview in error, got %v", err)
+	if strings.Contains(err.Error(), "response_preview=") || strings.Contains(err.Error(), `"resp_1"`) || !strings.Contains(err.Error(), "status=200") {
+		t.Fatalf("expected runtime HTTP status without preview, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "request_artifact=E:\\logs\\001_request_gateway_client.json") {
 		t.Fatalf("expected request artifact path in error, got %v", err)

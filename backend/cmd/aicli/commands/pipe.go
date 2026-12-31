@@ -257,7 +257,8 @@ func sendPipeRequest(session *PipeSession, message string, stream bool) (*pipeCo
 		Temperature: 0.7,
 	}
 	if session.Adapter.Name() == "codex" {
-		spec, _ := runtimellm.ResolveModelCapabilitySpec(session.Model, session.Provider.ModelCapabilities)
+		config.CodexCLIProfile = session.Provider.Codex.RequestProfile == "cli"
+		spec, _ := runtimellm.ResolveCodexWireCapability(session.RequestedModel, session.Model, session.Provider.ModelCapabilities)
 		runtimellm.ConfigureCodexResponses(&config, spec, session.Provider.SupportsMaxOutputTokens, false)
 	}
 	requestBody := session.Adapter.BuildRequest(config)

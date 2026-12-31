@@ -34,23 +34,20 @@ type RetryConfig struct {
 }
 
 type httpAttemptReport struct {
-	Attempt         int    `json:"attempt"`
-	StatusCode      int    `json:"status_code,omitempty"`
-	Error           string `json:"error,omitempty"`
-	ResponseBytes   int    `json:"response_bytes,omitempty"`
-	ResponsePreview string `json:"response_preview,omitempty"`
-	DurationMs      int64  `json:"duration_ms,omitempty"`
+	Attempt       int    `json:"attempt"`
+	StatusCode    int    `json:"status_code,omitempty"`
+	Error         string `json:"error,omitempty"`
+	ResponseBytes int    `json:"response_bytes,omitempty"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
 }
 
 type httpRequestReport struct {
-	Method              string              `json:"method"`
-	URL                 string              `json:"url"`
-	DisableRetries      bool                `json:"disable_retries"`
-	Attempts            []httpAttemptReport `json:"attempts,omitempty"`
-	FinalStatusCode     int                 `json:"final_status_code,omitempty"`
-	FinalError          string              `json:"final_error,omitempty"`
-	LastResponseBytes   int                 `json:"last_response_bytes,omitempty"`
-	LastResponsePreview string              `json:"last_response_preview,omitempty"`
+	Method            string              `json:"method"`
+	DisableRetries    bool                `json:"disable_retries"`
+	Attempts          []httpAttemptReport `json:"attempts,omitempty"`
+	FinalStatusCode   int                 `json:"final_status_code,omitempty"`
+	FinalError        string              `json:"final_error,omitempty"`
+	LastResponseBytes int                 `json:"last_response_bytes,omitempty"`
 }
 
 func defaultRetryConfig() RetryConfig {
@@ -118,7 +115,6 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 	var body []byte
 	report := &httpRequestReport{
 		Method:         req.Method,
-		URL:            req.URL.String(),
 		DisableRetries: retryCfg.DisableRetries,
 	}
 
@@ -162,7 +158,6 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 				report.FinalStatusCode = lastResp.StatusCode
 			}
 			report.LastResponseBytes = len(body)
-			report.LastResponsePreview = truncateUTF8ByteSlice(body, 2048)
 			return lastResp, body, report, errors.New(report.FinalError)
 		}
 
@@ -173,7 +168,7 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 
 		if attempt > 0 {
 			if errors.Is(lastErr, context.Canceled) {
-				report.FinalError = lastErr.Error()
+				report.FinalError = "canceled"
 				return nil, nil, report, lastErr
 			}
 
@@ -211,13 +206,13 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 		}
 		attemptBody, err := bodyFactory()
 		if err != nil {
-			report.FinalError = fmt.Sprintf("创建重试请求体失败: %v", err)
+			report.FinalError = "request_body_failed"
 			return nil, nil, report, fmt.Errorf("创建重试请求体失败: %w", err)
 		}
 		newReq, err := http.NewRequest(req.Method, req.URL.String(), attemptBody)
 		if err != nil {
 			_ = attemptBody.Close()
-			report.FinalError = fmt.Sprintf("创建重试请求失败: %v", err)
+			report.FinalError = "request_creation_failed"
 			return nil, nil, report, fmt.Errorf("创建重试请求失败: %w", err)
 		}
 		newReq = newReq.WithContext(req.Context())
@@ -231,18 +226,18 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 		if err != nil {
 			report.Attempts = append(report.Attempts, httpAttemptReport{
 				Attempt:    attempt + 1,
-				Error:      err.Error(),
+				Error:      "transport_failed",
 				DurationMs: time.Since(attemptStart).Milliseconds(),
 			})
 			if isNetworkError(err) {
 				if retryCfg.DisableRetries {
-					report.FinalError = err.Error()
+					report.FinalError = "transport_failed"
 					return nil, nil, report, err
 				}
 				lastErr = err
 				continue
 			}
-			report.FinalError = err.Error()
+			report.FinalError = "transport_failed"
 			return nil, nil, report, err
 		}
 
@@ -262,12 +257,12 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 			report.Attempts = append(report.Attempts, httpAttemptReport{
 				Attempt:    attempt + 1,
 				StatusCode: resp.StatusCode,
-				Error:      err.Error(),
+				Error:      "read_failed",
 				DurationMs: time.Since(attemptStart).Milliseconds(),
 			})
 			if retryCfg.DisableRetries {
 				report.FinalStatusCode = resp.StatusCode
-				report.FinalError = err.Error()
+				report.FinalError = "read_failed"
 				return resp, nil, report, err
 			}
 			lastErr = err
@@ -275,36 +270,26 @@ func sendHTTPRequest(client *http.Client, req *http.Request, retryCfg RetryConfi
 		}
 
 		report.Attempts = append(report.Attempts, httpAttemptReport{
-			Attempt:         attempt + 1,
-			StatusCode:      resp.StatusCode,
-			ResponseBytes:   len(body),
-			ResponsePreview: truncateUTF8ByteSlice(body, 2048),
-			DurationMs:      time.Since(attemptStart).Milliseconds(),
+			Attempt:       attempt + 1,
+			StatusCode:    resp.StatusCode,
+			ResponseBytes: len(body),
+			DurationMs:    time.Since(attemptStart).Milliseconds(),
 		})
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if isRetryableHTTPCode(resp.StatusCode) {
-				if retryCfg.DisableRetries {
-					report.FinalStatusCode = resp.StatusCode
-					report.FinalError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body))
-					report.LastResponseBytes = len(body)
-					report.LastResponsePreview = truncateUTF8ByteSlice(body, 2048)
-					return resp, body, report, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
-				}
+			if isRetryableHTTPCode(resp.StatusCode) && !retryCfg.DisableRetries {
 				lastResp = resp
 				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 				continue
 			}
 			report.FinalStatusCode = resp.StatusCode
-			report.FinalError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body))
+			report.FinalError = fmt.Sprintf("HTTP %d", resp.StatusCode)
 			report.LastResponseBytes = len(body)
-			report.LastResponsePreview = truncateUTF8ByteSlice(body, 2048)
-			return resp, body, report, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+			return resp, body, report, errors.New(report.FinalError)
 		}
 
 		report.FinalStatusCode = resp.StatusCode
 		report.LastResponseBytes = len(body)
-		report.LastResponsePreview = truncateUTF8ByteSlice(body, 2048)
 		return resp, body, report, nil
 	}
 }
@@ -321,37 +306,22 @@ func emitRetryNotice(retryCfg RetryConfig, notice string) {
 	fmt.Printf("\n%s ", notice)
 }
 
-func buildRequestLogContent(baseURL string, requestBody map[string]interface{}, exposureReport *aicliFunctionExposureReport) map[string]interface{} {
-	content := map[string]interface{}{
-		"url":  baseURL,
-		"body": requestBody,
-	}
+// Do not embed the exposure report: it includes the original prompt.
+func buildRequestLogContent(byteCount int, requestBody map[string]interface{}, exposureReport *aicliFunctionExposureReport) map[string]interface{} {
+	content := map[string]interface{}{"request_bytes": byteCount}
 	if exposureReport != nil {
-		content["function_exposure"] = exposureReport
+		content["exposure_mode"] = exposureReport.Mode
 		content["exposed_function_count"] = len(exposureReport.FinalFunctionNames)
-		if len(exposureReport.FinalFunctionNames) > 0 {
-			content["exposed_functions"] = append([]string(nil), exposureReport.FinalFunctionNames...)
+	}
+	if stream, ok := requestBody["stream"].(bool); ok {
+		content["streamed"] = stream
+	}
+	for _, key := range []string{"messages", "input", "contents", "tools"} {
+		if count := requestLogCollectionLength(requestBody[key]); count > 0 {
+			content[key+"_count"] = count
 		}
 	}
 	return content
-}
-
-func summarizeRequestLogBody(requestBody map[string]interface{}, byteCount int) map[string]interface{} {
-	summary := map[string]interface{}{
-		"truncated":  true,
-		"byte_count": byteCount,
-	}
-	for _, key := range []string{"model", "stream", "max_tokens", "max_output_tokens", "temperature"} {
-		if value, ok := requestBody[key]; ok {
-			summary[key] = value
-		}
-	}
-	for _, key := range []string{"messages", "input", "tools"} {
-		if count := requestLogCollectionLength(requestBody[key]); count > 0 {
-			summary[key+"_count"] = count
-		}
-	}
-	return summary
 }
 
 func requestLogCollectionLength(value interface{}) int {
@@ -367,30 +337,20 @@ func requestLogCollectionLength(value interface{}) int {
 	}
 }
 
-func formatHTTPDebugReport(req *http.Request, requestBody []byte, report *httpRequestReport) string {
+func formatHTTPDebugReport(requestBytes int, report *httpRequestReport) string {
 	if report == nil {
 		return "[http-debug] no report available"
 	}
 
 	var lines []string
-	lines = append(lines, fmt.Sprintf("[http-debug] %s %s", report.Method, report.URL))
+	lines = append(lines, fmt.Sprintf("[http-debug] method=%s request_body_bytes=%d", report.Method, requestBytes))
 	lines = append(lines, fmt.Sprintf("[http-debug] disable_retries=%t attempts=%d final_status=%d", report.DisableRetries, len(report.Attempts), report.FinalStatusCode))
 	if report.FinalError != "" {
 		lines = append(lines, fmt.Sprintf("[http-debug] final_error=%s", report.FinalError))
 	}
-	if report.LastResponsePreview != "" {
-		lines = append(lines, fmt.Sprintf("[http-debug] last_response_preview=%s", report.LastResponsePreview))
-	}
-	if len(requestBody) > 0 {
-		lines = append(lines, fmt.Sprintf("[http-debug] request_body_bytes=%d", len(requestBody)))
-		lines = append(lines, fmt.Sprintf("[http-debug] request_body=%s", truncateUTF8ByteSlice(requestBody, 4096)))
-	}
-	if req != nil {
-		lines = append(lines, fmt.Sprintf("[http-debug] request_headers=%s", marshalIndentedJSON(sanitizeHeadersForDebug(req.Header))))
-	}
 	for _, attempt := range report.Attempts {
-		lines = append(lines, fmt.Sprintf("[http-debug] attempt=%d status=%d duration_ms=%d response_bytes=%d error=%q preview=%q",
-			attempt.Attempt, attempt.StatusCode, attempt.DurationMs, attempt.ResponseBytes, attempt.Error, attempt.ResponsePreview))
+		lines = append(lines, fmt.Sprintf("[http-debug] attempt=%d status=%d duration_ms=%d response_bytes=%d error=%q",
+			attempt.Attempt, attempt.StatusCode, attempt.DurationMs, attempt.ResponseBytes, attempt.Error))
 	}
 	return strings.Join(lines, "\n")
 }

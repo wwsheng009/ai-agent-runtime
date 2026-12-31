@@ -595,9 +595,6 @@ func humanizeActorExecutorError(session *ChatSession, err error) error {
 			if snapshot.ResponseArtifactPath != "" {
 				details = append(details, "response_artifact="+resolveAbsoluteChatPath(snapshot.ResponseArtifactPath))
 			}
-			if snapshot.ResponsePreview != "" {
-				details = append(details, "response_preview="+truncateUTF8Bytes(strings.TrimSpace(snapshot.ResponsePreview), 512))
-			}
 			if len(details) > 0 {
 				message += " 最近一次响应诊断：" + strings.Join(details, " | ")
 			}

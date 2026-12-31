@@ -16,7 +16,6 @@ type chatRuntimeHTTPCaptureSnapshot struct {
 	Protocol             string
 	Model                string
 	ResponseStatus       int
-	ResponsePreview      string
 	ErrorText            string
 	ArtifactDir          string
 	RequestArtifactPath  string
@@ -34,7 +33,6 @@ func (c *chatRuntimeHTTPCapture) Reset() {
 	c.lastProtocol = ""
 	c.lastModel = ""
 	c.lastResponseStatus = 0
-	c.lastResponsePreview = ""
 	c.lastError = ""
 	c.lastRequestArtifact = ""
 	c.lastResponseArtifact = ""
@@ -63,8 +61,8 @@ func (c *chatRuntimeHTTPCapture) setArtifactDirLocked(dir string) {
 	c.pendingArtifactSeq = 0
 }
 
-// %03d sets a minimum width. A long WebSocket session can emit thousands
-// of transport events, even when only the last 256 files are retained.
+// %03d sets a minimum width. Older WebSocket logs can have sequences
+// beyond 999 even in directories limited to 256 files.
 func maxRuntimeHTTPArtifactSequence(dir string) int {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -93,6 +91,7 @@ func (c *chatRuntimeHTTPCapture) Record(event runtimellm.HTTPDebugEvent) {
 	if c == nil {
 		return
 	}
+	event = httpDiagnosticEvent(event)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if value := strings.TrimSpace(event.Source); value != "" {
@@ -109,9 +108,6 @@ func (c *chatRuntimeHTTPCapture) Record(event runtimellm.HTTPDebugEvent) {
 	}
 	if event.ResponseStatusCode > 0 {
 		c.lastResponseStatus = event.ResponseStatusCode
-	}
-	if value := strings.TrimSpace(event.ResponseBodyPreview); value != "" {
-		c.lastResponsePreview = value
 	}
 	if value := strings.TrimSpace(event.Error); value != "" {
 		c.lastError = value
@@ -139,6 +135,8 @@ func (c *chatRuntimeHTTPCapture) NextArtifactPath(dir, phase, source string) (st
 	sequence := 0
 	switch strings.ToLower(strings.TrimSpace(phase)) {
 	case "request":
+		c.lastRequestArtifact, c.lastResponseArtifact = "", ""
+		c.lastResponseStatus, c.lastError = 0, ""
 		c.artifactCounter++
 		sequence = c.artifactCounter
 		c.pendingArtifactSeq = sequence
@@ -189,7 +187,6 @@ func (c *chatRuntimeHTTPCapture) Snapshot() chatRuntimeHTTPCaptureSnapshot {
 		Protocol:             c.lastProtocol,
 		Model:                c.lastModel,
 		ResponseStatus:       c.lastResponseStatus,
-		ResponsePreview:      c.lastResponsePreview,
 		ErrorText:            c.lastError,
 		ArtifactDir:          c.artifactDir,
 		RequestArtifactPath:  c.lastRequestArtifact,

@@ -14,6 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/llmtest"
@@ -42,6 +43,115 @@ func TestSharedChatCodexFullReuse(test *testing.T) {
 
 func TestSharedChatCodexIncrementalReuse(test *testing.T) {
 	checkSharedChatCodexReuse(test, true)
+}
+
+func TestSharedChatCodexResample(t *testing.T) {
+	for _, mode := range []string{"continue", "duplicate", "recorded", "conflict", "unsafe", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			server := llmtest.NewResponses(t, func(conn *websocket.Conn, n int) bool {
+				switch n {
+				case 1:
+					return llmtest.ToolThenText(conn, 1)
+				case 2:
+					if mode == "unsafe" {
+						conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_item.done","item":{"type":"function_call","call_id":"b","name":"probe","arguments":"{}"}}`))
+					} else {
+						conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"result: "}`))
+						if mode == "recorded" || mode == "conflict" {
+							args := "{}"
+							if mode == "conflict" {
+								args = `{"different":true}`
+							}
+							conn.WriteJSON(map[string]any{"type": "response.output_item.done", "output_index": 1,
+								"item": map[string]string{"type": "function_call", "call_id": "call_a", "name": "read_logs", "arguments": args}})
+							return false // disconnect after a previously executed call
+						}
+					}
+					return conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.failed","response":{"id":"broken","status":"failed","error":{"code":"server_error","message":"pirten: connection lost mid-reply (unexpected EOF)"}}}`)) == nil
+				case 3:
+					if mode == "duplicate" {
+						return llmtest.ToolThenText(conn, 1)
+					}
+				}
+				return llmtest.ToolThenText(conn, n)
+			})
+			session := responsesChat(server, true)
+			defer session.codexResponses.Close()
+			session.Provider.Codex.Websocket.Incremental = new(true)
+			session.RetryConfig.DisableRetries = mode == "disabled"
+			tools := new(responsesToolCounter)
+			var streamed string
+			ctx := agent.WithTurnID(t.Context(), "turn")
+			result, err := chatcore.ExecuteToolLoop(ctx, chatcore.ToolLoopRequest{
+				Session: sharedRequestSession(ctx, session), Stream: true, Prompt: "check",
+				Provider: &aicliProviderTurnExecutor{session: session}, ToolExecutor: tools,
+				EventSink: func(event chatcore.ChatEvent) {
+					if event.Type == chatcore.EventResult {
+						streamed += event.Content
+					}
+				},
+			})
+			require.Equal(t, 1, tools.calls)
+			if mode == "unsafe" || mode == "disabled" || mode == "conflict" {
+				require.True(t, llm.ReplayBlocked(err))
+				require.Equal(t, [3]int{1, 2, 0}, server.Counts())
+				return
+			}
+			require.NoError(t, err)
+			if mode == "duplicate" {
+				require.Equal(t, [3]int{3, 4, 0}, server.Counts())
+				require.Equal(t, server.Frames()[2].Body["input"], server.Frames()[3].Body["input"])
+			} else {
+				require.Equal(t, [3]int{2, 3, 0}, server.Counts())
+			}
+			require.Equal(t, "result: ok", streamed)
+			require.Len(t, result.History, 4)
+			require.Equal(t, streamed, result.History[3].Content)
+			frames := server.Frames()
+			require.Equal(t, "first", frames[1].Body["previous_response_id"])
+			require.NotContains(t, frames[2].Body, "previous_response_id")
+			input := frames[2].Body["input"].([]any)
+			require.Len(t, input, 4)
+			require.Equal(t, "assistant", input[3].(map[string]any)["role"])
+			require.Equal(t, "function_call", input[1].(map[string]any)["type"])
+			require.Equal(t, "function_call_output", input[2].(map[string]any)["type"])
+		})
+	}
+}
+
+func TestLocalAgentCodexResample(t *testing.T) {
+	server := llmtest.NewResponses(t, func(conn *websocket.Conn, n int) bool {
+		if n == 1 {
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"answer: "}`))
+			return conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.failed","response":{"error":{"code":"server_error","message":"upstream failed"}}}`)) == nil
+		}
+		return conn.WriteMessage(websocket.TextMessage, llmtest.Completed(n)) == nil
+	})
+	s := responsesChat(server, true)
+	s.Stream = true
+	p, err := llm.NewProvider(&llm.ProviderConfig{
+		Type: "codex", Name: "p", DefaultModel: s.Model, BaseURL: s.BaseURL, Codex: s.Provider.Codex,
+	})
+	require.NoError(t, err)
+	r := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", MaxRetries: 2, RetryTuning: llm.RetryTuning{Schedule: []time.Duration{time.Millisecond}}})
+	defer r.Responses.Close()
+	require.NoError(t, r.RegisterProvider("p", p))
+	a := buildLocalChatAgent(s, &localChatRuntimeHost{Bootstrap: &bootstrap.Manager{}}, nil, "", "", "")
+	cfg := buildLocalChatLoopConfig(nil, s)
+	var rendered string
+	cfg.StreamSink = func(chunk llm.StreamChunk) {
+		switch chunk.Type {
+		case llm.EventTypeReset:
+			rendered = ""
+		case llm.EventTypeText:
+			rendered += chunk.Content
+		}
+	}
+	result, err := agent.NewReActLoop(a, r, cfg).RunWithSession(agent.WithTurnID(t.Context(), "turn"), "check", s.RuntimeSession)
+	require.NoError(t, err)
+	require.Equal(t, [3]int{2, 2, 0}, server.Counts())
+	require.Equal(t, "answer: ok", result.Output)
+	require.Equal(t, result.Output, rendered)
 }
 
 func TestCodexLiteProviderLimitIsNotRequestBudget(t *testing.T) {
@@ -175,8 +285,26 @@ func checkSharedChatCodexReuse(test *testing.T, incremental bool) {
 		}
 		ctx := agent.WithTurnID(test.Context(), turn)
 		executor := &aicliProviderTurnExecutor{session: session}
-		result, err := chatcore.ExecuteToolLoop(ctx, chatcore.ToolLoopRequest{Session: sharedRequestSession(ctx, session), Stream: true, Prompt: []string{"check", "next"}[step], History: history, Provider: executor, ToolExecutor: tools})
+		result, err := chatcore.ExecuteToolLoop(ctx, chatcore.ToolLoopRequest{
+			Session: sharedRequestSession(ctx, session), Stream: true, Prompt: []string{"check", "next"}[step],
+			History: history, Provider: executor, ToolExecutor: tools,
+			ResolvedProvider: session.ProviderName, ResolvedModel: session.Model,
+			RequestProgress: chatRequestProgress(session), OnRequestProgress: func(progress historyguard.RequestProgress) {
+				saveChatRequestProgress(session, progress)
+			},
+		})
 		require.NoError(test, err)
+		last := lastChatCodexRequest(session)
+		require.NotNil(test, last)
+		require.Equal(test, step+2, last.Count)
+		stats := last.Sent.Codex
+		require.Positive(test, stats.WebSocketBytes)
+		require.Equal(test, incremental, stats.Incremental)
+		require.Equal(test, 1, stats.FunctionCalls)
+		require.Equal(test, 1, stats.ToolResults)
+		require.Equal(test, step, stats.AssistantText)
+		require.Len(test, server.Frames()[step+1].Body["input"], stats.WebSocketItems)
+		require.Empty(test, chatSurfaceCompactTurnsStatusSegment(session).full)
 		history = result.History
 	}
 	require.Equal(test, 1, tools.calls)
@@ -199,6 +327,7 @@ func TestSharedChatCodexFallbackNoReplay(test *testing.T) {
 			server := llmtest.NewResponses(test, nil)
 			server.FailFallback(kind)
 			session := responsesChat(server, true)
+			session.RetryConfig.DisableRetries = kind == "status" || kind == "truncated"
 			defer session.codexResponses.Close()
 			ctx, cancel := context.WithTimeout(agent.WithTurnID(test.Context(), "turn"), 2*time.Second)
 			defer cancel()
@@ -216,6 +345,7 @@ func TestSharedChatCodexNoReplay(test *testing.T) {
 			test.Run(mode+"/"+kind, func(test *testing.T) {
 				server := llmtest.NewResponses(test, llmtest.Fault(kind))
 				session := responsesChat(server, mode == "reuse")
+				session.RetryConfig.DisableRetries = kind == "empty" || kind == "created" || kind == "text"
 				defer session.codexResponses.Close()
 				if kind == "partial" || kind == "flush" {
 					session.HTTPClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {

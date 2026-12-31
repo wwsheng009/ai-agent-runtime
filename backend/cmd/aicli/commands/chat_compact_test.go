@@ -28,7 +28,7 @@ func TestChatCompactModesAndCompletion(t *testing.T) {
 	for _, candidate := range candidates {
 		tokens = append(tokens, candidate.Command)
 	}
-	if strings.Join(tokens, "|") != "auto|summary|native|deterministic|handoff" {
+	if strings.Join(tokens, "|") != "auto|summary|native|deterministic|custom|handoff" {
 		t.Fatalf("unexpected compact completions: %v", tokens)
 	}
 	if hint := formatCompactSkipReason(compactruntime.Status{Reason: "remote_compact_unsupported"}); !strings.Contains(hint, "/compact summary") {

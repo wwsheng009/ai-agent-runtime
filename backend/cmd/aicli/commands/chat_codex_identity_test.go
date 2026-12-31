@@ -353,10 +353,10 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 				require.Equal(t, current.ID, v.Header.Get("Thread-Id"))
 				require.Equal(t, fmt.Sprintf("%s:%d", current.ID, epoch), v.Client["x-codex-window-id"])
 				require.Equal(t, v.Client["x-codex-window-id"], v.Header.Get("X-Codex-Window-Id"))
-				require.Equal(t, fmt.Sprintf("%s#prompt-cache-epoch-%d", current.ID, epoch), v.Key)
+				require.Equal(t, current.ID+"#prompt-cache-epoch-4", v.Key)
 				require.Equal(t, v.Key, v.Header.Get("Session-Id"))
 				require.Equal(t, epoch == 5, strings.Contains(string(v.Input), "shared-checkpoint"))
-				require.Equal(t, epoch == 4, strings.Contains(string(v.Input), "prefix-before-compact"))
+				require.Equal(t, 1, strings.Count(string(v.Input), "prefix-before-compact"))
 			}
 			if !stopped {
 				checkTurn("turn-compact")

@@ -74,7 +74,7 @@ func TestBuildLocalAvailableTeamsTurnMessageUsesLocalProductScope(t *testing.T) 
 	require.Equal(t, "team_directory", types.InstructionSourceOf(*gemini))
 	enabled := true
 	session.Provider.Protocol = "codex"
-	require.Empty(t, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
+	require.Equal(t, types.InstructionScopeSession, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
 	session.Provider.Codex.SupportsWebsockets = &enabled
 	stable := buildLocalAvailableTeamsTurnMessage(ctx, session)
 	require.NotNil(t, stable)
@@ -83,5 +83,5 @@ func TestBuildLocalAvailableTeamsTurnMessageUsesLocalProductScope(t *testing.T) 
 	require.Equal(t, "team_directory", types.InstructionSourceOf(*stable))
 	disabled := false
 	session.Provider.Codex.Websocket.Reuse = &disabled
-	require.Empty(t, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
+	require.Equal(t, types.InstructionScopeSession, types.InstructionScopeOf(*buildLocalAvailableTeamsTurnMessage(ctx, session)))
 }

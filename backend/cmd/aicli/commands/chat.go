@@ -584,7 +584,6 @@ type chatRuntimeHTTPCapture struct {
 	lastProtocol         string
 	lastModel            string
 	lastResponseStatus   int
-	lastResponsePreview  string
 	lastError            string
 	artifactDir          string
 	lastRequestArtifact  string

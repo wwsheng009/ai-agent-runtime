@@ -956,7 +956,12 @@ func (c *aicliFunctionCatalog) ExecuteFunctionWithMeta(ctx context.Context, name
 	if !found || fn == nil {
 		return "", nil, fmt.Errorf("function '%s' not found", name)
 	}
-	if local, ok := fn.(*functions.RuntimeToolFunction); ok && toolmutation.Local(name, local.DefinitionMetadata()) {
+	local, isRuntime := fn.(*functions.RuntimeToolFunction)
+	isLocalMutation := isRuntime && toolmutation.Local(name, local.DefinitionMetadata())
+	if toolmutation.BoundLocal(ctx, name) && !isLocalMutation {
+		return "", nil, fmt.Errorf("local tool %s no longer available", name)
+	}
+	if isLocalMutation {
 		target, params, err := toolmutation.Resolve(name, args)
 		if err != nil {
 			return "", nil, err

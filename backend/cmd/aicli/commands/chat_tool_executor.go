@@ -13,12 +13,35 @@ import (
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 type aicliToolExecutor struct {
 	session       *ChatSession
 	scopeProvider func() aicliLogScope
+}
+
+func (session *ChatSession) handoffWrite(ctx context.Context, _ string, call runtimetypes.ToolCall, _ []runtimetypes.Message) (map[string]any, error) {
+	if session.DisableTools || chatSessionEffectiveReadOnly(session) || chatPlanModeActive(session) {
+		return nil, fmt.Errorf("file handoff requires a writable workspace with tools enabled")
+	}
+	root := resolveLocalWorkspacePath(nil, session)
+	if root == "" {
+		return nil, fmt.Errorf("handoff requires a writable workspace")
+	}
+	ctx = toolctx.WithWorkspaceRoot(ctx, root)
+	for _, tool := range stableSharedToolDefinitions(session) {
+		if tool.Name != "write" || call.Name != tool.Name || !toolmutation.LocalSnapshot(tool) {
+			continue
+		}
+		result := (&aicliToolExecutor{session: session}).ExecuteTool(toolmutation.BindLocal(ctx, call.Name), call)
+		if result.Error != "" {
+			return nil, fmt.Errorf("%s", result.Error)
+		}
+		return result.Metadata, nil
+	}
+	return nil, fmt.Errorf("handoff requires a local write tool")
 }
 
 func (e *aicliToolExecutor) ExecuteTool(ctx context.Context, call runtimetypes.ToolCall) runtimechatcore.ToolResult {

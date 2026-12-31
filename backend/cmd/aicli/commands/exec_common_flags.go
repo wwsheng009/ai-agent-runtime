@@ -65,6 +65,6 @@ func registerExecSharedFlags(cmd *cobra.Command, exclude map[string]bool) {
 
 	flags.StringSliceP("config-override", "C", nil, "配置覆盖 key=value（-c 已被 root --config 使用）")
 
-	flags.Bool("debug-http", false, "HTTP 调试输出")
+	flags.Bool("debug-http", false, httpDebugFlagHelp)
 	flags.Bool("fail-fast", false, "禁用自动重试")
 }

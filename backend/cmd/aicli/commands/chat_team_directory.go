@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -43,12 +42,10 @@ func buildLocalAvailableTeamsTurnMessage(ctx context.Context, session *ChatSessi
 	if content == "" {
 		return nil
 	}
-	codex := session.Provider.Codex
 	protocol := session.Provider.GetProtocol()
 	// Gemini folds a trailing system message into the latest user parts.
 	// Use the leading instruction slot instead, including on resumed turns.
-	if protocol == "gemini" || (protocol == "codex" && codex.Websocket.IncrementalEnabled() &&
-		llm.CodexWebSocketEnabled(codex, session.Model, chatSessionModelCapabilities(session), false)) {
+	if protocol == "gemini" || protocol == "codex" {
 		// Rebuild on every turn, but place the directory with the other
 		// prompt-only instructions. A changed directory invalidates the
 		// continuation through the normal instructions comparison.

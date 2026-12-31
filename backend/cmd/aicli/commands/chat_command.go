@@ -120,7 +120,7 @@ func registerChatFlags(cmd *cobra.Command) {
 	cmd.Flags().String("session-query", "", "按会话 ID/标题/摘要/provider/model/工作目录模糊筛选")
 	cmd.Flags().Int("session-limit", 20, "文本会话列表（/sessions、启动选择器）的最大展示数量；/resume 交互选择器按需分页，不受此限制")
 	cmd.Flags().Bool("disable-tools", false, "禁用 aicli chat 的 tools/skills 暴露，避免上游 function calling 兼容性问题")
-	cmd.Flags().Bool("debug-http", false, "记录 chat 请求的 HTTP 调试信息（重试尝试、状态码、最后响应预览）")
+	cmd.Flags().Bool("debug-http", false, httpDebugFlagHelp)
 	cmd.Flags().Bool("fail-fast", false, "调试模式：禁用自动重试，首次失败立即返回")
 	cmd.Flags().StringSlice("skills-dir", nil, "附加外部 skills 目录（可重复指定），与系统级 skills 一起加载")
 	cmd.Flags().StringSlice("skill", nil, "附加 skill 目录（可重复指定；等价 --skills-dir，Agent Skills 口径）")
