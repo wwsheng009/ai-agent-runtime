@@ -83,6 +83,7 @@ export type RuntimeModelProviderRecord = {
   default_model?: string;
   models: string[];
   model_count?: number;
+  model_sources?: Record<string, "configured" | "mapped" | "example" | "discovered">;
   model_capabilities?: Record<string, RuntimeModelCapabilitySpec>;
   supports_tools?: boolean;
   supports_streaming?: boolean;

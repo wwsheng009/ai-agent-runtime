@@ -385,6 +385,11 @@ export const enWorkspaceBase = {
     reasoningDefault: "Default",
     reasoningDefaultWithValue: "Default ({{effort}})",
     modelPanel: {
+      configured: "Configured",
+      mapped: "Mapped",
+      discovered: "Listed",
+      unknownSource: "Source unknown",
+      examples: "Protocol examples · not verified",
       trigger: "Model & reasoning",
       title: "Model & reasoning",
       close: "Close",
@@ -434,6 +439,8 @@ export const enWorkspaceBase = {
         modeNativeDescription:
           "Only use the provider's dedicated endpoint. Do not fall back to a model summary.",
         modeDeterministic: "Local summary",
+        modeCustom: "Custom file handoff",
+        modeCustomDescription: "Use the model’s configured prompts to save a workspace handoff document and start a fresh context.",
         modeDeterministicDescription: "Extract key points locally and replace context without calling a model.",
         modeHandoff: "New session handoff",
         modeHandoffDescription: "Summarize visible dialogue locally without calling a model or changing history.",
@@ -574,7 +581,7 @@ export const enWorkspaceBase = {
       retry: "retry {{name}}",
       previewAlt: "{{name}} preview",
       uploading: "uploading",
-      uploaded: "uploaded",
+      uploaded: "uploaded, ready to send",
       uploadFailed: "upload failed",
       uploadingCount: "{{count}} attachment(s) uploading",
       readyCount: "{{count}} attachment(s) uploaded — sent with the message",
@@ -583,11 +590,12 @@ export const enWorkspaceBase = {
       blockedUnsettled:
         "{{count}} attachment(s) unfinished: retry or remove them before sending",
       needsSession:
-        "start this session with a text message before sending image attachments",
+        "Waiting for the session ID. Keep your images and check the session list.",
+      setupFailed: "Image prompt not sent. Check the session list and settings: {{reason}}",
       sent: "sent {{count}} image(s)",
       sentWithNotes: "sent {{count}} image(s); server notes: {{notes}}",
       busyPending:
-        "session is busy — this turn was not submitted; attachments stay in the draft rail",
+        "Waiting for the session result or approval. Do not send again.",
       sendFailed: "image prompt failed: {{reason}}",
       sendUnavailable: "image prompt endpoint unavailable: {{reason}}",
       rejected:
@@ -610,6 +618,9 @@ export const enWorkspaceBase = {
       actions: "actions",
       workspace: "workspace",
       workspaceClear: "No workspace",
+      workspaceDefault: "Runtime default directory (unbound)",
+      workspaceMissing: "Directory unavailable — select again",
+      workspaceAdd: "Add directory",
       workspaceClearDescription:
         "Use the runtime default without a selected workspace",
       workspaceLoading: "Loading available workspaces…",
@@ -646,10 +657,10 @@ export const enWorkspaceBase = {
         unavailable: "there is no session to rename",
       },
       feedback: {
-        description: "send feedback",
+        description: "record feedback in the local log only",
         argumentHint: "<feedback>",
         needText: "provide feedback text: /feedback <text>",
-        recorded: "feedback recorded",
+        recorded: "Feedback recorded in the local log. Nothing was sent to the developers.",
       },
       model: {
         description: "switch the model for the current session",

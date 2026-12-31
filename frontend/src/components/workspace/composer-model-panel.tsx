@@ -57,6 +57,7 @@ export type ComposerModelPanelProps = {
   /** 禁用原因：作为触发器 title，让「为什么点不动」可见。 */
   disabledReason?: string | null;
   modelOptions: readonly string[];
+  modelSources?: Record<string, string>;
   onModelChange: (model: string) => void;
   onProviderChange: (provider: string) => void;
   onReasoningEffortChange: (effort: string) => void;
@@ -72,6 +73,7 @@ export function ComposerModelPanel({
   disabled = false,
   disabledReason = null,
   modelOptions,
+  modelSources,
   onModelChange,
   onProviderChange,
   onReasoningEffortChange,
@@ -111,11 +113,13 @@ export function ComposerModelPanel({
     ? selectedReasoningEffort
     : defaultEffortLabel;
 
-  function goBackToRoot() {
-    setView({ level: "root" });
+  const goBackToRoot = useCallback(() => {
+    setView((current) => current.level === "section"
+      ? { level: "root", returnTo: current.section }
+      : current);
     setProviderQuery("");
     setModelQuery("");
-  }
+  }, []);
 
   function hasSection(id: ComposerModelPanelSectionId) {
     return sections.some((section) => section.id === id);
@@ -301,7 +305,10 @@ export function ComposerModelPanel({
       return;
     }
 
-    panelRef.current?.focus();
+    const returnRow = view.returnTo && panelRef.current?.querySelector<HTMLButtonElement>(
+      `[data-composer-model-panel-row="${view.returnTo}"]`,
+    );
+    (returnRow ?? panelRef.current)?.focus();
   }, [open, view]);
 
   useEffect(() => {
@@ -330,7 +337,7 @@ export function ComposerModelPanel({
 
       // 二级菜单里的 Esc 只退一层：先回一级，再按一次才关面板。
       if (view.level === "section") {
-        setView({ level: "root" });
+        goBackToRoot();
         return;
       }
 
@@ -344,7 +351,7 @@ export function ComposerModelPanel({
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleWindowKeyDown);
     };
-  }, [closePanel, open, view]);
+  }, [closePanel, goBackToRoot, open, view]);
 
   useEffect(() => {
     if (!open || typeof window === "undefined") {
@@ -430,6 +437,7 @@ export function ComposerModelPanel({
           setView({ level: "section", section });
         }}
         modelFilterEmpty={modelFilterEmpty}
+        modelSources={modelSources}
         modelQuery={modelQuery}
         onModelQueryChange={setModelQuery}
         onProviderQueryChange={setProviderQuery}

@@ -4,7 +4,7 @@
 //
 // 边界：
 // - 只渲染宿主持有的目录投影（按 provider 分组），不做任何拉取 / 缓存 / 推断；
-// - 选中即调用宿主同一 `onModelChange`（provider 归属由运行时目录解析，弹窗不猜）；
+// - 将选中行的模型和 provider 一并交给宿主，避免同名模型切错账户；
 // - 加载中 / 失败 / 目录为空 / 检索无匹配各自如实呈现，**不补占位模型、不伪造默认选中**。
 
 import {
@@ -35,7 +35,7 @@ export type ComposerModelDialogProps = {
   loading: boolean;
   onClose: () => void;
   /** 应用模型：与常驻座位同一处理器。 */
-  onSelect: (model: string) => void;
+  onSelect: (model: string, provider: string) => void;
   open: boolean;
   selectedModel: string;
   selectedProvider: string;
@@ -153,7 +153,7 @@ function ComposerModelDialogBody({
         }
         // 阻止 Enter 触发行按钮的默认激活，避免同一次按键应用两次。
         event.preventDefault();
-        onSelect(activeRow.model);
+        onSelect(activeRow.model, activeRow.provider);
       }
     },
     [activeIndex, activeRow, onSelect, rows.length],
@@ -287,7 +287,7 @@ function ComposerModelDialogBody({
                     data-composer-model-option-active={highlighted ? "true" : undefined}
                     data-composer-model-option-current={current ? "true" : undefined}
                     key={`${group.provider}:${model}`}
-                    onClick={() => onSelect(model)}
+                    onClick={() => onSelect(model, group.provider)}
                     onMouseEnter={() => {
                       if (index !== undefined) {
                         setActiveOverride(index);

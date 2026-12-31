@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 export type ComposerModelPanelSurfaceProps = {
   activeSection?: ComposerModelPanelSection;
   modelFilterEmpty: boolean;
+  modelSources?: Record<string, string>;
   modelPending: boolean;
   modelQuery: string;
   reasoningPending: boolean;
@@ -41,6 +42,7 @@ export type ComposerModelPanelSurfaceProps = {
 export function ComposerModelPanelSurface({
   activeSection,
   modelFilterEmpty,
+  modelSources,
   modelPending,
   modelQuery,
   onBackToRoot,
@@ -67,6 +69,7 @@ export function ComposerModelPanelSurface({
       : null;
   const filterQuery = filterSection === "provider" ? providerQuery : modelQuery;
   const filterEmpty = filterSection === "provider" ? providerFilterEmpty : modelFilterEmpty;
+  const examples = Object.keys(modelSources ?? {}).filter((id) => modelSources?.[id] === "example");
   const filterPlaceholder =
     filterSection === "provider"
       ? t("composer.modelPanel.providerFilterPlaceholder")
@@ -96,7 +99,7 @@ export function ComposerModelPanelSurface({
       style={{ position: "fixed", ...position }}
       tabIndex={-1}
       className={cn(
-        "z-[160] flex w-max max-w-[min(24rem,calc(100vw-1rem))] flex-col overflow-hidden",
+        "z-[160] flex w-max max-w-[min(24rem,var(--popover-available-width))] flex-col overflow-hidden",
         "rounded-card-lg border border-border bg-surface-overlay shadow-[0_10px_24px_rgba(0,0,0,0.24)] outline-none",
       )}
     >
@@ -108,7 +111,7 @@ export function ComposerModelPanelSurface({
             data-composer-model-panel-back
             onClick={onBackToRoot}
             title={t("composer.modelPanel.back")}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground sm:size-6"
           >
             <ChevronLeftIcon size={12} aria-hidden="true" />
           </button>
@@ -126,7 +129,7 @@ export function ComposerModelPanelSurface({
           data-composer-model-panel-close
           onClick={onClose}
           title={t("composer.modelPanel.close")}
-          className="ml-auto inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground"
+          className="ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-control text-muted-foreground transition hover:bg-surface-soft hover:text-foreground sm:size-6"
         >
           <XIcon size={12} aria-hidden="true" />
         </button>
@@ -202,9 +205,23 @@ export function ComposerModelPanelSurface({
                     {option.selected ? <CheckIcon size={13} aria-hidden="true" /> : null}
                   </span>
                   <span className="truncate text-base">{option.label}</span>
+                  {activeSection.id === "model" && (
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      {modelSources?.[option.value] === "configured" ? t("composer.modelPanel.configured")
+                        : modelSources?.[option.value] === "mapped" ? t("composer.modelPanel.mapped")
+                        : modelSources?.[option.value] === "discovered" ? t("composer.modelPanel.discovered")
+                        : t("composer.modelPanel.unknownSource")}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
+          )}
+          {activeSection.id === "model" && examples.length > 0 && (
+            <details className="max-h-24 overflow-y-auto px-3 py-2 text-xs text-muted-foreground">
+              <summary className="cursor-pointer">{t("composer.modelPanel.examples")}</summary>
+              {examples.join(" · ")}
+            </details>
           )}
         </div>
       ) : (

@@ -96,8 +96,8 @@ describe("runtime model catalog helpers", () => {
         model: "gpt-4o",
       }),
     ).toEqual({
-      provider: "openai",
-      model: "gpt-4o",
+      provider: "anthropic",
+      model: "claude-3-7-sonnet",
     });
 
     expect(
@@ -108,6 +108,17 @@ describe("runtime model catalog helpers", () => {
       provider: "anthropic",
       model: "claude-3-7-sonnet",
     });
+  });
+
+  it("never auto-selects protocol examples even as old defaults or stored choices", () => {
+    const catalog: RuntimeModelsResponse = {
+      default_provider: "local", default_model: "gpt-4", count: 2,
+      providers: [{ name: "local", default_model: "gpt-4", models: ["gpt-4", "ux-model"],
+        model_sources: { "gpt-4": "example", "ux-model": "configured" } }],
+    };
+    expect(findProviderForModel(catalog.providers, "gpt-4")).toBe("");
+    expect(resolveRuntimeModelSelection(catalog, { provider: "local", model: "gpt-4" }))
+      .toEqual({ provider: "local", model: "ux-model" });
   });
 
   it("keeps the preferred provider when the selected model is shared", () => {

@@ -8,7 +8,7 @@
 // - 关闭时不渲染；
 // - 目录未就绪的三种形态各自如实呈现：加载中 / 失败（带原因）/ 空目录；
 // - 分组与「当前选中」标记来自宿主数据（provider + 模型名同时匹配才算当前）；
-// - 选中回调把模型 id 原文交回宿主处理器（弹窗不猜 provider）；
+// - 选中回调把模型 id 和对应组的 provider 一起交回宿主；
 // - 检索与高亮都是本地行为，不新增数据通道。
 
 import { act } from "react";
@@ -138,7 +138,7 @@ describe("ComposerModelDialog", () => {
       (option as HTMLButtonElement).click();
     });
 
-    expect(props.onSelect).toHaveBeenCalledWith("deepseek-reasoner");
+    expect(props.onSelect).toHaveBeenCalledWith("deepseek-reasoner", "deepseek");
   });
 
   it("加载中且尚无模型时显示加载态（不显示空态）", () => {
@@ -213,7 +213,7 @@ describe("ComposerModelDialog", () => {
     expect(activeModel()).toBe("deepseek-reasoner");
 
     pressKey(input, "Enter");
-    expect(props.onSelect).toHaveBeenCalledWith("deepseek-reasoner");
+    expect(props.onSelect).toHaveBeenCalledWith("deepseek-reasoner", "deepseek");
   });
 
   it("检索后 Enter 应用的是过滤结果里的高亮行", () => {
@@ -222,7 +222,7 @@ describe("ComposerModelDialog", () => {
     const input = typeSearch("gpt");
     pressKey(input, "Enter");
 
-    expect(props.onSelect).toHaveBeenCalledWith("gpt-5");
+    expect(props.onSelect).toHaveBeenCalledWith("gpt-5", "openai");
     expect(props.onSelect).toHaveBeenCalledTimes(1);
   });
 });

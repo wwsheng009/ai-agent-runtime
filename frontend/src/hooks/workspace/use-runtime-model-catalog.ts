@@ -97,7 +97,8 @@ function getProviderModels(
 
   return provider.models.filter(
     (model): model is string =>
-      typeof model === "string" && model.trim().length > 0,
+      typeof model === "string" && model.trim().length > 0 &&
+      provider.model_sources?.[model] !== "example",
   );
 }
 
@@ -106,7 +107,7 @@ function providerSupportsModel(
   modelName: string,
 ) {
   const normalizedModelName = normalizeSelectionValue(modelName);
-  if (!provider || !normalizedModelName) {
+  if (!provider || !normalizedModelName || provider.model_sources?.[normalizedModelName] === "example") {
     return false;
   }
 
@@ -125,11 +126,7 @@ export function findProviderForModel(
     return "";
   }
 
-  const provider = providers.find(
-    (candidate) =>
-      getProviderModels(candidate).includes(normalizedModelName) ||
-      normalizeSelectionValue(candidate.default_model) === normalizedModelName,
-  );
+  const provider = providers.find((candidate) => providerSupportsModel(candidate, normalizedModelName));
   return provider?.name ?? "";
 }
 
@@ -159,7 +156,7 @@ function resolveProviderModel(
   ) {
     return normalizedDefaultModel;
   }
-  if (providerDefaultModel) {
+  if (providerDefaultModel && provider.model_sources?.[providerDefaultModel] !== "example") {
     return providerDefaultModel;
   }
   return providerModels[0] ?? "";
@@ -184,24 +181,11 @@ export function resolveRuntimeModelSelection(
     preferredProvider,
   );
 
-  let providerName =
-    preferredProviderRecord &&
-    (!preferredModel ||
-      providerSupportsModel(preferredProviderRecord, preferredModel))
-      ? preferredProvider
-      : "";
-  if (!providerName) {
+  // Model names overlap across providers. A stale pair must never redirect a
+  // user's prompt to the first account advertising the same name.
+  let providerName = preferredProviderRecord?.name ?? "";
+  if (!preferredProvider && !providerName) {
     providerName = findProviderForModel(catalog.providers, preferredModel);
-  }
-  if (
-    !providerName &&
-    preferredProvider &&
-    preferredProviderRecord
-  ) {
-    providerName = preferredProvider;
-  }
-  if (!providerName) {
-    providerName = findProviderForModel(catalog.providers, defaultModel);
   }
   if (
     !providerName &&
@@ -211,13 +195,13 @@ export function resolveRuntimeModelSelection(
     providerName = defaultProvider;
   }
   if (!providerName) {
-    providerName = catalog.providers[0]?.name ?? "";
+    providerName = findProviderForModel(catalog.providers, defaultModel) || catalog.providers[0]?.name || "";
   }
 
   const provider = findRuntimeProviderRecord(catalog.providers, providerName);
   return {
     provider: providerName,
-    model: resolveProviderModel(provider, preferredModel, defaultModel),
+    model: resolveProviderModel(provider, preferredProvider && !preferredProviderRecord ? "" : preferredModel, defaultModel),
   };
 }
 
@@ -313,10 +297,10 @@ export function useRuntimeModelCatalog() {
     );
   }
 
-  function setSelectedModel(modelName: string) {
+  function setSelectedModel(modelName: string, providerName?: string) {
     setSelection((currentSelection) =>
       resolveRuntimeModelSelection(runtimeModels, {
-        provider: currentSelection.provider,
+        provider: providerName ?? currentSelection.provider,
         model: modelName,
       }),
     );

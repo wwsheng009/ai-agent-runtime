@@ -31,7 +31,8 @@ export function composerModelCatalogGroups(
   return catalog.providers
     .map((provider) => ({
       provider: provider.name,
-      models: [...new Set(provider.models.filter((model) => model.trim().length > 0))],
+      models: [...new Set(provider.models.filter((model) =>
+        model.trim().length > 0 && provider.model_sources?.[model] !== "example"))],
     }))
     .filter((group) => group.models.length > 0);
 }
