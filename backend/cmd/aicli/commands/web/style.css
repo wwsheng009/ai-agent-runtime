@@ -1995,9 +1995,9 @@ body.sidebar-collapsed #sidebar {
 .config-form-grid .cfg-item { display: flex; flex-direction: column; gap: 3px; }
 .config-form-grid .cfg-check { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); }
 .config-form-block { margin-bottom: 10px; }
-.cfg-privacy, .cfg-codex-ws { padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
-.cfg-codex-ws select:disabled { opacity: .6; cursor: not-allowed; }
-.cfg-codex-ws .cfg-hint { margin: 6px 0; line-height: 1.5; }
+.cfg-privacy, .cfg-codex { padding: 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.cfg-codex select:disabled { opacity: .6; cursor: not-allowed; }
+.cfg-codex .cfg-hint { margin: 6px 0; line-height: 1.5; overflow-wrap: anywhere; }
 .cfg-privacy .cfg-label-row { flex-wrap: wrap; }
 .cfg-privacy .cfg-hint { margin: 5px 0; }
 .cfg-privacy-rule { display: grid; gap: 7px; grid-template-columns: 110px 1fr 1fr auto; align-items: center; margin-top: 8px; }

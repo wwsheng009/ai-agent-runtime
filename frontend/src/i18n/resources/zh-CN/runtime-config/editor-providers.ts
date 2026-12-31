@@ -9,6 +9,13 @@ export const zhRuntimeConfigEditorProviders = {
       auto: "跟随会话模型",
       hint: "留空时使用当前会话的模型，也可选择或输入此供应商的其他模型。",
     },
+    remoteCompaction: {
+      label: "Codex 原生压缩协议",
+      default: "默认（V1）",
+      v1: "V1 — 专用压缩接口",
+      v2: "V2 — Responses 原生压缩",
+      hint: "V1 使用 /responses/compact。V2 通过 HTTP/SSE 向 /responses 发送 compaction_trigger，仅在网关支持时选择。此设置不启用模型的原生压缩，也不改变触发阈值。",
+    },
     websocket: {
       title: "Codex WebSocket",
       scope: "仅用于 Codex Responses 流式请求。默认按模型偏好选择，模型未指定时用 HTTP。独立 CLI 直连需在此选择优先使用 WebSocket。",
@@ -389,13 +396,13 @@ export const zhRuntimeConfigEditorProviders = {
             "通过普通模型接口生成摘要，并非离线压缩。",
           autoCompactModeNative: "原生协议压缩",
           autoCompactModeNativeDescription:
-            "优先调用专用接口，接口不可用时尝试模型摘要。",
+            "优先使用供应商的原生压缩协议，不可用时尝试模型摘要。",
           autoCompactModeDeterministic: "本地规则摘要",
           autoCompactModeDeterministicDescription:
             "根据已有历史提取要点并替换上下文，生成摘要时不请求模型。",
           supportsRemoteCompact: "原生压缩接口",
           supportsRemoteCompactHint:
-            "仅在端点支持时启用，例如 Codex 的 /responses/compact。关闭后自动和手动压缩都不会调用该接口。",
+            "此项控制模型是否支持原生压缩，关闭后自动和手动压缩都不会使用原生协议。Codex 的 V1 / V2 在供应商的「连接与凭据」中选择。",
           nativeEnabled: "启用",
           nativeDisabled: "关闭",
           nativeDisabledHint: "原生接口已关闭，自动压缩将改用模型摘要。",

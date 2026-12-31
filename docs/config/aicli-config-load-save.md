@@ -251,6 +251,10 @@ model_capabilities:
 
 旧配置中的 `local`、`remote` 需分别改为 `summary`、`native`。`supports_remote_compact` 仍是能力声明，不是压缩模式。详见[上下文压缩](../compact/README.md)。
 
+`providers.items.<provider>.codex.remote_compaction` 单独选择 Codex 原生压缩协议。省略或 `v1` 使用专用 `/responses/compact`，仅确认网关支持时设 `v2`。V2 在该供应商的普通 Responses 路径通过 HTTP/SSE 发送 `compaction_trigger`，不使用 WebSocket。此开关不改变模型的 `supports_remote_compact`、压缩触发阈值、`request_profile` 或身份设置。
+
+两个前端都可在编辑 `codex` 供应商时设置「Codex 原生压缩协议」：主前端进入「连接与凭据」，AICLI Micro Web 在供应商表单中、Codex WebSocket 设置上方选择。「默认（V1）」删除 `remote_compaction`，另两项显式写入 `v1` 或 `v2`。此选择适用于该供应商下所有使用原生压缩的模型，即使强制 HTTP 也可用。模型级的「原生压缩接口」仅声明支持能力，不能切换协议版本。
+
 ### 模型级按计数自动压缩
 
 同一份 `model_capabilities` 还可以为模型配置按计数触发的自动压缩：

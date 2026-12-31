@@ -1179,7 +1179,20 @@
                 </div>
                 <div class="cfg-hint" id="cfg-provider-api-key-hint"></div>
               </div>
-              <section id="cfg-codex-ws" class="config-form-block cfg-codex-ws" aria-label="Codex WebSocket" hidden>
+              <section id="cfg-codex-compaction" class="config-form-block cfg-codex" aria-label="Codex 原生压缩协议" hidden>
+                <div class="config-form-grid">
+                  <label class="cfg-item">
+                    <strong>Codex 原生压缩协议</strong>
+                    <select id="cfg-codex-remote-compaction" aria-describedby="cfg-codex-compaction-hint">
+                      <option value="">默认（V1）</option>
+                      <option value="v1">V1 — 专用压缩接口</option>
+                      <option value="v2">V2 — Responses 原生压缩</option>
+                    </select>
+                  </label>
+                </div>
+                <p class="cfg-hint" id="cfg-codex-compaction-hint">V1 使用 /responses/compact。V2 通过 HTTP/SSE 向 /responses 发送 compaction_trigger，仅在网关支持时选择。此设置不启用模型的原生压缩，也不改变触发阈值。</p>
+              </section>
+              <section id="cfg-codex-ws" class="config-form-block cfg-codex" aria-label="Codex WebSocket" hidden>
                 <strong>Codex WebSocket</strong>
                 <p class="cfg-hint">仅用于 Codex Responses 流式请求。默认按模型偏好选择，模型未指定时用 HTTP。独立 CLI 直连需在此选择优先使用 WebSocket。</p>
                 <div class="config-form-grid">

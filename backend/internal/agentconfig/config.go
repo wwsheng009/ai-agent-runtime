@@ -387,6 +387,7 @@ type ResponseMarkerRule struct {
 // CodexConfig is opt-in per selected provider. Neither routing affinity nor
 // cache inheritance is configurable: Session-Id follows the final wire key.
 type CodexConfig struct {
+	RemoteCompaction   string               `yaml:"remote_compaction,omitempty" mapstructure:"remote_compaction" json:"remote_compaction,omitempty"`
 	IdentityMode       string               `yaml:"identity_mode,omitempty" mapstructure:"identity_mode" json:"identity_mode,omitempty"`
 	SupportsWebsockets *bool                `yaml:"supports_websockets,omitempty" mapstructure:"supports_websockets" json:"supports_websockets,omitempty"`
 	Websocket          CodexWebSocketConfig `yaml:"websocket,omitempty" mapstructure:"websocket" json:"websocket,omitempty"`
@@ -455,6 +456,14 @@ func (c CodexConfig) ProjectsHeader(key string) bool {
 }
 
 func (c CodexConfig) Validate(protocol string, layers ...map[string]string) error {
+	if c.RemoteCompaction != "" {
+		if c.RemoteCompaction != "v1" && c.RemoteCompaction != "v2" {
+			return fmt.Errorf("invalid codex.remote_compaction (want v1 or v2)")
+		}
+		if !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
+			return fmt.Errorf("codex.remote_compaction requires codex protocol")
+		}
+	}
 	if (c.SupportsWebsockets != nil || c.Websocket != (CodexWebSocketConfig{})) && !strings.EqualFold(strings.TrimSpace(protocol), "codex") {
 		return fmt.Errorf("codex websocket options require codex protocol")
 	}

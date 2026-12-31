@@ -5,7 +5,7 @@ import { configData, loadConfigAdmin, providerByName, setCfgStatus } from "./con
 import { configEl, esc, showToast } from "./util.js";
 import { loadSearchMode, searchPolicies } from "./web-search.js";
 import { openPrivacyEditor, readPrivacyEditor } from "./provider-privacy.js";
-import { openWebSocketEditor, readWebSocketEditor, refreshWebSocketEditor } from "./provider-websocket.js";
+import { openCodexEditor, readCodexEditor, refreshCodexEditor } from "./provider-websocket.js";
 
 // cfgModelDraft: model -> 完整 model_capabilities 草稿（面板内所有可编辑字段）。
 // 草稿是「未保存」的唯一真相：模型列表文本域改动、fetch-models 覆盖、面板编辑
@@ -85,7 +85,7 @@ function selectProtocolFromPopup(value) {
   value = (value || "").trim();
   if (!input || !value) { return; }
   input.value = value;
-  refreshWebSocketEditor();
+  refreshCodexEditor();
   closeProtocolPopup();
   input.focus();
 }
@@ -150,7 +150,7 @@ export function openProviderEditor(name) {
   var nameEl = configEl("cfg-provider-name");
   if (nameEl) { nameEl.value = p ? p.name : ""; nameEl.readOnly = !!p; }
   configEl("cfg-provider-protocol").value = p ? (p.protocol || "") : "";
-  openWebSocketEditor(p?.codex);
+  openCodexEditor(p?.codex);
   configEl("cfg-provider-base-url").value = p ? (p.base_url || "") : "";
   configEl("cfg-provider-api-path").value = p ? (p.api_path || "") : "";
   configEl("cfg-provider-forward-url").value = p ? (p.forward_url || "") : "";
@@ -1249,7 +1249,7 @@ function renderModelEditorPanel() {
         { value: "false", label: "关闭" }
       ], "supports_remote_compact")
     ) +
-      note("原生压缩使用供应商专用接口（Codex 的 /responses/compact）。关闭后手动也不能调用，自动压缩会跳过原生接口。模型摘要使用普通模型接口；本地规则摘要不请求模型。")
+      note("此项控制模型是否支持原生压缩，关闭后自动和手动压缩都不会使用原生协议。Codex 的 V1 / V2 在供应商的「Codex 原生压缩协议」中选择。模型摘要使用普通模型接口；本地规则摘要不请求模型。")
     ) +
     section("按计数自动压缩", grid(
       selectField("auto_compact_round_mode", "压缩计数方式", d.auto_compact_round_mode || "turn", [
@@ -1466,7 +1466,7 @@ function saveProvider(ev) {
       enabled: configEl("cfg-title-enabled").checked,
       model: configEl("cfg-title-model").value.trim(),
     },
-    codex: readWebSocketEditor(),
+    codex: readCodexEditor(),
     set_default_provider: configEl("cfg-provider-set-default").checked,
     model_capabilities: capabilities
   };
@@ -1866,7 +1866,7 @@ export function initProviderEditor() {
     }
     if (protoInput) {
       protoInput.addEventListener("input", function () {
-        refreshWebSocketEditor();
+        refreshCodexEditor();
         // 输入时同步 popup 高亮与自定义值附加（popup 打开时）。
         var popup = configEl("cfg-provider-protocol-popup");
         if (popup && popup.style.display !== "none") { renderProtocolPopup(); }

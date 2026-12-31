@@ -73,6 +73,39 @@ func TestLocalConfigDocumentServiceSaveStructured(t *testing.T) {
 	require.Equal(t, resolveAbsolutePath(configPath), document.Path)
 }
 
+func TestLocalConfigDocumentServiceCodexRemoteCompaction(test *testing.T) {
+	require.Equal(test, runtimeConfigPathHotReload, classifyConfigDocumentPath("providers.items.test.codex.remote_compaction"))
+	path := filepath.Join(test.TempDir(), "config.yaml")
+	initial := "providers:\n  default_provider: test\n  items:\n    test:\n      protocol: codex\n      enabled: true\n      codex:\n        supports_websockets: false\n"
+	require.NoError(test, os.WriteFile(path, []byte(initial), 0o600))
+	service := NewLocalConfigDocumentService(path)
+	for _, version := range []string{"v2", "v1", ""} {
+		document, err := service.LoadDocument()
+		require.NoError(test, err)
+		root := document.Parsed.(map[string]any)
+		providers := root["providers"].(map[string]any)["items"].(map[string]any)
+		codex := providers["test"].(map[string]any)["codex"].(map[string]any)
+		if version == "" {
+			delete(codex, "remote_compaction")
+		} else {
+			codex["remote_compaction"] = version
+		}
+		_, err = service.SaveDocument(runtimeapi.ConfigDocumentSaveRequest{
+			Mode: "structured", ChangedBy: "workspace_frontend", Parsed: root,
+		})
+		require.NoError(test, err)
+		reopened, err := NewLocalConfigDocumentService(path).LoadDocument()
+		require.NoError(test, err)
+		require.Equal(test, root, reopened.Parsed)
+		cfg, err := decodeConfigDocumentAgentConfig([]byte(reopened.Raw), "yaml")
+		require.NoError(test, err)
+		active := BuildRuntimeProviderConfigs(cfg)["test"]
+		require.NotNil(test, active)
+		require.Equal(test, version, active.Codex.RemoteCompaction)
+		require.Equal(test, new(false), active.Codex.SupportsWebsockets)
+	}
+}
+
 func TestLocalConfigDocumentServiceCodexWebSocket(t *testing.T) {
 	for _, field := range []string{"codex.supports_websockets", "codex.websocket.reuse", "model_capabilities.sample.prefer_websockets"} {
 		require.Equal(t, runtimeConfigPathHotReload, classifyConfigDocumentPath("providers.items.test."+field))

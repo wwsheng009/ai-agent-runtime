@@ -11,7 +11,7 @@ import {
   type ProviderDraftInput,
 } from "../runtime-provider-domain-form-utils";
 import { createProviderDraftInput } from "./draft-utils";
-import { ProviderWebSocketFields } from "./provider-websocket-fields";
+import { ProviderCodexFields } from "./provider-websocket-fields";
 
 const t = i18n.getFixedT(null, "runtimeConfig", "editor.providers.websocket");
 type Label = keyof typeof zhRuntimeConfigEditorProviders.providers.websocket;
@@ -41,7 +41,7 @@ function open(sample: Record<string, unknown>, extra?: string) {
   if (extra !== undefined) initial.extraJson = extra;
   function setDraft(update: SetStateAction<ProviderDraftInput>) {
     draft = typeof update === "function" ? update(draft) : update;
-    root.render(<ProviderWebSocketFields draft={draft} setDraft={setDraft} />);
+    root.render(<ProviderCodexFields draft={draft} setDraft={setDraft} />);
   }
   act(() => setDraft(initial));
 }
@@ -50,11 +50,42 @@ const save = () => buildProviderRecordFromDraft(draft).record!;
 const button = (key: Label) =>
   host.querySelector<HTMLButtonElement>(`button[aria-label="${t(key)}"]`)!;
 function choose(key: Label, label: Label) {
-  act(() => button(key).click());
+  chooseOption(button(key), t(label));
+}
+
+function chooseOption(trigger: HTMLButtonElement, text: string) {
+  act(() => trigger.click());
   const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
-    .find((item) => item.textContent === t(label));
+    .find((item) => item.textContent === text);
   act(() => item!.click());
 }
+
+it("round-trips the Codex compaction protocol independently of HTTP, advanced fields and model capabilities", () => {
+  const protocol = i18n.getFixedT(null, "runtimeConfig", "editor.providers.remoteCompaction");
+  const select = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${protocol("label")}"]`)!;
+  const codex = { request_profile: "cli", supports_websockets: false, websocket: { reuse: false } };
+  const capabilities = { sample: { supports_remote_compact: true, auto_compact_mode: "auto" } };
+  open({ codex, model_capabilities: capabilities });
+  expect(select().textContent).toBe(protocol("default"));
+  expect(save().codex).toEqual(codex);
+  chooseOption(select(), protocol("v2"));
+  expect(JSON.parse(draft.extraJson).codex).toEqual({ ...codex, remote_compaction: "v2" });
+  expect(save().model_capabilities).toEqual(capabilities);
+  open(save());
+  expect(select().textContent).toBe(protocol("v2"));
+  choose("transport", "prefer");
+  expect(save().codex).toMatchObject({ remote_compaction: "v2", supports_websockets: true });
+  chooseOption(select(), protocol("v1"));
+  expect(save().codex).toMatchObject({ remote_compaction: "v1" });
+  open(save());
+  expect(select().textContent).toBe(protocol("v1"));
+  chooseOption(select(), protocol("default"));
+  expect(save().codex).toEqual({ ...codex, supports_websockets: true });
+  open({}, '{"codex":{"remote_compaction":"v2"}}');
+  expect(select().textContent).toBe(protocol("v2"));
+  chooseOption(select(), protocol("default"));
+  expect(save()).not.toHaveProperty("codex");
+});
 
 it("shows Codex WebSocket defaults without persisting them, and clears overrides", () => {
   open({});

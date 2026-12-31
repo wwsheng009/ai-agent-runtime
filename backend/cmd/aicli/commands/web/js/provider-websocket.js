@@ -4,19 +4,21 @@ let original;
 const control = (name) => configEl("cfg-codex-" + name);
 const choice = (value) => String(value ?? "").trim().toLowerCase();
 
-export function openWebSocketEditor(codex) {
+export function openCodexEditor(codex) {
   original = codex || {};
+  control("remote-compaction").value = choice(original.remote_compaction);
   control("transport").value = choice(original.supports_websockets);
   for (const key of ["reuse", "incremental", "startup"]) {
     control(key).value = choice(original.websocket?.[key]);
   }
-  control("transport").onchange = refreshWebSocketEditor;
-  control("reuse").onchange = refreshWebSocketEditor;
-  refreshWebSocketEditor();
+  control("transport").onchange = refreshCodexEditor;
+  control("reuse").onchange = refreshCodexEditor;
+  refreshCodexEditor();
 }
 
-export function refreshWebSocketEditor() {
+export function refreshCodexEditor() {
   const protocol = configEl("cfg-provider-protocol").value.trim().toLowerCase();
+  control("compaction").hidden = protocol !== "codex";
   control("ws").hidden = protocol !== "codex";
   const http = control("transport").value === "false";
   const single = control("reuse").value === "false";
@@ -39,9 +41,11 @@ export function refreshWebSocketEditor() {
 
 // The API patches supports_websockets separately but replaces websocket as a
 // unit. Keep existing timeouts and compression, and omit unchanged sections.
-export function readWebSocketEditor() {
+export function readCodexEditor() {
   if (control("ws").hidden) return undefined;
   const patch = {};
+  const version = control("remote-compaction").value;
+  if (version !== choice(original.remote_compaction)) patch.remote_compaction = version;
   const transport = control("transport").value;
   if (transport !== choice(original.supports_websockets)) {
     patch.supports_websockets = transport === "" ? null : transport === "true";

@@ -135,6 +135,7 @@ type chatWebProviderWriteRequest struct {
 	SessionTitle *agentconfig.SessionTitleConfig `json:"session_title,omitempty"`
 	Privacy      *privacy.ProviderConfig         `json:"privacy,omitempty"`
 	Codex        *struct {
+		RemoteCompaction   *string                           `json:"remote_compaction,omitempty"`
 		SupportsWebsockets chatWebNullableBoolUpdate         `json:"supports_websockets,omitzero"`
 		Websocket          *agentconfig.CodexWebSocketConfig `json:"websocket,omitempty"`
 	} `json:"codex,omitempty"`
@@ -889,6 +890,19 @@ func HandleChatWebAPIConfigProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	update := agentconfig.ProviderConfigUpdate{Name: req.Name, Privacy: req.Privacy, SessionTitle: req.SessionTitle}
 	if req.Codex != nil {
+		if version := req.Codex.RemoteCompaction; version != nil {
+			protocol := req.Protocol
+			if session := chatWebSession(); protocol == "" && session != nil && session.Config != nil {
+				provider := session.Config.Providers.Items[req.Name]
+				protocol = provider.GetProtocol()
+			}
+			policy := agentconfig.CodexConfig{RemoteCompaction: *version}
+			if err := policy.Validate(protocol); err != nil {
+				chatWebWriteError(w, http.StatusBadRequest, err)
+				return
+			}
+			update.CodexRemoteCompaction = version
+		}
 		if req.Codex.SupportsWebsockets.present {
 			update.CodexSupportsWebsockets = req.Codex.SupportsWebsockets.value
 			update.ClearCodexSupportsWebsockets = update.CodexSupportsWebsockets == nil

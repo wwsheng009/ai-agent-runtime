@@ -11,6 +11,13 @@ export const enRuntimeConfigEditorProviders = {
       auto: "Use session model",
       hint: "Leave blank to use the current session’s model, or select or enter another model from this provider.",
     },
+    remoteCompaction: {
+      label: "Codex native compaction protocol",
+      default: "Default (V1)",
+      v1: "V1 — Dedicated compaction endpoint",
+      v2: "V2 — Native Responses compaction",
+      hint: "V1 uses /responses/compact. V2 sends compaction_trigger to /responses over HTTP/SSE. Choose V2 only if your gateway supports it. This does not enable native compaction for a model or change its thresholds.",
+    },
     websocket: {
       title: "Codex WebSocket",
       scope: "For streaming Codex Responses only. By default, the model preference applies, with HTTP if unspecified. For the standalone CLI, select Prefer WebSocket here.",
@@ -403,13 +410,13 @@ export const enRuntimeConfigEditorProviders = {
             "Generate a summary through the standard model API, not offline.",
           autoCompactModeNative: "Native protocol",
           autoCompactModeNativeDescription:
-            "Try the dedicated endpoint first. Use a model summary if the endpoint is unavailable.",
+            "Try the provider’s native compaction protocol first. Use a model summary if it is unavailable.",
           autoCompactModeDeterministic: "Local summary",
           autoCompactModeDeterministicDescription:
             "Extract key points and replace context using local rules without requesting a model summary.",
           supportsRemoteCompact: "Native compaction endpoint",
           supportsRemoteCompactHint:
-            "Enable only for a supported endpoint such as /responses/compact for Codex. Disabling it blocks both automatic and manual native calls.",
+            "Declare whether this model supports native compaction. Disabling it blocks both automatic and manual native calls. Choose Codex V1 or V2 in the provider’s connection settings.",
           nativeEnabled: "Enabled",
           nativeDisabled: "Disabled",
           nativeDisabledHint: "Native compaction is disabled. Automatic compaction will use a model summary.",

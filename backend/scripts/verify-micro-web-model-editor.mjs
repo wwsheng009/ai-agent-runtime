@@ -198,7 +198,7 @@ const modeSelect = field("m-a", "auto_compact_mode");
 check("compact mode includes local rules but not read-only handoff",
   modeSelect.tagName === "SELECT" && modeSelect.value === "native" &&
   Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native|deterministic" &&
-  panel.textContent.includes("普通模型接口") && panel.textContent.includes("供应商专用接口"), modeSelect.outerHTML);
+  panel.textContent.includes("普通模型接口") && panel.textContent.includes("Codex 原生压缩协议"), modeSelect.outerHTML);
 editCompact("m-a", "auto_compact_mode", "summary");
 check("compact mode chip distinguishes summary from native capability",
   listEl.querySelector('[data-model="m-a"]').textContent.includes("模型摘要压缩") &&
@@ -646,8 +646,13 @@ async function submitWS() {
 }
 mod.openProviderEditor("alpha");
 check("WS settings hidden for OpenAI", ws("ws").hidden && !lastSaveBody?.codex);
+check("non-Codex hides the provider compaction protocol", ws("compaction").hidden);
 $("cfg-provider-protocol").value = "codex";
 $("cfg-provider-protocol").dispatchEvent(new window.Event("input", { bubbles: true }));
+const protocolVersion = ws("remote-compaction");
+check("Codex reveals default V1 and both explicit versions", !ws("compaction").hidden &&
+  protocolVersion.value === "" && protocolVersion.selectedOptions[0].textContent.includes("V1") &&
+  Array.from(protocolVersion.options, option => option.value).join("|") === "|v1|v2");
 check("Codex protocol reveals WS defaults", !ws("ws").hidden &&
   ws("reuse").selectedOptions[0].textContent.includes("同一会话") &&
   ws("incremental").selectedOptions[0].textContent.includes("开启") &&
@@ -660,6 +665,24 @@ async function reopenWS(codex) {
   await flush();
   mod.openProviderEditor("alpha");
 }
+await reopenWS({ supports_websockets: false });
+check("forced HTTP does not disable compaction", !protocolVersion.disabled);
+setWS("remote-compaction", "v2");
+const v2Patch = await submitWS();
+check("only the changed protocol is submitted", JSON.stringify(v2Patch) === '{"remote_compaction":"v2"}');
+await reopenWS({ ...v2Patch, supports_websockets: false });
+check("V2 restored after reopen", protocolVersion.value === "v2");
+setWS("transport", "true");
+check("transport change does not rewrite V2", JSON.stringify(await submitWS()) === '{"supports_websockets":true}');
+await reopenWS({ remote_compaction: "v2" });
+setWS("remote-compaction", "v1");
+setWS("transport", "false");
+const v1Patch = await submitWS();
+check("explicit V1 and HTTP submitted together", v1Patch?.remote_compaction === "v1" && v1Patch.supports_websockets === false);
+await reopenWS(v1Patch);
+check("explicit V1 differs from the default", protocolVersion.value === "v1");
+setWS("remote-compaction", "");
+check("reset clears just the protocol override", JSON.stringify(await submitWS()) === '{"remote_compaction":""}');
 const advanced = { compression: false, connect_timeout: 5000000000 };
 await reopenWS({ identity_mode: "headers", websocket: advanced });
 setWS("transport", "true");

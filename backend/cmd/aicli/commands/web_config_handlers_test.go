@@ -535,18 +535,54 @@ func TestHandleChatWebAPIConfigProviders_NativeSearchPreference(t *testing.T) {
 	}
 }
 
-func TestProviderCodexWebSocketConfig(test *testing.T) {
-	withWebConfigTestSession(test, webConfigTestYAML)
-	save := func(patch map[string]any) agentconfig.CodexConfig {
+func webCodexConfigSaver(test *testing.T) func(map[string]any) agentconfig.CodexConfig {
+	return func(patch map[string]any) agentconfig.CodexConfig {
+		test.Helper()
 		patch["name"] = "alpha"
 		result := postConfigJSON(test, HandleChatWebAPIConfigProviders, patch)
 		if result.Code != http.StatusOK {
-			test.Fatalf("save: %d %s", result.Code, result.Body.String())
+			test.Fatalf("save: %d", result.Code)
 		}
-		rec := httptest.NewRecorder()
-		HandleChatWebAPIConfig(rec, httptest.NewRequest(http.MethodGet, ChatWebAPIConfigPath, nil))
-		return configProviderByName(test, decodeConfigSnapshot(test, rec.Body.String()), "alpha").Codex
+		recorder := httptest.NewRecorder()
+		HandleChatWebAPIConfig(recorder, httptest.NewRequest(http.MethodGet, ChatWebAPIConfigPath, nil))
+		return configProviderByName(test, decodeConfigSnapshot(test, recorder.Body.String()), "alpha").Codex
 	}
+}
+
+func TestProviderCodexRemoteCompaction(test *testing.T) {
+	path := withWebConfigTestSession(test, webConfigTestYAML)
+	save := webCodexConfigSaver(test)
+	save(map[string]any{"protocol": "codex", "codex": map[string]any{"supports_websockets": false}})
+	for _, version := range []string{"v2", "v1", ""} {
+		cfg := save(map[string]any{"codex": map[string]any{"remote_compaction": version}})
+		if cfg.RemoteCompaction != version || cfg.SupportsWebsockets == nil || *cfg.SupportsWebsockets {
+			test.Fatalf("incorrect protocol or changed transport after setting %q", version)
+		}
+		cfg = save(map[string]any{"codex": map[string]any{"websocket": map[string]any{"reuse": false}}})
+		if cfg.RemoteCompaction != version {
+			test.Fatal("transport edit lost the compaction protocol")
+		}
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(before), "remote_compaction:") {
+		test.Fatal("reset must remove the YAML override")
+	}
+	for _, invalid := range []map[string]any{
+		{"name": "alpha", "codex": map[string]any{"remote_compaction": "v3"}},
+		{"name": "alpha", "codex": map[string]any{"remote_compaction": true}},
+		{"name": "alpha", "protocol": "openai", "codex": map[string]any{"remote_compaction": "v2"}},
+	} {
+		recorder := postConfigJSON(test, HandleChatWebAPIConfigProviders, invalid)
+		after, err := os.ReadFile(path)
+		if recorder.Code != http.StatusBadRequest || err != nil || string(after) != string(before) {
+			test.Fatalf("invalid protocol must be rejected without writing: status %d", recorder.Code)
+		}
+	}
+}
+
+func TestProviderCodexWebSocketConfig(test *testing.T) {
+	withWebConfigTestSession(test, webConfigTestYAML)
+	save := webCodexConfigSaver(test)
 	save(map[string]any{"protocol": "codex", "codex": map[string]any{"supports_websockets": true, "websocket": map[string]any{"reuse": true, "incremental": false, "startup": "off"}}})
 	cfg := save(map[string]any{"default_model": "gpt-4o"})
 	if cfg.SupportsWebsockets == nil || !*cfg.SupportsWebsockets || cfg.Websocket.Reuse == nil || !*cfg.Websocket.Reuse || cfg.Websocket.Incremental == nil || *cfg.Websocket.Incremental {

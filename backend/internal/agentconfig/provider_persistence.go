@@ -21,6 +21,7 @@ type ProviderConfigUpdate struct {
 	Protocol                     *string
 	CompatibilityProfile         *string
 	CodexIdentityMode            *string
+	CodexRemoteCompaction        *string
 	CodexSupportsWebsockets      *bool
 	ClearCodexSupportsWebsockets bool
 	CodexWebsocket               *CodexWebSocketConfig
@@ -162,8 +163,9 @@ func applyProviderConfigYAMLUpdate(node *yaml.Node, update ProviderConfigUpdate)
 			upsertYAMLMappingValue(node, "privacy", &encoded)
 		}
 	}
-	if update.CodexSupportsWebsockets != nil || update.ClearCodexSupportsWebsockets || update.CodexWebsocket != nil {
+	if update.CodexRemoteCompaction != nil || update.CodexSupportsWebsockets != nil || update.ClearCodexSupportsWebsockets || update.CodexWebsocket != nil {
 		codex := ensureChildMapping(node, "codex")
+		upsertOptionalStringYAMLValue(codex, "remote_compaction", update.CodexRemoteCompaction)
 		if update.ClearCodexSupportsWebsockets {
 			removeYAMLMappingValue(codex, "supports_websockets")
 		} else if supports := update.CodexSupportsWebsockets; supports != nil {
