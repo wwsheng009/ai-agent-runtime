@@ -952,7 +952,7 @@ func (m *Manager) Build(ctx context.Context, input BuildInput) BuildResult {
 
 	if stagePresent("workspace") || activeTurnHasReplay {
 		layerMetrics["workspace"].(map[string]interface{})["suppressed_for_active_turn"] = true
-	} else if m.Workspace != nil && m.shouldBuildWorkspace(input.Goal) {
+	} else if m.Workspace != nil && m.Strategy.ShouldBuildWorkspace(input.Goal) {
 		wsCtx := m.Workspace.Build(input.Goal)
 		if wsMsg, wsSummary := buildWorkspaceMessage(wsCtx); wsMsg != nil {
 			fileCount := 0
@@ -1156,32 +1156,37 @@ func (m *Manager) buildRecallMessage(ctx context.Context, sessionID, goal string
 	recallArtifacts := make([]map[string]interface{}, 0, len(hits))
 	aggregatedRefs := make([]string, 0)
 	for _, hit := range hits {
+		if hit.SessionID != "" && hit.SessionID != sessionID {
+			continue
+		}
 		line := fmt.Sprintf("- artifact=%s tool=%s %s", hit.ID, hit.ToolName, strings.TrimSpace(hit.Preview))
 		if hint := summarizeEntrySources(hit.SourceRefs); hint != "" {
 			line += " [" + hint + "]"
 		}
 		lines = append(lines, line)
+		// A replay is self-contained even after the artifact expires. Its ID
+		// is scoped to this session/store; never inline the tool's metadata.
 		recallArtifacts = append(recallArtifacts, map[string]interface{}{
 			"id":           hit.ID,
 			"tool_name":    hit.ToolName,
 			"tool_call_id": hit.ToolCallID,
-			"summary":      hit.Summary,
-			"preview":      hit.Preview,
+			"summary":      summarizeLine(hit.Summary, 512),
+			"preview":      summarizeLine(hit.Preview, 280),
 			"source_refs":  append([]string(nil), hit.SourceRefs...),
-			"metadata":     cloneMetadataMap(hit.Metadata),
 		})
 		aggregatedRefs = mergeSourceRefs(aggregatedRefs, hit.SourceRefs)
 	}
 
+	if len(recallArtifacts) == 0 {
+		return nil, 0, nil
+	}
 	message := types.NewAssistantMessage(strings.Join(lines, "\n"))
 	message.Metadata["context_stage"] = "recall"
 	if len(aggregatedRefs) > 0 {
 		message.Metadata["source_refs"] = aggregatedRefs
 	}
-	if len(recallArtifacts) > 0 {
-		message.Metadata["recall_artifacts"] = recallArtifacts
-	}
-	return message, len(hits), aggregatedRefs
+	message.Metadata["recall_artifacts"] = recallArtifacts
+	return message, len(recallArtifacts), aggregatedRefs
 }
 
 func (m *Manager) shouldRecallGoal(goal string) bool {
@@ -1803,13 +1808,23 @@ func activeUserTurnStart(messages []types.Message) int {
 	return -1
 }
 
-func activeUserTurnHasReplay(messages []types.Message) bool {
-	start := activeUserTurnStart(messages)
-	if start < 0 || start >= len(messages)-1 {
-		return false
+// A compacted continuation can have a checkpoint and tool replay but no
+// ordinary user row. Its frozen stages still belong to the current context;
+// don't regenerate observations after the replay or treat it as a new input.
+func activeTurnContext(messages []types.Message) []types.Message {
+	if start := activeUserTurnStart(messages); start >= 0 {
+		return messages[start+1:]
 	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if types.IsCompactionMessage(messages[i]) {
+			return messages[i:]
+		}
+	}
+	return nil
+}
 
-	for _, message := range messages[start+1:] {
+func activeUserTurnHasReplay(messages []types.Message) bool {
+	for _, message := range activeTurnContext(messages) {
 		if message.Metadata.GetString("context_stage", "") != "" {
 			continue
 		}
@@ -1823,11 +1838,7 @@ func activeUserTurnHasReplay(messages []types.Message) bool {
 
 func activeTurnContextStages(messages []types.Message) map[string]bool {
 	stages := make(map[string]bool)
-	start := activeUserTurnStart(messages)
-	if start < 0 || start >= len(messages)-1 {
-		return stages
-	}
-	for _, message := range messages[start+1:] {
+	for _, message := range activeTurnContext(messages) {
 		stage := strings.TrimSpace(message.Metadata.GetString(metaContextStage, ""))
 		if stage == "" {
 			continue
@@ -1838,11 +1849,7 @@ func activeTurnContextStages(messages []types.Message) map[string]bool {
 }
 
 func activeTurnHasContextSnapshot(messages []types.Message) bool {
-	start := activeUserTurnStart(messages)
-	if start < 0 || start >= len(messages)-1 {
-		return false
-	}
-	for _, message := range messages[start+1:] {
+	for _, message := range activeTurnContext(messages) {
 		if isContextSnapshot(message) {
 			return true
 		}
@@ -2131,18 +2138,19 @@ func shouldRecall(goal string) bool {
 	return false
 }
 
-func (m *Manager) shouldBuildWorkspace(goal string) bool {
+// ShouldBuildWorkspace applies the same query gate to orchestration and ReAct.
+func (s Strategy) ShouldBuildWorkspace(goal string) bool {
 	goal = strings.TrimSpace(goal)
 	if goal == "" {
 		return false
 	}
 
-	minLength := maxInt(1, m.Strategy.MinWorkspaceQueryLength)
+	minLength := maxInt(1, s.MinWorkspaceQueryLength)
 	if len(goal) < minLength {
 		return false
 	}
 
-	switch strings.ToLower(strings.TrimSpace(m.Strategy.WorkspaceMode)) {
+	switch strings.ToLower(strings.TrimSpace(s.WorkspaceMode)) {
 	case WorkspaceModeDisabled:
 		return false
 	case "", WorkspaceModeBroad:
@@ -2506,36 +2514,6 @@ func summarizeEntrySources(refs []string) string {
 	}
 	labels = mergeSourceRefs(labels)
 	return strings.Join(labels, ", ")
-}
-
-func cloneMetadataMap(input map[string]interface{}) map[string]interface{} {
-	if len(input) == 0 {
-		return nil
-	}
-	cloned := make(map[string]interface{}, len(input))
-	for key, value := range input {
-		cloned[key] = cloneMetadataValue(value)
-	}
-	return cloned
-}
-
-func cloneMetadataValue(value interface{}) interface{} {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		return cloneMetadataMap(typed)
-	case []interface{}:
-		cloned := make([]interface{}, len(typed))
-		for index, item := range typed {
-			cloned[index] = cloneMetadataValue(item)
-		}
-		return cloned
-	case []string:
-		cloned := make([]string, len(typed))
-		copy(cloned, typed)
-		return cloned
-	default:
-		return typed
-	}
 }
 
 func summarizeProfileResource(resources map[string]interface{}, key string, limit int) string {

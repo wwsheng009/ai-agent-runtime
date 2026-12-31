@@ -34,6 +34,14 @@ import (
 // maxWatchDirs 是单工作区监听目录数上限（inotify watch 是系统级资源）。
 const maxWatchDirs = 2048
 
+// fsnotifyWatchBufferSize is intentionally below fsnotify's 64 KiB default.
+// On Windows fsnotify allocates one ReadDirectoryChangesW buffer per watched
+// directory. Knowledge watches can cover a large workspace, so the default
+// turns the directory cap into a substantial per-process heap cost. 16 KiB
+// still leaves room for a normal editor save burst; an overflow is reported by
+// fsnotify and the watcher remains a best-effort, degrade-not-fail source.
+const fsnotifyWatchBufferSize = 16 * 1024
+
 // watchSource 把工作区内的文件系统事件翻译成工作区相对路径并交给变更队列。
 // debounce 与串行增量由队列统一负责，本类型只负责"发现"。
 type watchSource struct {
@@ -171,7 +179,10 @@ func (s *watchSource) addTreeAt(absRoot string) {
 			s.noteDegraded(fmt.Sprintf("watch directory cap reached (%d)", s.maxDirs))
 			return fs.SkipDir
 		}
-		if err := s.watcher.Add(path); err != nil {
+		if err := s.watcher.AddWith(
+			path,
+			fsnotify.WithBufferSize(fsnotifyWatchBufferSize),
+		); err != nil {
 			// 配额/权限问题：记录原因并继续（其余目录仍可监听）。
 			s.noteDegraded(fmt.Sprintf("cannot watch %s: %v", path, err))
 			return nil

@@ -1342,7 +1342,15 @@ func attachWorkspaceContext(manager *contextmgr.Manager, cfg *Config) {
 	if path == "" {
 		return
 	}
-	manager.Workspace = newLazyWorkspaceContextBuilder(path, wsCfg)
+	// A path also binds tools and project memory. It must not by itself
+	// opt this agent (or a reconstructed session actor) into source recall.
+	mode, _ := cfg.Options["context_workspace_mode"].(string)
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case contextmgr.WorkspaceModeSignals, contextmgr.WorkspaceModeBroad:
+		manager.Workspace = &lazyWorkspaceContextBuilder{path: path, config: wsCfg}
+	default:
+		manager.Strategy.WorkspaceMode = contextmgr.WorkspaceModeDisabled
+	}
 }
 
 func attachProjectMemory(manager *contextmgr.Manager, cfg *Config) {
@@ -1483,57 +1491,24 @@ func memoryConfigFromOptions(options map[string]interface{}, base memorystore.Co
 }
 
 type lazyWorkspaceContextBuilder struct {
-	path    string
-	config  *workspace.WorkspaceConfig
-	once    sync.Once
-	builder *workspace.ContextBuilder
-}
-
-func newLazyWorkspaceContextBuilder(path string, config *workspace.WorkspaceConfig) *lazyWorkspaceContextBuilder {
-	return &lazyWorkspaceContextBuilder{
-		path:   strings.TrimSpace(path),
-		config: cloneWorkspaceConfig(config),
-	}
+	path   string
+	config *workspace.WorkspaceConfig
 }
 
 func (b *lazyWorkspaceContextBuilder) Build(query string) *workspace.WorkspaceContext {
-	ctx := emptyWorkspaceContext(query)
-	if b == nil || b.path == "" {
-		return ctx
-	}
-
-	b.once.Do(func() {
-		scanner := workspace.NewScanner(b.config)
-		scan, err := scanner.Scan(b.path)
-		if err != nil {
-			return
-		}
-		b.builder = workspace.NewContextBuilder(scan, nil)
-	})
-	if b.builder == nil {
-		return ctx
-	}
-	return b.builder.Build(query)
+	ctx, _ := BuildWorkspaceRecall(b.path, query, b.config)
+	return ctx
 }
 
-func emptyWorkspaceContext(query string) *workspace.WorkspaceContext {
-	return &workspace.WorkspaceContext{
-		Query:      query,
-		References: make(map[string][]workspace.Reference),
+// BuildWorkspaceRecall is shared by the orchestration prelude and the lazy
+// ReAct stage. Only the selected context escapes, never the scan or indexes.
+func BuildWorkspaceRecall(path, query string, config *workspace.WorkspaceConfig) (*workspace.WorkspaceContext, error) {
+	var filter knowledge.SourceFileFilter
+	scan, err := workspace.NewScanner(config).ScanForQuery(path, query, filter.IsIgnoredSourceFile)
+	if err != nil {
+		return nil, err
 	}
-}
-
-func cloneWorkspaceConfig(config *workspace.WorkspaceConfig) *workspace.WorkspaceConfig {
-	if config == nil {
-		return nil
-	}
-	return &workspace.WorkspaceConfig{
-		MaxFileSize:     config.MaxFileSize,
-		MaxChunkSize:    config.MaxChunkSize,
-		ChunkOverlap:    config.ChunkOverlap,
-		IncludePatterns: append([]string(nil), config.IncludePatterns...),
-		ExcludePatterns: append([]string(nil), config.ExcludePatterns...),
-	}
+	return workspace.BuildQueryContext(scan, query), nil
 }
 
 func contextOptionInt(options map[string]interface{}, key string) (int, bool) {

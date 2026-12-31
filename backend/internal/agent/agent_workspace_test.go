@@ -97,13 +97,27 @@ func TestAgentDisableStreaming(t *testing.T) {
 	})
 }
 
+func TestWorkspacePathAloneDoesNotEnableSourceRecall(t *testing.T) {
+	for _, mode := range []string{"", "disabled", "unknown"} {
+		options := map[string]interface{}{"workspace_path": t.TempDir(), "context_project_memory": false}
+		if mode != "" {
+			options["context_workspace_mode"] = mode
+		}
+		m := newDefaultContextManager(&Config{Options: options}, nil)
+		if m.Workspace != nil || m.Strategy.ShouldBuildWorkspace("search docs in main.go") {
+			t.Fatalf("mode %q enabled source recall", mode)
+		}
+	}
+}
+
 func TestNewAgentWithLLM_DefersWorkspaceScanUntilBuild(t *testing.T) {
 	tmpDir := t.TempDir()
 	a := NewAgentWithLLM(&Config{
 		Name:  "workspace-lazy-test",
 		Model: "test-model",
 		Options: map[string]interface{}{
-			"workspace_path": tmpDir,
+			"workspace_path":         tmpDir,
+			"context_workspace_mode": "broad",
 		},
 	}, nil, nil)
 	if a == nil {
@@ -133,6 +147,57 @@ func TestNewAgentWithLLM_DefersWorkspaceScanUntilBuild(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected lazy scan to include %s, got %v", file, ctx.Files)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if ctx := ctxMgr.Workspace.Build("SearchDocs"); ctx != nil {
+		t.Fatalf("agent retained stale scan: %+v", ctx)
+	}
+}
+
+func TestWorkspaceRecallFollowsSourceFilters(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		".gitignore":        "generated/\n*.local.go\n",
+		"src/.gitignore":    "!keep.local.go\n",
+		"src/keep.local.go": "func Keep() {}",
+		"src/drop.local.go": "func Drop() {}",
+		".tmp/hidden.go":    "func Hidden() {}",
+		"target/lib.go":     "func Target() {}",
+		"generated/gen.go":  "func Generated() {}",
+		"huge/.gitignore":   strings.Repeat("#", 1<<20),
+		"huge/file.go":      "func Unchecked() {}",
+	} {
+		name = filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	query := ".tmp/hidden.go target/lib.go generated/gen.go huge/file.go src/drop.local.go src/keep.local.go"
+	ctx, err := BuildWorkspaceRecall(dir, query, nil)
+	if err != nil || ctx == nil || len(ctx.Files) != 1 || ctx.Files[0] != filepath.Join(dir, "src/keep.local.go") {
+		t.Fatalf("unexpected recall %+v err=%v", ctx, err)
+	}
+}
+
+func TestWorkspaceRecallSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "generated")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "file.go"), []byte("func Generated() {}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, filepath.Join(dir, "linked")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if ctx, err := BuildWorkspaceRecall(dir, "linked/file.go", nil); err != nil || ctx != nil {
+		t.Fatalf("symlink must not be read: %+v err=%v", ctx, err)
 	}
 }
 

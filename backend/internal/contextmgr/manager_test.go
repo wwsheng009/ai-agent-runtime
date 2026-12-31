@@ -2,6 +2,7 @@ package contextmgr
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -1162,11 +1163,13 @@ func TestManager_Build_RecallMessageExposesArtifactProvenance(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	_, err = store.Put(context.Background(), artifact.Record{
-		SessionID: "session-profile-recall",
-		ToolName:  "read_notes",
-		Summary:   "profile recall summary",
-		Content:   "profile notes mention a failing integration path",
+		SessionID:  "session-profile-recall",
+		ToolName:   "read_notes",
+		ToolCallID: "notes-1",
+		Summary:    "profile recall summary",
+		Content:    "profile notes mention a failing integration path",
 		Metadata: map[string]interface{}{
+			"tool_metadata": map[string]interface{}{"rows": strings.Repeat("large row", 20000)},
 			"source_refs": []string{
 				"profile-resource:memory:E:/profiles/dev/agents/tester/memory/memory.json",
 				"profile-resource:notes:E:/profiles/dev/agents/tester/context/notes.md",
@@ -1208,6 +1211,19 @@ func TestManager_Build_RecallMessageExposesArtifactProvenance(t *testing.T) {
 			if !ok || len(recallArtifacts) == 0 {
 				t.Fatalf("expected recall_artifacts metadata, got %#v", message.Metadata["recall_artifacts"])
 			}
+			first := recallArtifacts[0]
+			require.NotContains(t, first, "metadata")
+			require.NotEmpty(t, first["id"])
+			require.Equal(t, "notes-1", first["tool_call_id"])
+			require.Contains(t, message.Content, "tool=read_notes profile notes mention a failing integration path")
+			raw, err := json.Marshal(message)
+			require.NoError(t, err)
+			require.Less(t, len(raw), 4096)
+			var replay types.Message
+			require.NoError(t, json.Unmarshal(raw, &replay))
+			require.Equal(t, message.Content, replay.Content)
+			require.Contains(t, string(raw), `"preview":"profile notes mention a failing integration path"`)
+			require.NotContains(t, string(raw), "large row")
 			found = true
 			break
 		}

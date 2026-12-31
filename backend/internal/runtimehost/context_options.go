@@ -10,6 +10,28 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/memorypolicy"
 )
 
+// ResolveWorkspaceMode keeps directory binding independent from source recall.
+// An unset mode is not an opt-in, even when the host knows the working directory.
+func ResolveWorkspaceMode(config *runtimecfg.RuntimeConfig) string {
+	if config == nil {
+		return ""
+	}
+	for _, mode := range []string{config.Context.WorkspaceMode, config.Workspace.Mode} {
+		switch mode = strings.ToLower(strings.TrimSpace(mode)); mode {
+		case "":
+			continue
+		case runtimecontext.WorkspaceModeSignals, runtimecontext.WorkspaceModeBroad:
+			return mode
+		default:
+			return runtimecontext.WorkspaceModeDisabled
+		}
+	}
+	if config.Workspace.Enabled {
+		return runtimecontext.WorkspaceModeSignals
+	}
+	return ""
+}
+
 // BuildContextOptions projects runtime context/memory/knowledge/workspace/
 // artifact settings into the agent option map. Both hosts must use this one
 // projection so a field that is present in runtime.yaml has the same effect on
@@ -39,8 +61,8 @@ func BuildContextOptions(config *runtimecfg.RuntimeConfig, activation *knowledge
 	if strings.TrimSpace(ctxCfg.ObservationMode) != "" {
 		options["context_observation_mode"] = strings.TrimSpace(ctxCfg.ObservationMode)
 	}
-	if strings.TrimSpace(ctxCfg.WorkspaceMode) != "" {
-		options["context_workspace_mode"] = strings.ToLower(strings.TrimSpace(ctxCfg.WorkspaceMode))
+	if mode := ResolveWorkspaceMode(config); mode != "" {
+		options["context_workspace_mode"] = mode
 	}
 	if ctxCfg.MinCompactionMessages > 0 {
 		options["context_min_compaction_messages"] = ctxCfg.MinCompactionMessages
@@ -74,9 +96,6 @@ func BuildContextOptions(config *runtimecfg.RuntimeConfig, activation *knowledge
 	}
 
 	wsCfg := config.Workspace
-	if strings.TrimSpace(ctxCfg.WorkspaceMode) == "" && strings.TrimSpace(wsCfg.Mode) != "" {
-		options["context_workspace_mode"] = strings.ToLower(strings.TrimSpace(wsCfg.Mode))
-	}
 	if wsCfg.MaxFileSize > 0 {
 		options["workspace_max_file_size"] = wsCfg.MaxFileSize
 	}
