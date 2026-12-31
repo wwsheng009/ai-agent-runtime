@@ -27,12 +27,13 @@ type RequestProgress struct {
 
 // Generation mirrors WindowID on the wire, including for an unseen model.
 type RequestCount struct {
-	Provider          string `json:"provider"`
-	Model             string `json:"model"`
-	Count             int    `json:"request_count"`
-	Generation        int    `json:"compact_generation"`
-	UserRequests      int    `json:"user_requests,omitempty"`
-	AssistantRequests int    `json:"assistant_requests,omitempty"`
+	Provider          string     `json:"provider"`
+	Model             string     `json:"model"`
+	Count             int        `json:"request_count"`
+	Generation        int        `json:"compact_generation"`
+	UserRequests      int        `json:"user_requests,omitempty"`
+	AssistantRequests int        `json:"assistant_requests,omitempty"`
+	Sent              SentWindow `json:"sent_window,omitzero"`
 }
 
 type RequestSource string
@@ -46,6 +47,7 @@ const (
 // same rules as a success without mutating the durable counters.
 func (item RequestCount) Next(source RequestSource) RequestCount {
 	item.Count++
+	item.Sent = SentWindow{}
 	switch source {
 	case RequestFromUser:
 		item.UserRequests++
@@ -59,6 +61,16 @@ func (item RequestCount) Next(source RequestSource) RequestCount {
 func (item RequestCount) HasBreakdown() bool {
 	return item.UserRequests >= 0 && item.AssistantRequests >= 0 &&
 		item.UserRequests+item.AssistantRequests == item.Count
+}
+
+func (item RequestCount) fillMissingDetails(other RequestCount) RequestCount {
+	if !item.HasBreakdown() && other.HasBreakdown() {
+		item.UserRequests, item.AssistantRequests = other.UserRequests, other.AssistantRequests
+	}
+	if other.Sent.Known && (!item.Sent.Known || (item.Sent.Codex.Items == 0 && other.Sent.Codex.Items > 0)) {
+		item.Sent = other.Sent
+	}
+	return item
 }
 
 // NextWindow invalidates *all* buckets. The window exists even before any
@@ -137,13 +149,18 @@ func (p RequestProgress) With(item RequestCount) RequestProgress {
 		p = RequestProgress{SessionID: p.SessionID, WindowID: item.Generation}
 	}
 	for i, current := range p.Models {
-		if current.Provider == item.Provider && current.Model == item.Model {
+		if current.Provider == item.Provider && current.Model == item.Model && current.Generation == item.Generation {
+			if item.Count == current.Count {
+				item = current.fillMissingDetails(item)
+			}
 			if current == item || current.Count > item.Count {
 				return p
 			}
 			p.Models = append([]RequestCount(nil), p.Models...)
 			p.Models[i] = item
-			p.Revision++
+			if item.Count > current.Count {
+				p.Revision++
+			}
 			return p
 		}
 	}
@@ -172,8 +189,7 @@ func (p RequestProgress) Merge(other RequestProgress) RequestProgress {
 	p.RetainedTurns = retained
 	p.Inputs = p.Inputs.merge(other.Inputs)
 	for _, item := range other.Models {
-		current := p.Get(item.Provider, item.Model)
-		if item.Count > current.Count || (item.Count == current.Count && item.HasBreakdown() && !current.HasBreakdown()) {
+		if item.Generation == p.WindowID && item.Count > 0 {
 			p = p.With(item)
 		}
 	}

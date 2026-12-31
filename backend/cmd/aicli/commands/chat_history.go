@@ -8,15 +8,12 @@ import (
 
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
-	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 func (s *ChatSession) setPromptMessages(messages []runtimetypes.Message) {
 	s.promptMessagesMu.Lock()
 	s.Messages = messages
-	s.promptWindow = historyguard.IndexWindow(messages)
-	s.actorWindow = nil
 	s.promptMessagesMu.Unlock()
 }
 
@@ -80,14 +77,7 @@ func appendRuntimeMessage(session *ChatSession, message runtimetypes.Message) {
 		return
 	}
 	session.promptMessagesMu.Lock()
-	if session.promptWindow.Rows != len(session.Messages) {
-		session.promptWindow = historyguard.IndexWindow(session.Messages)
-	}
 	session.Messages = append(session.Messages, *message.Clone())
-	session.promptWindow.Append(message)
-	if session.actorWindow != nil {
-		session.actorWindow.Append(message)
-	}
 	session.promptMessagesMu.Unlock()
 	// 恢复后的 canonical 展示历史与投影保持同步，使继续对话的新消息
 	// 也能出现在完整历史回放中。

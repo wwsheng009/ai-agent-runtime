@@ -2809,7 +2809,9 @@ func TestBuildChatSurfaceStatusLine_ShowsFastOnWhenStreaming(t *testing.T) {
 
 func TestChatPersistentStatusCompactTurns(t *testing.T) {
 	session := &ChatSession{
-		Model: "limited",
+		RuntimeSession: runtimechat.NewSession("test"),
+		ProviderName:   "p",
+		Model:          "limited",
 		Provider: config.Provider{
 			ModelCapabilities: map[string]config.ModelCapabilitySpec{
 				"limited": {AutoCompactRoundLimit: 80},
@@ -2821,19 +2823,30 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 		model := buildChatPersistentStatusModelForWidth(session, width)
 		return style.StatusLineDocument(model, width).PlainText()
 	}
+	send := func() {
+		p := chatRequestProgress(session)
+		binding := p.BindRequest(session.ProviderName, session.Model, session.Messages)
+		saveChatRequestProgress(session, p.CommitRequest(binding))
+	}
 	require.Contains(t, status(160), "0/80 turn")
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("first"))
+	require.Equal(t, "0/80 turn", chatSurfaceCompactTurnsStatusSegment(session).full)
+	send()
 	appendRuntimeMessage(session, *runtimetypes.NewAssistantMessage("answer"))
 	appendRuntimeMessage(session, runtimetypes.Message{Role: "tool"})
-	require.Contains(t, status(80), "2/80 turn")
+	require.Contains(t, status(80), "1/80 turn")
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("second"))
+	require.Contains(t, status(160), "[1+0] 1/80 turn")
+	send()
 	require.Contains(t, status(160), "[2+1] 3/80 turn")
 
 	summary := runtimetypes.NewUserMessage("summary")
 	summary.Metadata["context_stage"] = "compaction"
 	session.setPromptMessages([]runtimetypes.Message{*summary})
-	require.Contains(t, status(160), "[1+0] 1/80 turn")
+	saveChatRequestProgress(session, chatRequestProgress(session).Replaced(session.Messages))
+	require.Equal(t, "0/80 turn", chatSurfaceCompactTurnsStatusSegment(session).full)
 	appendRuntimeMessage(session, *runtimetypes.NewUserMessage("next"))
+	send()
 	require.Contains(t, status(160), "[2+0] 2/80 turn")
 	for _, width := range []int{24, 40, 60, 80} {
 		line := status(width)
@@ -2848,7 +2861,8 @@ func TestChatPersistentStatusCompactTurns(t *testing.T) {
 	session.Model = "unknown"
 	require.NotContains(t, status(160), " turn")
 	session.Provider.ModelCapabilities["*"] = config.ModelCapabilitySpec{AutoCompactRoundLimit: 10}
-	require.Contains(t, status(160), "2/10 turn")
+	require.Contains(t, status(160), "0/10 turn")
+	send()
 	appendRuntimeMessage(session, runtimetypes.Message{
 		Role:     "assistant",
 		Metadata: runtimetypes.Metadata{"active_turn_compaction": true},

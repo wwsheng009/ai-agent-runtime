@@ -7,6 +7,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui/scene"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionruntime"
 )
 
@@ -44,24 +45,25 @@ func chatDebugDisplaySession() *ChatSession {
 
 // chatDebugDisplaySnapshot 是 /debug/chat/status 的 JSON 响应体。
 type chatDebugDisplaySnapshot struct {
-	Available    bool                            `json:"available"`
-	Reason       string                          `json:"reason,omitempty"`
-	CapturedAt   time.Time                       `json:"captured_at"`
-	Session      *chatDebugDisplaySessionInfo    `json:"session,omitempty"`
-	Files        *chatDebugDisplayFilesInfo      `json:"files,omitempty"`
-	Runtime      *chatDebugDisplayRuntimeInfo    `json:"runtime,omitempty"`
-	Authority    *sessionruntime.AuthorityInfo   `json:"authority,omitempty"`
-	Routing      *chatDebugDisplayRoutingInfo    `json:"routing,omitempty"`
-	Components   *chatDebugDisplayComponentsInfo `json:"components,omitempty"`
-	Agents       *chatDebugDisplayAgentsInfo     `json:"agents,omitempty"`
-	Encoder      *chatDebugDisplayEncoderInfo    `json:"render_encoder,omitempty"`
-	Scene        *chatDebugDisplaySceneInfo      `json:"scene,omitempty"`
-	RenderOutput *chatDebugDisplayOutputInfo     `json:"render_output,omitempty"`
-	AppState     *chatDebugDisplayAppStateInfo   `json:"app_state,omitempty"`
-	Executor     *chatDebugDisplayExecutorInfo   `json:"executor,omitempty"`
-	Projection   *chatDebugDisplayProjectionInfo `json:"projection,omitempty"`
-	PaintTrace   string                          `json:"paint_trace,omitempty"`
-	PprofURL     string                          `json:"pprof_url,omitempty"`
+	LastCodexRequest *historyguard.RequestCount      `json:"last_codex_request,omitempty"`
+	Available        bool                            `json:"available"`
+	Reason           string                          `json:"reason,omitempty"`
+	CapturedAt       time.Time                       `json:"captured_at"`
+	Session          *chatDebugDisplaySessionInfo    `json:"session,omitempty"`
+	Files            *chatDebugDisplayFilesInfo      `json:"files,omitempty"`
+	Runtime          *chatDebugDisplayRuntimeInfo    `json:"runtime,omitempty"`
+	Authority        *sessionruntime.AuthorityInfo   `json:"authority,omitempty"`
+	Routing          *chatDebugDisplayRoutingInfo    `json:"routing,omitempty"`
+	Components       *chatDebugDisplayComponentsInfo `json:"components,omitempty"`
+	Agents           *chatDebugDisplayAgentsInfo     `json:"agents,omitempty"`
+	Encoder          *chatDebugDisplayEncoderInfo    `json:"render_encoder,omitempty"`
+	Scene            *chatDebugDisplaySceneInfo      `json:"scene,omitempty"`
+	RenderOutput     *chatDebugDisplayOutputInfo     `json:"render_output,omitempty"`
+	AppState         *chatDebugDisplayAppStateInfo   `json:"app_state,omitempty"`
+	Executor         *chatDebugDisplayExecutorInfo   `json:"executor,omitempty"`
+	Projection       *chatDebugDisplayProjectionInfo `json:"projection,omitempty"`
+	PaintTrace       string                          `json:"paint_trace,omitempty"`
+	PprofURL         string                          `json:"pprof_url,omitempty"`
 
 	InputArbitration *chatInputArbitrationSnapshot `json:"input_arbitration,omitempty"`
 	// Storage 是存储与持久化统计（P1.5/P1.6/P1.7 观测接线）：
@@ -599,6 +601,7 @@ func BuildChatDebugDisplaySnapshotWithOptions(opts ChatDebugDisplayOptions) *cha
 
 	// ====== 会话基础信息（顶部 Session Info 区块，与 /debug display 面板一致） ======
 	snap.Session = buildChatDebugDisplaySessionInfo(session)
+	snap.LastCodexRequest = lastChatCodexRequest(session)
 	snap.PprofURL = chatDebugPprofEndpointURL()
 	if input, ok := chatInputArbitrationSnapshotOf(session); ok {
 		snap.InputArbitration = &input

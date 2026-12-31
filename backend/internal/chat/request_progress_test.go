@@ -48,6 +48,36 @@ func TestRequestProgressSQLiteResumeRollbackAndClear(t *testing.T) {
 	require.Equal(t, 2, resumed.RequestProgress().WindowID)
 }
 
+func TestRequestProgressSQLiteBackfillKeepsOwnerRevision(t *testing.T) {
+	store := newTestSQLiteSessionStorage(t, nil)
+	ctx := t.Context()
+	session := NewSession("user")
+	session.AddMessage(*types.NewUserMessage("question"))
+	base := session.RequestProgress()
+	count := base.Get("p", "m").Next(historyguard.RequestFromUser)
+	count.Sent = historyguard.SentWindow{Known: true, Users: 1}
+	session.SetContext(historyguard.RequestProgressKey, base.With(count))
+	require.NoError(t, store.Save(ctx, session))
+	owner, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	metadata, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	count.UserRequests = 0
+	count.Sent.Codex = historyguard.CodexInput{Items: 1, Users: 1}
+	metadata.SetContext(historyguard.RequestProgressKey, base.With(count))
+	require.NoError(t, store.Update(ctx, metadata))
+	restored, err := store.Load(ctx, session.ID)
+	require.NoError(t, err)
+	got := restored.RequestProgress().Get("p", "m")
+	require.Equal(t, 1, got.UserRequests)
+	require.Equal(t, count.Sent, got.Sent)
+	require.Equal(t, owner.RequestProgress().Revision, restored.RequestProgress().Revision)
+	next := owner.DirectReplySnapshot("p", "m", owner.GetMessages(), *types.NewAssistantMessage("answer"))
+	require.NoError(t, store.Update(ctx, next))
+	require.Equal(t, 2, next.RequestProgress().Get("p", "m").Count)
+	require.Zero(t, next.RequestProgress().Get("p", "m").Sent.Codex)
+}
+
 func TestRequestProgressSQLiteRejectsStaleCandidateAndClearReplay(t *testing.T) {
 	ctx := t.Context()
 	store := newTestSQLiteSessionStorage(t, nil)

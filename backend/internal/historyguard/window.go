@@ -83,6 +83,62 @@ func (w ConversationWindow) dialogueTurns() int {
 	return w.Users - w.injectedUsers + w.Assistants
 }
 
+// SentWindow is the role split of one logical model input, not a running
+// total, a count of human submissions or the transcript after the reply.
+// Known distinguishes a real zero from a legacy receipt without a snapshot.
+type SentWindow struct {
+	Users        int        `json:"users"`
+	Assistants   int        `json:"assistants"`
+	Known        bool       `json:"known"`
+	ModelOutputs int        `json:"model_outputs,omitempty"`
+	Codex        CodexInput `json:"codex_input,omitzero"`
+}
+
+type CodexInput struct {
+	Items          int  `json:"items"`
+	Users          int  `json:"users"`
+	AssistantText  int  `json:"assistant_text"`
+	Commentary     int  `json:"commentary"`
+	PartialAnswers int  `json:"partial_answers"`
+	FinalAnswers   int  `json:"final_answers"`
+	FunctionCalls  int  `json:"function_calls"`
+	CustomCalls    int  `json:"custom_calls"`
+	ToolResults    int  `json:"tool_results"`
+	Reasoning      int  `json:"reasoning"`
+	WebSocketBytes int  `json:"websocket_bytes,omitempty"`
+	WebSocketItems int  `json:"websocket_items"`
+	Incremental    bool `json:"incremental"`
+}
+
+func (w *SentWindow) count(msg types.Message) {
+	if msg.ToolCallID != "" {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(msg.Role)) {
+	case "user":
+		w.Users++
+	case "assistant":
+		if types.ConversationRole(msg) == "assistant" {
+			w.ModelOutputs++
+		}
+		// Native Responses checkpoints are opaque items, not replies.
+		if msg.Metadata.GetString("compact_mode", "") != "native" || !types.IsCompactionMessage(msg) {
+			w.Assistants++
+		}
+	}
+}
+
+func (w SentWindow) AddEventSnapshot(payload map[string]any) {
+	if w.Known {
+		payload["window_users"] = w.Users
+		payload["window_assistants"] = w.Assistants
+		payload["window_model_outputs"] = w.ModelOutputs
+		if w.Codex.Items > 0 {
+			payload["codex_input"] = w.Codex
+		}
+	}
+}
+
 type Progress struct {
 	WindowID                  int
 	Unit                      string
@@ -90,13 +146,18 @@ type Progress struct {
 	SplitKnown                bool
 }
 
-func SelectProgress(w ConversationWindow, item RequestCount, mode string, limit int) Progress {
-	if CountsRequests(mode) {
-		return Progress{WindowID: item.Generation, Unit: "req", Limit: limit,
-			Left: item.UserRequests, Right: item.AssistantRequests, Total: item.Count, SplitKnown: item.HasBreakdown()}
+// SelectProgress displays one request receipt. Neither a transcript nor a
+// prepared checkpoint is proof that any of its messages reached the model.
+func SelectProgress(item RequestCount, mode string, limit int) Progress {
+	p := Progress{WindowID: item.Generation, Unit: "turn", Limit: limit, SplitKnown: item.Sent.Known}
+	if p.SplitKnown {
+		p.Left, p.Right = item.Sent.Users, item.Sent.Assistants
+		p.Total = p.Left + p.Right
 	}
-	return Progress{WindowID: item.Generation, Unit: "turn", Limit: limit,
-		Left: w.Users, Right: w.Assistants, Total: w.Users + w.Assistants, SplitKnown: true}
+	if CountsRequests(mode) {
+		p.Unit, p.Total = "req", item.Count
+	}
+	return p
 }
 
 // LimitReached takes the outgoing message view for turn mode and committed
@@ -105,10 +166,10 @@ func (p RequestProgress) LimitReached(history []types.Message, item RequestCount
 	if limit <= 0 || item.Generation != p.WindowID {
 		return false
 	}
-	var window ConversationWindow
-	if !CountsRequests(mode) {
-		window = IndexWindow(history)
+	if CountsRequests(mode) {
+		return item.Count >= limit
 	}
-	progress := SelectProgress(window, item, mode, limit)
-	return progress.Total >= limit && (progress.Unit == "req" || window.dialogueTurns() > p.RetainedTurns)
+	// Gate the proposed request, not the last send displayed in the UI.
+	window := IndexWindow(history)
+	return window.Users+window.Assistants >= limit && window.dialogueTurns() > p.RetainedTurns
 }

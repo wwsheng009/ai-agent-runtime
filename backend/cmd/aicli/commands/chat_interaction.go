@@ -4093,25 +4093,20 @@ func chatSurfaceCompactTurnsStatusSegment(session *ChatSession) chatStatusSegmen
 	if limit <= 0 {
 		return chatStatusSegment{}
 	}
-	requests, hasPrefix := chatDisplayProgressInputs(session, budget.ResolvedProvider, budget.ResolvedModel)
-	session.promptMessagesMu.Lock()
-	if session.promptWindow.Rows != len(session.Messages) {
-		session.promptWindow = historyguard.IndexWindow(session.Messages)
+	requests := chatDisplayProgressInputs(session, budget.ResolvedProvider, budget.ResolvedModel)
+	p := historyguard.SelectProgress(requests, budget.ModelCapabilityAutoCompactRoundMode, limit)
+	if !p.SplitKnown && p.Unit == "turn" && requests.Count > 0 {
+		// Legacy receipts know how many requests succeeded, not their inputs.
+		return chatStatusSegment{full: fmt.Sprintf("-/%d turn", limit)}
 	}
-	window := session.promptWindow
-	if session.actorWindow != nil {
-		// Actor snapshots already include the outgoing user-role prefix.
-		window = *session.actorWindow
-	} else if hasPrefix {
-		window = window.WithSessionUserContext()
-	}
-	p := historyguard.SelectProgress(window, requests, budget.ModelCapabilityAutoCompactRoundMode, limit)
-	session.promptMessagesMu.Unlock()
 	total := fmt.Sprintf("%d/%d %s", p.Total, p.Limit, p.Unit)
 	if !p.SplitKnown {
 		return chatStatusSegment{full: total}
 	}
 	prefix := fmt.Sprintf("[%d+%d] ", p.Left, p.Right)
+	if p.Unit == "req" {
+		prefix += "msg "
+	}
 	return chatStatusSegment{full: prefix + total, compact: total, mutedPrefix: prefix}
 }
 

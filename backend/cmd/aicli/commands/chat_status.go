@@ -10,6 +10,7 @@ import (
 
 	"github.com/wwsheng009/ai-agent-runtime/cmd/aicli/ui"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimepolicy "github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	runtimeprompt "github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 )
@@ -143,6 +144,10 @@ func buildChatStatusBoxLines(session *ChatSession, contentWidth int) []string {
 	for _, row := range rows {
 		innerLines = append(innerLines, buildChatStatusKeyValueLines(row.Label, row.Value, contentWidth)...)
 	}
+	if last := lastChatCodexRequest(session); last != nil {
+		innerLines = append(innerLines, "")
+		innerLines = append(innerLines, codexStatusLines(*last, contentWidth)...)
+	}
 
 	lines := make([]string, 0, len(innerLines)+2)
 	lines = append(lines, "╭"+strings.Repeat("─", contentWidth)+"╮")
@@ -150,6 +155,40 @@ func buildChatStatusBoxLines(session *ChatSession, contentWidth int) []string {
 		lines = append(lines, "│"+padChatStatusInnerLine(inner, contentWidth)+"│")
 	}
 	lines = append(lines, "╰"+strings.Repeat("─", contentWidth)+"╯")
+	return lines
+}
+
+func lastChatCodexRequest(session *ChatSession) *historyguard.RequestCount {
+	if session == nil {
+		return nil
+	}
+	budget := resolveSharedChatPromptBudget(session)
+	last := chatRequestProgress(session).Get(budget.ResolvedProvider, budget.ResolvedModel)
+	if last.Count <= 0 || !last.Sent.Known || last.Sent.Codex.Items <= 0 {
+		return nil
+	}
+	return &last
+}
+
+func codexStatusLines(last historyguard.RequestCount, width int) []string {
+	sent := last.Sent
+	stats := sent.Codex
+	lines := []string{"Codex · Last successful request"}
+	add := func(label, value string) {
+		lines = append(lines, buildChatStatusKeyValueLines(label, value, width)...)
+	}
+	add("Window / request", fmt.Sprintf("%d / %d", last.Generation, last.Count))
+	add("Logical history", fmt.Sprintf("%d user · %d assistant · %d model outputs", sent.Users, sent.Assistants, sent.ModelOutputs))
+	add("Full input", fmt.Sprintf("%d items · %d user · %d reasoning", stats.Items, stats.Users, stats.Reasoning))
+	add("Assistant text", fmt.Sprintf("%d total · %d commentary · %d partial · %d final", stats.AssistantText, stats.Commentary, stats.PartialAnswers, stats.FinalAnswers))
+	add("Tool calls", fmt.Sprintf("%d function · %d custom · %d results", stats.FunctionCalls, stats.CustomCalls, stats.ToolResults))
+	if stats.WebSocketBytes > 0 {
+		mode := "full"
+		if stats.Incremental {
+			mode = "incremental"
+		}
+		add("WebSocket frame", fmt.Sprintf("%s · %d items · %d bytes", mode, stats.WebSocketItems, stats.WebSocketBytes))
+	}
 	return lines
 }
 

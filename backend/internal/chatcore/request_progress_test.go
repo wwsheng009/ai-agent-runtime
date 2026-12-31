@@ -88,7 +88,7 @@ func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
 			w := historyguard.IndexWindow(h)
 			require.Equal(t, 3, w.Users)
 			require.Equal(t, 77, w.Assistants)
-			next := append([]types.Message{{Role: "user", Content: "summary", Metadata: types.Metadata{"context_stage": "compaction"}}}, h[78:]...)
+			next := append([]types.Message{{Role: "user", Content: "summary", Metadata: types.Metadata{"context_stage": "compaction"}}}, h[79:]...)
 			require.True(t, StageHistoryCommit(ctx, func(context.Context) (historyguard.RequestProgress, error) {
 				commits++
 				return progress.Replaced(next), nil
@@ -100,12 +100,15 @@ func TestRequestProgressTurnLimitAtParallelToolBoundary(t *testing.T) {
 	require.Equal(t, 1, commits)
 	require.Len(t, provider.requests, 2)
 	require.Equal(t, 1, progress.WindowID)
-	require.Equal(t, 2, progress.RetainedTurns)
+	require.Equal(t, 1, progress.RetainedTurns)
 	item := progress.Get("p", "m")
 	require.Equal(t, 1, item.AssistantRequests)
 	require.Zero(t, item.UserRequests)
-	// Prefix, summary and retained input are three separate user messages.
+	// Last send: prefix + summary + the assistant's parallel tool request.
+	// The final reply exists in the transcript but has not yet been sent.
 	w := historyguard.IndexWindow(prefix.Inject(out.History))
-	require.Equal(t, 3, w.Users)
-	require.Equal(t, 5, historyguard.SelectProgress(w, item, "turn", 81).Total)
+	require.Equal(t, 2, w.Users)
+	require.Equal(t, 2, w.Assistants)
+	require.Equal(t, historyguard.SentWindow{Users: 2, Assistants: 1, ModelOutputs: 1, Known: true}, item.Sent)
+	require.Equal(t, 3, historyguard.SelectProgress(item, "turn", 81).Total)
 }

@@ -1,18 +1,35 @@
 package commands
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/bootstrap"
+	"github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/config"
+	"github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
+	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
 // writeChatConfigWithCapability writes a minimal valid aicli config declaring one
 // provider/model whose max_context_tokens is configurable per test step.
 func writeChatConfigWithCapability(t *testing.T, path string, maxContextTokens int) {
+	t.Helper()
+	writeAlphaModelConfig(t, path, "https://alpha.example.com", fmt.Sprintf("max_context_tokens: %d", maxContextTokens))
+}
+
+func writeAlphaModelConfig(t *testing.T, path, baseURL, capability string) {
 	t.Helper()
 	raw := fmt.Sprintf(`providers:
   default_provider: alpha
@@ -20,14 +37,14 @@ func writeChatConfigWithCapability(t *testing.T, path string, maxContextTokens i
     alpha:
       enabled: true
       protocol: openai
-      base_url: https://alpha.example.com
+      base_url: %s
       default_model: alpha-model
       supported_models:
         - alpha-model
       model_capabilities:
         alpha-model:
-          max_context_tokens: %d
-`, maxContextTokens)
+          %s
+`, baseURL, capability)
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatalf("write config %s: %v", path, err)
 	}
@@ -101,6 +118,161 @@ func TestRefreshChatConfigIfChangedReloadsEditedCapabilityAndResetsStaleWindow(t
 	if err != nil || changed {
 		t.Fatalf("second refresh changed=%v err=%v, want false/nil", changed, err)
 	}
+}
+
+func newChatSessionWithPendingRoundEdit(t *testing.T, baseURL string) *ChatSession {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(mode string) {
+		t.Helper()
+		writeAlphaModelConfig(t, path, baseURL, `max_context_tokens: 256000
+          auto_compact_mode: deterministic
+          auto_compact_round_limit: 80
+          auto_compact_round_mode: `+mode)
+	}
+	write("request")
+	cfg, err := agentconfig.InitGlobalConfig(path)
+	require.NoError(t, err)
+	manager, err := bootstrap.NewManager(&bootstrap.Options{
+		Config: config.DefaultRuntimeConfig(), ProviderConfigs: buildSkillsProviderConfigs(cfg),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { manager.Stop() })
+	s := &ChatSession{
+		Config: cfg, ProviderName: "alpha", Model: "alpha-model", Provider: cfg.Providers.Items["alpha"],
+		LocalRuntimeHost: &localChatRuntimeHost{Bootstrap: manager},
+	}
+	rememberChatConfigFingerprint(s, path)
+	_, _, spec, ok := llm.ResolveRuntimeModelCapability(manager.LLMRuntime(), s.ProviderName, s.Model)
+	require.True(t, ok)
+	require.Equal(t, "request", spec.AutoCompactRoundMode)
+	write("turn")
+	touchChatConfigFuture(t, path)
+	return s
+}
+
+func TestRefreshChatConfigIfChangedSyncsActorRoundPolicy(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Stream bool }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		fmt.Fprint(w, matrixResponse("openai", body.Stream))
+	}))
+	defer server.Close()
+	for _, source := range []string{"disk", "web-read-first", "session-already-updated"} {
+		t.Run(source, func(t *testing.T) {
+			s := newChatSessionWithPendingRoundEdit(t, server.URL)
+			rt := s.LocalRuntimeHost.Bootstrap.LLMRuntime()
+			a := agent.NewAgentWithLLM(&agent.Config{Name: "test", Provider: s.ProviderName, Model: s.Model}, nil, rt)
+			defer a.Close()
+			if source != "disk" {
+				require.NoError(t, reloadChatConfigForModelCommand(s))
+			}
+			if source == "session-already-updated" {
+				reconcileChatSessionAfterConfigReload(s)
+			}
+			changed, err := refreshChatConfigIfChanged(s)
+			require.NoError(t, err)
+			require.True(t, changed)
+
+			var history []types.Message
+			for i := range 89 {
+				text := fmt.Sprintf("message %d", i)
+				if i%5 == 0 {
+					history = append(history, *types.NewUserMessage(text))
+				} else {
+					history = append(history, *types.NewAssistantMessage(text))
+				}
+			}
+			s.setPromptMessages(history)
+			require.Equal(t, "0/80 turn", chatSurfaceCompactTurnsStatusSegment(s).full)
+			s.RuntimeSession = chat.NewSession("test")
+			p := s.RuntimeSession.RequestProgress()
+			saveChatRequestProgress(s, p.CommitRequest(p.BindRequest(s.ProviderName, s.Model, history)))
+			require.Equal(t, "[18+71] 89/80 turn", chatSurfaceCompactTurnsStatusSegment(s).full)
+			_, _, spec, ok := llm.ResolveRuntimeModelCapability(rt, s.ProviderName, s.Model)
+			require.True(t, ok)
+			require.Equal(t, "turn", spec.AutoCompactRoundMode)
+			require.Equal(t, 80, spec.AutoCompactRoundLimit)
+
+			// Exercise the actual preflight with fewer than 80 committed requests.
+			for _, n := range []int{79, 80, 89} {
+				owner := chat.NewSession("test")
+				owner.ReplaceHistory(history[:n])
+				owner.SetContext(historyguard.RequestProgressKey, historyguard.RequestProgress{
+					SessionID: owner.ID, RetainedTurns: 22,
+					Models: []historyguard.RequestCount{{Provider: s.ProviderName, Model: s.Model, Count: 68}},
+				})
+				bus := events.NewBus()
+				a.SetEventBus(bus)
+				var reasons []string
+				bus.Subscribe("context.pre_turn_compact.completed", func(e events.Event) {
+					reasons = append(reasons, fmt.Sprint(e.Payload["trigger_reason"]))
+				})
+				result, err := agent.NewReActLoop(a, rt, &agent.LoopReActConfig{}).ContinueWithSession(t.Context(), owner)
+				require.NoError(t, err)
+				require.Equal(t, "window-ok", result.Output)
+				if n < 80 {
+					require.Empty(t, reasons)
+				} else {
+					require.Equal(t, []string{"user_turn_limit"}, reasons, "turns=%d", n)
+				}
+			}
+			provider, err := rt.GetProvider(s.ProviderName)
+			require.NoError(t, err)
+			changed, err = refreshChatConfigIfChanged(s)
+			require.NoError(t, err)
+			require.False(t, changed)
+			same, err := rt.GetProvider(s.ProviderName)
+			require.NoError(t, err)
+			require.Same(t, provider, same, "unchanged turns must reuse the provider")
+		})
+	}
+}
+
+func TestRefreshChatConfigIfChangedWaitsForIdleActor(t *testing.T) {
+	s := newChatSessionWithPendingRoundEdit(t, "https://alpha.example.com")
+	gate := &gatedRuntimeRefreshProvider{release: make(chan struct{})}
+	hub := buildTestSessionHubWithProvider(t, gate)
+	t.Cleanup(hub.StopAll)
+	s.LocalRuntimeHost.SessionHub = hub
+	s.RuntimeSession = &chat.Session{ID: "session-1"}
+	actor, err := hub.GetOrCreate(s.RuntimeSession.ID)
+	require.NoError(t, err)
+	check := func(wantChanged bool, mode string) {
+		t.Helper()
+		changed, err := refreshChatConfigIfChanged(s)
+		require.NoError(t, err)
+		require.Equal(t, wantChanged, changed)
+		require.Equal(t, mode, resolveSharedChatPromptBudget(s).ModelCapabilityAutoCompactRoundMode)
+		_, _, spec, ok := llm.ResolveRuntimeModelCapability(s.LocalRuntimeHost.Bootstrap.LLMRuntime(), s.ProviderName, s.Model)
+		require.True(t, ok)
+		require.Equal(t, mode, spec.AutoCompactRoundMode)
+	}
+
+	release := beginChatActorSubmitClaim(s)
+	check(false, "request")
+	release()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := actor.SubmitPrompt(t.Context(), "hold", nil)
+		done <- err
+	}()
+	waitForTestActorBusy(t, actor)
+	require.NoError(t, reloadChatConfigForModelCommand(s))
+	check(false, "request")
+	close(gate.release)
+	require.NoError(t, <-done)
+	waitForRuntimeRefreshRunIdle(t, actor)
+	check(true, "turn")
+	current, ok := hub.Get(s.RuntimeSession.ID)
+	require.True(t, ok)
+	require.Same(t, actor, current)
 }
 
 func TestRefreshChatConfigIfChangedKeepsInMemoryConfigWhenPathMissing(t *testing.T) {

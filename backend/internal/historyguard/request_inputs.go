@@ -159,15 +159,16 @@ type RequestBinding struct {
 	session string
 	base    RequestCount
 	inputs  []string
+	Sent    SentWindow
 }
 
 func (p RequestProgress) BindRequest(provider, model string, sent []types.Message) RequestBinding {
 	b := RequestBinding{session: p.SessionID, base: p.Get(provider, model)}
-	if len(p.Inputs) != 0 {
-		for _, msg := range sent {
-			if p.Inputs.Pending(msg) {
-				b.inputs = append(b.inputs, types.MessageID(msg))
-			}
+	b.Sent.Known = true
+	for _, msg := range sent {
+		b.Sent.count(msg)
+		if len(p.Inputs) != 0 && p.Inputs.Pending(msg) {
+			b.inputs = append(b.inputs, types.MessageID(msg))
 		}
 	}
 	return b
@@ -195,5 +196,7 @@ func (p RequestProgress) CommitRequest(b RequestBinding) RequestProgress {
 			p.Inputs[id] = true
 		}
 	}
-	return p.With(b.base.Next(b.Source()))
+	next := b.base.Next(b.Source())
+	next.Sent = b.Sent
+	return p.With(next)
 }

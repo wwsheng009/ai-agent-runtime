@@ -27,8 +27,9 @@ type ProviderTurnRequest struct {
 
 // ProviderTurnResponse describes the normalized provider response for one assistant turn.
 type ProviderTurnResponse struct {
-	Message *types.Message    `json:"message,omitempty"`
-	Usage   *types.TokenUsage `json:"usage,omitempty"`
+	Message    *types.Message          `json:"message,omitempty"`
+	Usage      *types.TokenUsage       `json:"usage,omitempty"`
+	CodexInput historyguard.CodexInput `json:"-"`
 }
 
 // ProviderTurnExecutor is the minimal provider surface required by the shared replay loop.
@@ -215,10 +216,11 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			req.Session = req.Session.AtEpoch(req.Session.Epoch + 1)
 		}
 
-		binding := req.RequestProgress.BindRequest(req.ResolvedProvider, req.ResolvedModel, promptHistory)
+		sent := req.UserContext.Inject(cloneMessages(promptHistory))
+		binding := req.RequestProgress.BindRequest(req.ResolvedProvider, req.ResolvedModel, sent)
 		turn, err := req.Provider.Complete(providerCtx, ProviderTurnRequest{
 			Session:   req.Session,
-			Messages:  req.UserContext.Inject(cloneMessages(promptHistory)),
+			Messages:  sent,
 			Tools:     cloneToolDefinitions(req.Tools),
 			Stream:    req.Stream,
 			Metadata:  cloneInterfaceMap(req.Metadata),
@@ -232,6 +234,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 		}
 		assistantMessage := cloneMessage(turn.Message)
 		history = append(history, *assistantMessage)
+		binding.Sent.Codex = turn.CodexInput
 		saveProgress(req.RequestProgress.CommitRequest(binding))
 
 		if len(assistantMessage.ToolCalls) == 0 {

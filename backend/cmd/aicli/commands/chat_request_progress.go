@@ -1,10 +1,11 @@
 package commands
 
 import (
+	"encoding/json"
+
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
-	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 )
 
 func chatRequestProgress(session *ChatSession) historyguard.RequestProgress {
@@ -17,25 +18,22 @@ type chatPendingRequest struct {
 	requestID string
 	base      historyguard.RequestCount
 	source    historyguard.RequestSource
+	sent      historyguard.SentWindow
 }
 
-func chatDisplayProgressInputs(session *ChatSession, provider, model string) (historyguard.RequestCount, bool) {
-	var hasPrefix bool
+func chatDisplayProgressInputs(session *ChatSession, provider, model string) historyguard.RequestCount {
 	count, _ := chatRuntimeSessionRead(session, func(s *runtimechat.Session) historyguard.RequestCount {
-		// Use only frozen data. A repaint must never load AGENTS.md or
-		// probe the environment, especially during a session restore.
-		hasPrefix = sessionmeta.String(s.Metadata.Context, sessionmeta.EnvironmentContextBlock) != "" ||
-			sessionmeta.String(s.Metadata.Context, sessionmeta.WorkspaceInstructions) != ""
 		item := s.RequestProgress().Get(provider, model)
 		// A restored snapshot may already include the response or a newer
 		// checkpoint. Only project +1 on the exact base we started from.
 		pending := session.pendingRequest
 		if pending.sessionID == s.ID && pending.requestID != "" && pending.base == item {
-			return item.Next(pending.source)
+			item = item.Next(pending.source)
+			item.Sent = pending.sent
 		}
 		return item
 	})
-	return count, hasPrefix
+	return count
 }
 
 func saveChatRequestProgress(session *ChatSession, progress historyguard.RequestProgress) {
@@ -43,7 +41,9 @@ func saveChatRequestProgress(session *ChatSession, progress historyguard.Request
 		current := s.RequestProgress()
 		if s.ID == progress.SessionID && (progress.WindowID > current.WindowID ||
 			(progress.WindowID == current.WindowID && progress.Revision >= current.Revision)) {
-			s.SetContext(historyguard.RequestProgressKey, progress)
+			merged := progress.Merge(current)
+			merged.Revision = progress.Revision
+			s.SetContext(historyguard.RequestProgressKey, merged)
 		}
 	})
 }
@@ -121,28 +121,31 @@ func applyChatRequestProgress(session *ChatSession, event events.Event) {
 		if generation < item.Generation || (generation == item.Generation && count < item.Count) {
 			return
 		}
-		// During a long actor run Messages is the last CLI sync, not the
-		// committed window. Apply absolute, versioned role counts together.
+		// Both sides of the split may shrink on the next send. Never take
+		// maxima or combine a new input with the last transcript's replies.
 		_, usersKnown := payload["window_users"]
 		_, assistantsKnown := payload["window_assistants"]
+		var sent historyguard.SentWindow
 		if versioned && usersKnown && assistantsKnown {
-			users := firstPositivePayloadInt(payload, "window_users")
-			assistants := firstPositivePayloadInt(payload, "window_assistants")
-			session.promptMessagesMu.Lock()
-			old := session.actorWindow
-			// User inputs can shrink when a transient reminder expires. At
-			// the same revision and assistant count the next send supersedes
-			// the last checkpoint, not the other way around.
-			if generation > progress.WindowID || old == nil || assistants > old.Assistants ||
-				(assistants == old.Assistants && users != old.Users && (started || revision > progress.Revision)) {
-				session.actorWindow = &historyguard.ConversationWindow{Users: users, Assistants: assistants}
-				changed = true
+			sent = historyguard.SentWindow{
+				ModelOutputs: firstPositivePayloadInt(payload, "window_model_outputs"),
+				Users:        firstPositivePayloadInt(payload, "window_users"),
+				Assistants:   firstPositivePayloadInt(payload, "window_assistants"),
+				Known:        true,
 			}
-			session.promptMessagesMu.Unlock()
-		} else if generation > progress.WindowID {
-			session.promptMessagesMu.Lock()
-			session.actorWindow = nil
-			session.promptMessagesMu.Unlock()
+			switch value := payload["codex_input"].(type) {
+			case historyguard.CodexInput:
+				sent.Codex = value
+			case map[string]any:
+				if raw, err := json.Marshal(value); err == nil {
+					var stats historyguard.CodexInput
+					if json.Unmarshal(raw, &stats) == nil {
+						sent.Codex = stats
+					}
+				}
+			}
+		} else if !started && requestID != "" && pending.sessionID == s.ID && pending.requestID == requestID {
+			sent = pending.sent
 		}
 		// Started events carry the committed breakdown *before* the pending
 		// call. Finished events include the successful call in both totals.
@@ -151,17 +154,19 @@ func applyChatRequestProgress(session *ChatSession, event events.Event) {
 			UserRequests:      firstPositivePayloadInt(payload, "compact_user_requests"),
 			AssistantRequests: firstPositivePayloadInt(payload, "compact_assistant_requests"),
 		}
-		if generation != item.Generation || count != item.Count || revision > progress.Revision ||
-			(!item.HasBreakdown() && next.HasBreakdown()) {
-			if generation > progress.WindowID {
-				progress = historyguard.RequestProgress{SessionID: s.ID, WindowID: generation,
-					RetainedTurns: firstPositivePayloadInt(payload, "retained_turns")}
-				session.pendingRequest = chatPendingRequest{}
-			}
-			item = next
-			if count > 0 {
-				progress = progress.With(item)
-			}
+		if !started && count > 0 {
+			next.Sent = sent
+		}
+		if generation > progress.WindowID {
+			progress = historyguard.RequestProgress{SessionID: s.ID, WindowID: generation}
+			session.pendingRequest = chatPendingRequest{}
+		}
+		if count > 0 {
+			progress = progress.With(next)
+		}
+		updated := progress.Get(next.Provider, next.Model)
+		if updated != item || revision > progress.Revision {
+			item = updated
 			// Only the owner assigns revisions. Legacy totals are usable in
 			// the initial unversioned window but cannot supersede a newer one.
 			progress.Revision = revision
@@ -177,6 +182,7 @@ func applyChatRequestProgress(session *ChatSession, event events.Event) {
 				requestID: requestID,
 				base:      item,
 				source:    historyguard.RequestSource(payloadStringValue(payload["compact_request_source"])),
+				sent:      sent,
 			}
 			changed = true
 		}

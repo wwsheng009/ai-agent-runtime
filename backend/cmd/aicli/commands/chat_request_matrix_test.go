@@ -212,8 +212,11 @@ func TestRequestWindowHTTPMatrix(t *testing.T) {
 		return string(b)
 	}
 	before := snapshot()
+	progress := historyguard.RequestProgress{SessionID: "fixture-session"}
+	binding := progress.BindRequest("fixture", "fixture-model", history)
+	item := progress.CommitRequest(binding).Get("fixture", "fixture-model")
 	require.Equal(t, historyguard.Progress{Left: 3, Right: 1, Total: 4, Limit: 80, Unit: "turn", SplitKnown: true},
-		historyguard.SelectProgress(historyguard.IndexWindow(history), historyguard.RequestCount{}, "turn", 80))
+		historyguard.SelectProgress(item, "turn", 80))
 	for _, entry := range []string{"direct", "gateway", "cli"} {
 		for _, protocol := range []string{"openai", "anthropic", "codex", "gemini"} {
 			for _, stream := range []bool{false, true} {

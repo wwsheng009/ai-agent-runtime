@@ -112,7 +112,8 @@ func rememberChatConfigFingerprint(session *ChatSession, configPath string) {
 // config file (all layers when merge mode is on) changed since it was last
 // loaded, then reconciles the session view with the new config.
 //
-// It returns true when a reload happened. A missing file or an in-memory/test
+// It returns true when a reload or pending capability update was applied.
+// A missing file or an in-memory/test
 // sentinel path is a no-op: reloadChatConfigForModelCommand keeps the existing
 // in-memory config in that case, matching /model behaviour.
 func refreshChatConfigIfChanged(session *ChatSession) (bool, error) {
@@ -123,6 +124,11 @@ func refreshChatConfigIfChanged(session *ChatSession) (bool, error) {
 	if configPath == "" {
 		return false, nil
 	}
+	// /status can run during a submission. Leave both the displayed policy and
+	// the actor's preflight policy alone until the next idle turn boundary.
+	if chatActorSubmitClaimed(session) || chatSessionTurnInFlight(session) {
+		return false, nil
+	}
 	fingerprint, err := chatConfigFingerprintForPath(configPath)
 	if err != nil {
 		return false, fmt.Errorf("检查本地配置文件 %s 失败: %w", configPath, err)
@@ -130,26 +136,50 @@ func refreshChatConfigIfChanged(session *ChatSession) (bool, error) {
 	if fingerprint == "" {
 		return false, nil
 	}
-	// An empty stored fingerprint means the session never recorded a baseline
-	// (older sessions / directly constructed test sessions). Reload once so the
-	// baseline is trustworthy instead of silently marking a changed file as seen.
-	if session.configFingerprint != "" && fingerprint == session.configFingerprint {
-		return false, nil
+	reloaded := fingerprint != session.configFingerprint
+	if reloaded {
+		previousConfig := session.Config
+		if err := reloadChatConfigForModelCommand(session); err != nil {
+			return false, err
+		}
+		if session.Config == previousConfig {
+			// Missing/sentinel path: keep the in-memory config.
+			session.configFingerprint = fingerprint
+			return false, nil
+		}
 	}
-	previousConfig := session.Config
-	if err := reloadChatConfigForModelCommand(session); err != nil {
-		return false, err
+
+	// A web catalog read can advance the file fingerprint without applying
+	// the new cards to either the session or the registered runtime provider.
+	_, provider, found := findProviderByName(session.Config, session.ProviderName)
+	cardsChanged := found && !reflect.DeepEqual(session.Provider.ModelCapabilities, provider.ModelCapabilities)
+	if reloaded || cardsChanged {
+		reconcileChatSessionAfterConfigReload(session)
 	}
-	rememberChatConfigFingerprint(session, configPath)
-	// A missing/sentinel path keeps the in-memory config by contract; report no
-	// reload so callers never announce a change that did not happen.
-	if session.Config == previousConfig {
-		return false, nil
+	if found && provider.Enabled && (cardsChanged || chatRuntimeRoundPolicyStale(session)) {
+		// Refresh registrations, not the actor: preflight resolves its budget
+		// from the live LLM runtime on each run.
+		if err := refreshLocalRuntimeProviderConfigs(session); err != nil {
+			return false, fmt.Errorf("刷新本地模型能力失败: %w", err)
+		}
+		return true, nil
 	}
-	// Config 已被整体替换：把 provider 能力表与缓存窗口同新配置对账，并在
-	// 窗口变化时立即刷新底部状态栏。
-	reconcileChatSessionAfterConfigReload(session)
-	return true, nil
+	return reloaded || cardsChanged, nil
+}
+
+// Also catch a session whose view is already current but whose runtime refresh
+// failed or was skipped. Only compare explicitly configured model policies.
+func chatRuntimeRoundPolicyStale(session *ChatSession) bool {
+	host := session.LocalRuntimeHost
+	if host == nil || host.Bootstrap == nil {
+		return false
+	}
+	want, ok := runtimellm.ResolveModelCapabilitySpec(session.Model, session.Provider.ModelCapabilities)
+	if !ok {
+		return false
+	}
+	_, _, got, _ := runtimellm.ResolveRuntimeModelCapability(host.Bootstrap.LLMRuntime(), session.ProviderName, session.Model)
+	return got.AutoCompactRoundLimit != want.AutoCompactRoundLimit || got.AutoCompactRoundMode != want.AutoCompactRoundMode
 }
 
 // reconcileChatSessionAfterConfigReload aligns the in-memory session view with a
