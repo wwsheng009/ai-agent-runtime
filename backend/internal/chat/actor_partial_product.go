@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -187,9 +188,21 @@ func lastAssistantMessage(session *Session) string {
 // carry real work product, not a one-line teaser, while staying far below any
 // history budget.
 func clipPartialProduct(content string) string {
-	runes := []rune(content)
-	if len(runes) <= partialProductSummaryRunes {
+	if len(content) <= partialProductSummaryRunes {
 		return content
 	}
-	return strings.TrimSpace(string(runes[:partialProductSummaryRunes])) + "…"
+	// Stop at the first excluded rune, without decoding the full reply.
+	count := 0
+	for end := range content {
+		if count == partialProductSummaryRunes {
+			prefix := content[:end]
+			if !utf8.ValidString(prefix) {
+				// Preserve one replacement rune per malformed byte.
+				prefix = string([]rune(prefix))
+			}
+			return strings.TrimSpace(prefix) + "…"
+		}
+		count++
+	}
+	return content
 }

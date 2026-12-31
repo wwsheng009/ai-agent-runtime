@@ -20,14 +20,22 @@ import (
 
 func newAPICompletionFixture(t *testing.T) (*Handler, *chat.Session, *agentmailbox.MemoryStore, *chat.InMemoryRuntimeStore) {
 	t.Helper()
+	return newAPICompletionFixtureWithStorage(t, chat.NewInMemoryStorage())
+}
+
+func newAPICompletionFixtureWithStorage(t testing.TB, storage chat.SessionStorage) (*Handler, *chat.Session, *agentmailbox.MemoryStore, *chat.InMemoryRuntimeStore) {
+	t.Helper()
 	h := NewHandler(skill.NewRegistry(nil), nil, nil)
-	manager := chat.NewSessionManager(chat.NewInMemoryStorage(), nil)
+	manager := chat.NewSessionManager(storage, nil)
 	t.Cleanup(manager.Stop)
 	h.SetSessionManager(manager)
 	events := chat.NewInMemoryRuntimeStore(2048)
 	h.sessionRuntimeStore, h.sessionEventStore = events, events
 	mailbox := agentmailbox.NewMemoryStore()
 	h.SetAgentMailboxStore(mailbox)
+	// Drive recovery explicitly: the independent required-task watchdog also
+	// reads child metadata and would race the per-pass storage counters.
+	h.stopDirectCloseRecovery()
 	t.Cleanup(h.CloseSupervisionRuntime)
 	child := chat.NewSession("completion-user")
 	child.ID = "completion-child"

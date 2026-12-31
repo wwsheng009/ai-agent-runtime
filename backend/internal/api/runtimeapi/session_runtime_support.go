@@ -1118,15 +1118,42 @@ func firstNonEmptyAPIString(values ...string) string {
 	return ""
 }
 
-func annotateAPISpawnWorktreeCompletion(ctx context.Context, c *sessionAgentController, childSession *chat.Session, payload map[string]interface{}) {
-	if payload == nil || childSession == nil {
-		return
+// A subscription can span several executions. Check legacy output against
+// current metadata, not the turn captured when the child was spawned.
+func (c *sessionAgentController) enrichLiveAgentCompletion(ctx context.Context, snapshot *chat.Session, terminal, payload map[string]interface{}) error {
+	legacy := chat.ChildCompletionHasLegacyOutput(terminal)
+	if !legacy && agentcontrol.ContextString(snapshot, toolbroker.AgentSessionContextIsolation) != worktree.ModeWorktree {
+		return nil
 	}
-	session := childSession
-	if c != nil && c.handler != nil && c.handler.sessionManager != nil {
-		if loaded, err := c.handler.sessionManager.Get(ctx, childSession.ID); err == nil && loaded != nil {
-			session = loaded
+	manager := c.handler.sessionManager
+	if manager == nil {
+		return chat.ErrSessionNotFound
+	}
+	current, err := manager.GetMetadata(ctx, snapshot.ID)
+	if err != nil {
+		if legacy {
+			return err
 		}
+		current = snapshot // Worktree annotations are best effort.
+	}
+	if chat.ChildCompletionNeedsHistory(current, terminal) {
+		if !current.HistoryLoaded {
+			current, err = manager.Get(ctx, snapshot.ID)
+			if err != nil {
+				return err
+			}
+		}
+		if summary := chat.ChildCompletionSummary(current, terminal); summary != "" {
+			payload["summary"] = summary
+		}
+	}
+	annotateAPISpawnWorktreeCompletion(ctx, current, payload)
+	return nil
+}
+
+func annotateAPISpawnWorktreeCompletion(ctx context.Context, session *chat.Session, payload map[string]interface{}) {
+	if payload == nil || session == nil {
+		return
 	}
 	mode := agentcontrol.ContextString(session, toolbroker.AgentSessionContextIsolation)
 	if mode != worktree.ModeWorktree {
@@ -1183,8 +1210,9 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 		}
 	}
 
-	// P1-5 方案 2: mirror throttled child tool progress onto the parent stream as
-	// the live-only subagent.progress event. P0-1c/M7: the mirror is per host
+	// The bus keeps this callback for the child's lifetime. Never capture the
+	// caller's prompt projection, even on spawn or a full-load-only backend.
+	childSession = childSession.CloneWithoutHistory()
 	handler := func(event runtimeevents.Event) {
 		if !strings.EqualFold(strings.TrimSpace(event.SessionID), childSessionID) {
 			return
@@ -1233,17 +1261,6 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 		}
 		toolbroker.AddSpawnAgentRoutePayload(payload, childSession)
 		chat.CopyChildCompletionFields(payload, event.Payload)
-		if strings.TrimSpace(payloadStringValue(payload, "summary")) == "" {
-			completionSession := childSession
-			if c.handler.sessionManager != nil {
-				if loaded, loadErr := c.handler.sessionManager.Get(context.Background(), childSessionID); loadErr == nil && loaded != nil {
-					completionSession = loaded
-				}
-			}
-			if summary := chat.ChildCompletionSummary(completionSession, event.Payload); summary != "" {
-				payload["summary"] = summary
-			}
-		}
 		// 方案 §2.1 / D4：镜像载荷补齐规范化字段，使 agent-controller 与
 		// scheduler 两个生产者的 subagent.completed 同构（success 为权威，
 		// status 保留为兼容别名）。归一化只有一处实现（usageanalytics）。
@@ -1265,10 +1282,12 @@ func (c *sessionAgentController) subscribeAgentCompletion(parentSessionID string
 		if strings.TrimSpace(payloadStringValue(payload, "batch_id")) != "" {
 			return // Batch coordinator/outbox owns completion, including run settlement.
 		}
+		if err := c.enrichLiveAgentCompletion(context.Background(), childSession, event.Payload, payload); err != nil {
+			c.handler.releaseAgentChildCompletionRecovery(childSessionID)
+			logger.Warnf("api child completion read failed: parent=%s child=%s: %v", parentSessionID, childSessionID, err)
+			return
+		}
 		usageanalytics.NormalizeSubagentCompletionPayload(payload, status)
-		// Keep worktree after completion so parent can apply/discard explicitly.
-		// subagent_close still cleans remaining worktrees.
-		annotateAPISpawnWorktreeCompletion(context.Background(), c, childSession, payload)
 		// Persist the result before publishing any wake that can start the
 		// parent. Otherwise the resumed turn can race ahead of this mailbox row
 		// and observe a settled child without its result.
@@ -3345,14 +3364,20 @@ func (c *sessionAgentController) loadAgentMailboxSession(ctx context.Context, se
 	if c == nil || c.handler == nil || c.handler.sessionManager == nil {
 		return nil, chat.ErrSessionNotFound
 	}
-	storage := c.handler.sessionManager.GetStorage()
+	return loadAgentSessionMetadata(ctx, c.handler.sessionManager.GetStorage(), sessionID)
+}
+
+// Use the store directly: unlike SessionManager.GetMetadata, registry and
+// recovery reads must not expire or delete a session as a side effect.
+func loadAgentSessionMetadata(ctx context.Context, storage chat.SessionStorage, sessionID string) (*chat.Session, error) {
 	if storage == nil {
 		return nil, chat.ErrSessionNotFound
 	}
+	sessionID = strings.TrimSpace(sessionID)
 	if reader, ok := storage.(chat.SessionStorageMetadataReader); ok {
-		return reader.LoadMetadata(ctx, strings.TrimSpace(sessionID))
+		return reader.LoadMetadata(ctx, sessionID)
 	}
-	return storage.Load(ctx, strings.TrimSpace(sessionID))
+	return storage.Load(ctx, sessionID)
 }
 
 // Address discovery reads existing identities without repairing child/team context.

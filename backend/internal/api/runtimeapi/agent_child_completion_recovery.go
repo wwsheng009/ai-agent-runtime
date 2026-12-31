@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
@@ -148,7 +149,8 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if childSessionID == "" {
 		return true
 	}
-	session, err := h.sessionManager.GetStorage().Load(ctx, childSessionID)
+	storage := h.sessionManager.GetStorage()
+	session, err := loadAgentSessionMetadata(ctx, storage, childSessionID)
 	if err != nil || session == nil {
 		return false
 	}
@@ -197,12 +199,20 @@ func (h *Handler) recoverAgentChildCompletion(ctx context.Context, controller *s
 	if err != nil {
 		return false
 	}
+	// Keep even a failed legacy read local to this pass. Duplicate terminals
+	// share it, but the next recovery pass gets a fresh attempt.
+	loadHistory := sync.OnceValues(func() (*chat.Session, error) {
+		if session.HistoryLoaded { // Storage without a metadata-only reader.
+			return session, nil
+		}
+		return storage.Load(ctx, childSessionID)
+	})
 	converged := true
 	for _, terminal := range terminals {
 		if ctx.Err() != nil || h.supervisionRuntimeClosed.Load() {
 			return false
 		}
-		if !h.replayAgentChildCompletion(ctx, controller, session, parentSessionID, terminal) {
+		if !h.replayAgentChildCompletion(ctx, controller, session, parentSessionID, terminal, loadHistory) {
 			converged = false // One bad identity must not suppress later terminals.
 		}
 	}
@@ -233,7 +243,7 @@ func (h *Handler) wakeAgentChildPendingExplicitDispatch(ctx context.Context, chi
 	return hub.WakeMailbox(childSessionID) == nil
 }
 
-func (h *Handler) replayAgentChildCompletion(ctx context.Context, controller *sessionAgentController, session *chat.Session, parentSessionID string, terminal runtimeevents.Event) bool {
+func (h *Handler) replayAgentChildCompletion(ctx context.Context, controller *sessionAgentController, session *chat.Session, parentSessionID string, terminal runtimeevents.Event, loadHistory func() (*chat.Session, error)) bool {
 	childSessionID := strings.TrimSpace(session.ID)
 	key, err := agentmailbox.ResolveDirectCompletionKey(ctx, h.AgentMailboxStore(), agentmailbox.DirectExecutionKey{
 		ParentSessionID: parentSessionID, TaskID: childSessionID,
@@ -269,8 +279,12 @@ func (h *Handler) replayAgentChildCompletion(ctx context.Context, controller *se
 		payload["source_event_timestamp"] = terminal.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
 	chat.CopyChildCompletionFields(payload, terminal.Payload)
-	if strings.TrimSpace(payloadStringValue(payload, "summary")) == "" {
-		if summary := chat.ChildCompletionSummary(session, terminal.Payload); summary != "" {
+	if chat.ChildCompletionNeedsHistory(session, terminal.Payload) {
+		full, err := loadHistory()
+		if err != nil || full == nil {
+			return false // Don't commit a placeholder before the answer is available.
+		}
+		if summary := chat.ChildCompletionSummary(full, terminal.Payload); summary != "" {
 			payload["summary"] = summary
 		}
 	}

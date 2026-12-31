@@ -57,12 +57,29 @@ func TestPartialRunProductPrefersResultOutputThenHistory(t *testing.T) {
 // TestClipPartialProductBoundsRunawayTranscripts 钉住有界性：2,000 runes 上限 +
 // 尾部省略号，避免一次取消把大 transcript 塞回父代理的历史预算。
 func TestClipPartialProductBoundsRunawayTranscripts(t *testing.T) {
-	long := strings.Repeat("中", partialProductSummaryRunes+500)
-	clipped := clipPartialProduct(long)
-	require.LessOrEqual(t, len([]rune(clipped)), partialProductSummaryRunes+1)
-	require.True(t, strings.HasSuffix(clipped, "…"))
-
 	require.Equal(t, "ok", clipPartialProduct("ok"))
+	exact := strings.Repeat("中", partialProductSummaryRunes-1) + "🌍"
+	require.Equal(t, exact, clipPartialProduct(exact))
+	require.Equal(t, exact+"…", clipPartialProduct(exact+strings.Repeat("x", 1<<20)))
+
+	// Trim only when clipped, and keep the previous []rune replacement
+	// behavior for malformed bytes in an interrupted stream.
+	padded := " " + strings.Repeat("a", partialProductSummaryRunes-2) + "\t"
+	require.Equal(t, padded, clipPartialProduct(padded))
+	require.Equal(t, strings.TrimSpace(padded)+"…", clipPartialProduct(padded+"x"))
+	require.Equal(t, "\uFFFD\uFFFD…", clipPartialProduct("\xff\xfe"+strings.Repeat(" ", partialProductSummaryRunes)))
+}
+
+func BenchmarkClipPartialProduct(b *testing.B) {
+	for _, size := range []int{4 << 10, 1 << 20} {
+		b.Run(fmt.Sprintf("%dKiB", size>>10), func(b *testing.B) {
+			input := strings.Repeat("x", size)
+			b.ReportAllocs()
+			for b.Loop() {
+				clipPartialProduct(input)
+			}
+		})
+	}
 }
 
 // TestPendingBatchRecoveryPayloadCarriesPartialProduct 钉住 resume 型终态（恢复

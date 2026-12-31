@@ -95,25 +95,43 @@ func ChildCompletionSummary(session *Session, terminalPayload map[string]interfa
 	if summary, ok := terminalPayload["summary"].(string); ok && strings.TrimSpace(summary) != "" {
 		return clipPartialProduct(summary)
 	}
-	// Missing evidence is not proof that this run produced the transcript's
-	// last answer (which may be inherited fork history).
-	if success, _ := terminalPayload["success"].(bool); !success {
+	if !ChildCompletionNeedsHistory(session, terminalPayload) {
 		return ""
 	}
-	if present, _ := terminalPayload["output_present"].(bool); !present {
-		return ""
+	return clipPartialProduct(lastAssistantMessage(session))
+}
+
+// ChildCompletionHasLegacyOutput identifies successful events that reported
+// output without embedding it. This check needs no session read.
+func ChildCompletionHasLegacyOutput(terminalPayload map[string]interface{}) bool {
+	if summary, _ := terminalPayload["summary"].(string); strings.TrimSpace(summary) != "" {
+		return false
+	}
+	// Missing evidence is not proof that this run produced the transcript's
+	// last answer (which may be inherited fork history).
+	success, _ := terminalPayload["success"].(bool)
+	present, _ := terminalPayload["output_present"].(bool)
+	return success && present
+}
+
+// ChildCompletionNeedsHistory can be checked on metadata before loading a
+// legacy transcript. ChildCompletionSummary checks the actual snapshot again
+// because a reusable child may have advanced between reads.
+func ChildCompletionNeedsHistory(session *Session, terminalPayload map[string]interface{}) bool {
+	if session == nil || !ChildCompletionHasLegacyOutput(terminalPayload) {
+		return false
 	}
 	// A historical event may be replayed while this session already holds a
 	// later turn's product. Only the event's own snapshot may supply a legacy
 	// transcript fallback; new events carry their product above.
 	if turnID, _ := terminalPayload["origin_turn_id"].(string); strings.TrimSpace(turnID) != "" {
-		if session == nil || strings.TrimSpace(turnID) != agentcontrol.ContextString(session, agentcontrol.SessionContextParentTurnID) {
-			return ""
+		if strings.TrimSpace(turnID) != agentcontrol.ContextString(session, agentcontrol.SessionContextParentTurnID) {
+			return false
 		}
 		if generation := payloadInt64Value(terminalPayload["execution_generation"]); generation > 0 &&
 			generation != agentcontrol.ContextInt64(session, agentcontrol.SessionContextExecutionGeneration) {
-			return ""
+			return false
 		}
 	}
-	return clipPartialProduct(lastAssistantMessage(session))
+	return true
 }

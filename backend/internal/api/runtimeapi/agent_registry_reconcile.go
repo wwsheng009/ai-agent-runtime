@@ -320,7 +320,7 @@ func (h *Handler) agentRegistrySessionBindingLookup() agentcontrol.SessionBindin
 		if h == nil || h.sessionManager == nil || h.sessionManager.GetStorage() == nil {
 			return result, nil
 		}
-		session, loadErr := h.sessionManager.GetStorage().Load(ctx, result.SessionID)
+		session, loadErr := loadAgentSessionMetadata(ctx, h.sessionManager.GetStorage(), result.SessionID)
 		if errors.Is(loadErr, chat.ErrSessionNotFound) || (loadErr == nil && session == nil) {
 			return result, nil
 		}
