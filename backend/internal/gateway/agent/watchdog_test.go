@@ -3,10 +3,26 @@ package agent
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/gateway/wire"
 )
+
+func TestConnectionCloseReleasesCreditWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ws := &wsConn{done: make(chan struct{}), flowSignal: make(chan struct{}, 1)}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- ws.acquireCredit(ctx, 1, 1) }()
+		synctest.Wait()
+		ws.markClosed()
+		if err := <-result; err != context.Canceled {
+			t.Fatalf("credit wait after connection close: got %v, want context.Canceled", err)
+		}
+	})
+}
 
 // TestStaleHeartbeatTimeout scales the deadline with the negotiated interval
 // and keeps a floor of the default for zero values.

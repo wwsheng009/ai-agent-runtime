@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -465,8 +466,8 @@ func TestProxyLargeResponse(t *testing.T) {
 }
 
 // TestProxyStreamSurvivesHeartbeatContention 锁定「同一 WebSocket 连接只有一个
-// 写者」：8 路限速大响应并行灌入同一条 agent 连接，把流帧（STREAM_OPEN /
-// WINDOW_UPDATE）的写占空比推高，20ms 心跳的 HEARTBEAT_ACK 就会与流写入并发。
+// 写者」：多路限速大响应并行灌入同一条 agent 连接，把流帧（STREAM_OPEN /
+// WINDOW_UPDATE）的写占空比推高，使 HEARTBEAT_ACK 与流写入并发。
 // 修复前心跳 ACK 走裸 ws.WriteMessage（不持会话写锁），重叠时 gorilla 直接
 // panic "concurrent write to websocket connection"，连接死亡、响应被截断——CI
 // 上曾表现为 TestProxyLargeResponse 偶发 0.2s 级 body length 不匹配。
@@ -474,12 +475,15 @@ func TestProxyStreamSurvivesHeartbeatContention(t *testing.T) {
 	const (
 		size      = 4 << 20 // 4 MiB per stream
 		chunk     = 16 << 10
-		perChunk  = 200 * time.Microsecond
+		perChunk  = 3 * time.Millisecond
 		streams   = 12
 		rounds    = 5
-		heartbeat = 100 * time.Millisecond
+		heartbeat = 500 * time.Millisecond
 	)
+	var active, overlappingAcks atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active.Add(1)
+		defer active.Add(-1)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
 		buf := make([]byte, chunk)
@@ -497,9 +501,14 @@ func TestProxyStreamSurvivesHeartbeatContention(t *testing.T) {
 	t.Cleanup(tunnelHTTP.Close)
 
 	connector := testConnector("node-hb-race")
-	// 心跳要足够密（提高 ACK 与流写入的重叠机会），但远大于 3×interval 的
-	// watchdog 迟滞，避免负载下把真实竞态与心跳超时混为一谈。
+	// 每轮传输至少覆盖一个心跳周期。直接检查重叠，不依赖 300ms 的
+	// watchdog 在高负载下也能准时调度。
 	connector.HeartbeatInterval = heartbeat
+	connector.OnHeartbeatAck = func() {
+		if active.Load() > 0 {
+			overlappingAcks.Add(1)
+		}
+	}
 	connector.Forward = agent.ForwardConfig{LocalBaseURL: upstream.URL}
 	conn, err := connector.Dial(context.Background(), agent.Config{Enabled: true, URL: tunnelHTTP.URL, Token: "agw_x"})
 	if err != nil {
@@ -523,14 +532,14 @@ func TestProxyStreamSurvivesHeartbeatContention(t *testing.T) {
 					errs[i] = err
 					return
 				}
-				body, err := io.ReadAll(resp.Body)
+				n, err := io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 				if err != nil {
 					errs[i] = err
 					return
 				}
-				if len(body) != size {
-					errs[i] = fmt.Errorf("body length = %d, want %d", len(body), size)
+				if n != size {
+					errs[i] = fmt.Errorf("body length = %d, want %d", n, size)
 				}
 			}(i)
 		}
@@ -540,5 +549,8 @@ func TestProxyStreamSurvivesHeartbeatContention(t *testing.T) {
 				t.Fatalf("round %d stream %d: %v", round, i, err)
 			}
 		}
+	}
+	if overlappingAcks.Load() == 0 {
+		t.Fatal("no heartbeat acknowledged during active transfers")
 	}
 }

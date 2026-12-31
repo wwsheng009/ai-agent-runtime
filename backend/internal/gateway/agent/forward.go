@@ -186,8 +186,8 @@ func (c *wsConn) addCredit(id uint32, delta int64) {
 	}
 }
 
-// acquireCredit blocks until n bytes of credit are available for the stream, or
-// ctx is done. The gateway replenishes credit with WINDOW_UPDATE as it consumes.
+// acquireCredit blocks until the gateway replenishes credit with WINDOW_UPDATE,
+// the request ends, or the tunnel closes.
 func (c *wsConn) acquireCredit(ctx context.Context, id uint32, n int64) error {
 	if n <= 0 {
 		return nil
@@ -203,6 +203,10 @@ func (c *wsConn) acquireCredit(ctx context.Context, id uint32, n int64) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-c.done:
+			// No further WINDOW_UPDATE can arrive. Release the upstream
+			// response now rather than waiting for the mount timeout.
+			return context.Canceled
 		case <-c.flowSignal:
 		}
 	}
