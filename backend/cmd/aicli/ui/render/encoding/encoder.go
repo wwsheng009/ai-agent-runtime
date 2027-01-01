@@ -1398,6 +1398,13 @@ func (e *EventEncoder) applyReasoning(ev runtimeevents.Event, cs *ChangeSet) {
 		return
 	}
 	if assistant := e.assistantBy[key]; assistant != nil && assistant.Status.Terminal() {
+		// llm.request.finished can precede the displayable reasoning summary.
+		// Only an authoritative summary can fill the still-reserved position.
+		if !streamDelta && e.reasoningBarriers[key] && e.assistantSnapshotBy[key] != "" {
+			e.applyFinalReasoningSnapshot(key, text, cs)
+			e.finalizeReasoningBeforeAssistant(key, cs)
+			return
+		}
 		// assistant.message is the terminal ownership boundary for the whole
 		// response. A late reasoning event must not reopen or mutate its already
 		// committed predecessor.
@@ -1568,14 +1575,22 @@ func (e *EventEncoder) markReasoningBarrier(key string, assistant *Item, cs *Cha
 	e.changeBefore(cs, OpAppend, placeholder, assistant.ID)
 }
 
-func (e *EventEncoder) removeReasoningBarrier(key string, cs *ChangeSet) bool {
+func (e *EventEncoder) removeReasoningBarrier(key string, cs *ChangeSet) {
 	if e == nil || cs == nil || key == "" || !e.reasoningBarriers[key] {
-		return false
+		return
 	}
 	delete(e.reasoningBarriers, key)
+	// A response snapshot can commit the assistant while its predecessor
+	// still owns the ordering barrier. Remove only that empty mutable cell;
+	// the committed assistant must not receive another upsert.
+	if placeholder := e.reasoningBy[key]; placeholder != nil && !placeholder.Status.Terminal() &&
+		placeholder.Kind == KindReasoning && placeholder.Head == "" {
+		delete(e.reasoningBy, key)
+		e.removeItem(placeholder.ID, cs)
+	}
 	assistant := e.assistantBy[key]
-	if assistant == nil || !assistant.HistoryCommitBlocked {
-		return false
+	if assistant == nil || assistant.Status.Terminal() || !assistant.HistoryCommitBlocked {
+		return
 	}
 	u, changed := e.upsertItem(assistant.ID, KindAssistant, func(t *Item) bool {
 		if !t.HistoryCommitBlocked {
@@ -1587,14 +1602,6 @@ func (e *EventEncoder) removeReasoningBarrier(key string, cs *ChangeSet) bool {
 	if changed {
 		e.change(cs, OpUpsert, u)
 	}
-	// 空占位（barrier 的语义位置）从未被迟到的 reasoning 填充：它不是持久
-	// 内容，barrier 解除时必须移除，否则会成为空白 supplement cell。
-	if placeholder := e.reasoningBy[key]; placeholder != nil &&
-		placeholder.Kind == KindReasoning && placeholder.Head == "" {
-		delete(e.reasoningBy, key)
-		e.removeItem(placeholder.ID, cs)
-	}
-	return changed
 }
 
 // reasoningText accepts both the compact encoder payload and the typed nested
@@ -1688,12 +1695,20 @@ func (e *EventEncoder) orderReasoningDelta(key, text string, payload map[string]
 	return head, true
 }
 
-func (e *EventEncoder) applyLLMStarted(ev runtimeevents.Event, _ *ChangeSet) {
-	// Request-start is lifecycle metadata, not transcript content. In
-	// particular it must not reserve an empty assistant position before the
-	// first reasoning delta. The first non-empty assistant delta/final creates
-	// the visible item at its true canonical position.
-	e.beginAssistantRequest(ev)
+func (e *EventEncoder) applyLLMStarted(ev runtimeevents.Event, cs *ChangeSet) {
+	id := assistantRequestIdentityFromEvent(ev)
+	// Capture the previous request before rebinding aliases. Prefer turn_id:
+	// two different turns can share a trace. An anonymous start proves nothing.
+	var previous string
+	if len(id.scopes) > 0 {
+		previous = e.latestRequestByScope[id.scopes[0]]
+	}
+	key := e.beginAssistantRequest(id)
+	// A continuation (e.g. unread job output) can skip both tool.requested
+	// and assistant.message. Do not close a still-streaming request.
+	if previous != "" && previous != key && e.requestFinished[previous] && e.assistantSnapshotBy[previous] != "" {
+		e.removeReasoningBarrier(previous, cs)
+	}
 }
 
 func (e *EventEncoder) applyAssistantDelta(ev runtimeevents.Event, cs *ChangeSet) {
@@ -1844,14 +1859,25 @@ func (e *EventEncoder) applyAssistantFinal(ev runtimeevents.Event, cs *ChangeSet
 		e.stats.DuplicateCount++
 		return
 	}
-	if assistant := e.assistantBy[key]; assistant != nil && assistant.Status.Terminal() {
+	it := e.assistantBy[key]
+	terminal := it != nil && it.Status.Terminal()
+	// A snapshot can leave a slot for the final's reasoning. Once settled,
+	// a retransmitted final must not replace committed reasoning.
+	if !terminal || e.reasoningBarriers[key] {
+		if block := runtimetypes.ReasoningBlockFromMap(ev.Payload["reasoning"]); block != nil {
+			e.applyFinalReasoningSnapshot(key, block.RawDisplayText(), cs)
+		}
+		e.removeReasoningBarrier(key, cs)
+		e.finalizeReasoningBeforeAssistant(key, cs)
+	}
+	text := payloadString(ev.Payload["content"], payloadString(ev.Payload["message"], ""))
+	if terminal {
 		// The first assistant.message owns the terminal snapshot for this exact
 		// request. The per-response llm.request.finished snapshot is the only
 		// exception: the run-level final may still correct the same response's
 		// text once.
-		text := payloadString(ev.Payload["content"], payloadString(ev.Payload["message"], ""))
-		if _, fromSnapshot := e.assistantSnapshotBy[key]; fromSnapshot && text != "" && text != assistant.Head {
-			if u, changed := e.correctTerminalAssistantItem(assistant.ID, func(t *Item) bool {
+		if _, fromSnapshot := e.assistantSnapshotBy[key]; fromSnapshot && text != "" && text != it.Head {
+			if u, changed := e.correctTerminalAssistantItem(it.ID, func(t *Item) bool {
 				t.Head = text
 				setAssistantPresentation(t)
 				return true
@@ -1861,18 +1887,9 @@ func (e *EventEncoder) applyAssistantFinal(ev runtimeevents.Event, cs *ChangeSet
 			e.assistantSnapshotBy[key] = text
 			return
 		}
-		// A retransmission must not apply a conflicting embedded
-		// reasoning snapshot before the generic terminal upsert guard runs.
 		e.stats.DuplicateCount++
 		return
 	}
-	if block := runtimetypes.ReasoningBlockFromMap(ev.Payload["reasoning"]); block != nil {
-		e.applyFinalReasoningSnapshot(key, block.RawDisplayText(), cs)
-	}
-	text := payloadString(ev.Payload["content"], payloadString(ev.Payload["message"], ""))
-	e.removeReasoningBarrier(key, cs)
-	e.finalizeReasoningBeforeAssistant(key, cs)
-	it := e.assistantBy[key]
 	if it == nil {
 		if strings.TrimSpace(text) == "" {
 			// 孤儿 final 没有可见内容（reasoning-only turn 的 assistant 块常为空）：
@@ -1994,6 +2011,8 @@ func (e *EventEncoder) applyAssistantResponseSnapshot(key, text string, cs *Chan
 			t.Head = text
 			changed = true
 		}
+		// The mutable predecessor now guards history on its own.
+		t.HistoryCommitBlocked = false
 		if t.Status != StatusCompleted {
 			t.Status = StatusCompleted
 			changed = true
@@ -2116,16 +2135,9 @@ func (e *EventEncoder) applyLLMFinished(ev runtimeevents.Event, cs *ChangeSet) {
 		return
 	}
 
-	// Success is only a transport boundary. Production emits the authoritative
-	// assistant.message after llm.request.finished, and that final snapshot may
-	// omit step while retaining stream_id. Flush buffered deltas and close the
-	// reasoning predecessor, but keep assistant mutable until assistant.message
-	// (or the session/EndRun fallback) commits it.
-	// native-history ordering fence：request finished 后、authoritative final
-	// 未到、reasoning 也未到——此时可能收到迟到的 reasoning（assistant.
-	// reasoning 事件）。在 assistant 前保留一个空 reasoning 占位 cell（经
-	// reasoningBy 命中并在 reasoning 到达时填充），并阻塞 assistant 提交
-	// native history；assistant.message 提交时解除。
+	// Success alone is a transport boundary. An assistant_snapshot commits
+	// the answer, but a late reasoning summary still needs its slot before
+	// the answer until a final, tool, same-turn successor or run end.
 	if e.orderingBarrierEnabled {
 		if assistant := e.assistantBy[key]; assistant != nil && !assistant.Status.Terminal() &&
 			e.reasoningBy[key] == nil && e.requestFinished[key] {
@@ -2191,12 +2203,8 @@ func (e *EventEncoder) finalizeRequestStream(key string, status ItemStatus, cs *
 	}
 	// Keep transcript order deterministic: the reasoning predecessor reaches
 	// terminal state before the assistant partial and its following error cell.
-	if e.removeReasoningBarrier(key, cs) {
-		// An empty barrier is an ordering aid only and must never become a
-		// durable blank transcript cell on request failure.
-	} else {
-		e.finalizeReasoning(key, status, cs)
-	}
+	e.removeReasoningBarrier(key, cs)
+	e.finalizeReasoning(key, status, cs)
 	it := e.assistantBy[key]
 	if it == nil || it.Status.Terminal() {
 		return
@@ -2347,10 +2355,10 @@ func (e *EventEncoder) finalizeOpenStreams(status ItemStatus, cs *ChangeSet) {
 	sort.Strings(assistantKeys)
 	for _, key := range assistantKeys {
 		it := e.assistantBy[key]
+		e.removeReasoningBarrier(key, cs)
 		if it == nil || it.Status.Terminal() {
 			continue
 		}
-		e.removeReasoningBarrier(key, cs)
 		e.flushAssistantStream(key, it, cs)
 		if e.dropEmptyAssistant(key, "", cs) {
 			continue
@@ -2526,13 +2534,7 @@ func (e *EventEncoder) finalizeAssistantRequestBeforeTool(ev runtimeevents.Event
 	if key == "" || !e.requestFinished[key] {
 		return
 	}
-	if assistant := e.assistantBy[key]; assistant != nil && !assistant.Status.Terminal() {
-		e.finalizeRequestStream(key, StatusCompleted, cs)
-		return
-	}
-	if reasoning := e.reasoningBy[key]; reasoning != nil && !reasoning.Status.Terminal() {
-		e.finalizeReasoning(key, StatusCompleted, cs)
-	}
+	e.finalizeRequestStream(key, StatusCompleted, cs)
 }
 
 func (e *EventEncoder) applyToolProgress(ev runtimeevents.Event, cs *ChangeSet) {
@@ -2936,8 +2938,7 @@ func (e *EventEncoder) resolveAssistantRequestKey(ev runtimeevents.Event) string
 	return key
 }
 
-func (e *EventEncoder) beginAssistantRequest(ev runtimeevents.Event) string {
-	id := assistantRequestIdentityFromEvent(ev)
+func (e *EventEncoder) beginAssistantRequest(id assistantRequestIdentity) string {
 	if id.anonymous() {
 		key := e.latestRequestByScope[anonymousAssistantRequestScope]
 		if key == "" || anonymousRequestTerminal(e.assistantBy[key], e.reasoningBy[key]) ||

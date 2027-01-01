@@ -96,3 +96,98 @@ func TestAssistantFinalCanCorrectSnapshotText(t *testing.T) {
 		t.Fatalf("head = %q, want corrected v2", head)
 	}
 }
+
+func TestSnapshotBarrierOnlyReleasedBySameTurnSuccessor(t *testing.T) {
+	e := NewEventEncoder()
+	e.EnableReasoningOrderingBarrier(true)
+	start := llmStarted()
+	start.Payload["trace_id"] = "shared-trace"
+	e.Encode(start)
+	e.Encode(assistantDelta("part", 1))
+	e.Encode(llmFinishedWithSnapshot("answer"))
+	items := e.Snapshot().Items
+	if len(items) != 2 || items[0].Kind != KindReasoning || items[0].Status.Terminal() ||
+		items[0].Head != "" || items[1].Status != StatusCompleted {
+		t.Fatalf("expected pending predecessor of completed snapshot: %+v", items)
+	}
+	other := event("llm.request.started", map[string]any{
+		"turn_id": "other", "trace_id": "shared-trace", "stream_id": "other-stream",
+	})
+	for _, ev := range []runtimeevents.Event{start, other} {
+		if cs := e.Encode(ev); len(cs.Changes) != 0 {
+			t.Fatalf("duplicate or foreign start changed snapshot: %+v", cs.Changes)
+		}
+	}
+	e.Encode(event("assistant.delta", map[string]any{
+		"turn_id": "other", "stream_id": "other-stream", "delta": "live",
+	}))
+	next := event("llm.request.started", map[string]any{"turn_id": "turn-1", "stream_id": "stream-2"})
+	cs := e.Encode(next)
+	if len(cs.Changes) != 1 || cs.Changes[0].Op != OpRemove || cs.Changes[0].Item.ID != items[0].ID {
+		t.Fatalf("successor should remove only the empty predecessor: %+v", cs.Changes)
+	}
+	got := e.Snapshot().Items
+	if len(got) != 2 || got[0].ID != items[1].ID || got[0].Head != "answer" ||
+		got[0].HistoryCommitBlocked || got[1].Head != "live" || got[1].Status.Terminal() {
+		t.Fatalf("snapshot or concurrent stream changed: %+v", got)
+	}
+	if cs := e.Encode(next); len(cs.Changes) != 0 {
+		t.Fatalf("duplicate successor changed transcript: %+v", cs.Changes)
+	}
+}
+
+func TestSnapshotBarrierPreservesLateReasoningInPlace(t *testing.T) {
+	e := NewEventEncoder()
+	e.EnableReasoningOrderingBarrier(true)
+	e.Encode(llmStarted())
+	e.Encode(assistantDelta("part", 1))
+	e.Encode(llmFinishedWithSnapshot("answer"))
+	before := e.Snapshot().Items
+	e.Encode(event("assistant.reasoning", map[string]any{
+		"turn_id": "turn-1", "stream_id": "stream-1", "mode": "replace",
+		"reasoning": map[string]any{"format": "summary", "summary": "late summary"},
+	}))
+	e.Encode(event("llm.request.started", map[string]any{"turn_id": "turn-1", "stream_id": "stream-2"}))
+	got := e.Snapshot().Items
+	if len(before) != 2 || len(got) != 2 || got[0].ID != before[0].ID || got[0].Head != "late summary" ||
+		got[0].Status != StatusCompleted || got[1].ID != before[1].ID || got[1].Head != "answer" {
+		t.Fatalf("late reasoning not committed before original answer: %+v", got)
+	}
+}
+
+func TestSnapshotBarrierClosesAtResponseBoundaries(t *testing.T) {
+	final := assistantFinal("corrected")
+	final.Payload["reasoning"] = map[string]any{"format": "summary", "summary": "final summary"}
+	tool := toolStarted("call", "job_output")
+	tool.Payload["turn_id"] = "turn-1"
+	for _, tc := range []struct {
+		name string
+		ev   runtimeevents.Event
+	}{
+		{"final", assistantFinal("answer")},
+		{"embedded summary", final},
+		{"tool", tool},
+		{"session end", event(runtimechat.EventSessionEnd, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEventEncoder()
+			e.EnableReasoningOrderingBarrier(true)
+			e.Encode(llmStarted())
+			e.Encode(assistantDelta("part", 1))
+			e.Encode(llmFinishedWithSnapshot("answer"))
+			e.Encode(tc.ev)
+			items := e.Snapshot().Items
+			if len(e.reasoningBarriers) != 0 {
+				t.Fatalf("stale barrier: %v", e.reasoningBarriers)
+			}
+			if tc.ev.Payload["reasoning"] != nil {
+				if len(items) != 2 || items[0].Head != "final summary" || !items[0].Status.Terminal() ||
+					items[1].Head != "corrected" {
+					t.Fatalf("final did not preserve order: %+v", items)
+				}
+			} else if len(items) == 0 || items[0].Kind != KindAssistant || items[0].Head != "answer" {
+				t.Fatalf("empty placeholder survived: %+v", items)
+			}
+		})
+	}
+}
