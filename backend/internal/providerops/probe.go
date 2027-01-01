@@ -434,7 +434,7 @@ func ProbeTargetsMatrix(req ProbeTargetsRequest) []ModelProbeMatrix {
 	results := make([]ModelProbeMatrix, 0, len(req.Targets))
 	var tasks []probeTask
 	for _, target := range req.Targets {
-		model := strings.TrimSpace(target.Model)
+		model := config.ConcreteModelName(target.Model)
 		if model == "" {
 			continue
 		}
@@ -467,7 +467,7 @@ type probeTask struct {
 func normalizeProbeModelIDs(models []string) []string {
 	out := make([]string, 0, len(models))
 	for _, model := range models {
-		model = strings.TrimSpace(model)
+		model = config.ConcreteModelName(model)
 		if model != "" {
 			out = append(out, model)
 		}

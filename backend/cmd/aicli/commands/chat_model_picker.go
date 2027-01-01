@@ -333,9 +333,11 @@ func currentModelForProvider(session *ChatSession, providerName string) string {
 // modelPickerModelOptions lists the selectable models for an explicit provider,
 // mirroring runtimeModelSelectionOptions without borrowing mutable session state.
 func modelPickerModelOptions(provider config.Provider, current string) []string {
-	values := make([]string, 0, 1+len(provider.SupportedModels))
-	values = append(values, current, provider.DefaultModel)
-	values = append(values, provider.SupportedModels...)
+	values := make([]string, 0, 2+len(provider.SupportedModels))
+	values = append(values, config.ConcreteModelName(current), config.ConcreteModelName(provider.DefaultModel))
+	for _, model := range provider.SupportedModels {
+		values = append(values, config.ConcreteModelName(model))
+	}
 	return normalizeChatPickerOptions(values)
 }
 
@@ -587,6 +589,9 @@ func splitChatModelAdditions(text string, provider config.Provider) (add []strin
 // accepted and named in the result line, because refusing the whole batch over
 // one duplicate is hostile when pasting a long list.
 func chatModelAdditionTextError(provider config.Provider, text string) error {
+	if strings.Contains(text, "*") {
+		return fmt.Errorf("请输入具体的模型 id，不能包含通配符 *")
+	}
 	add, skipped := splitChatModelAdditions(text, provider)
 	if len(add) == 0 && len(skipped) == 0 {
 		return fmt.Errorf("请输入要添加的模型 id")

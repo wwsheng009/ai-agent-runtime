@@ -100,7 +100,7 @@ func ProbeModelsForClassificationWithConfirmation(req ClassificationProbeRequest
 	seenModels := make(map[string]bool, len(req.Models))
 	defaultModel := strings.TrimSpace(req.DefaultModel)
 	for index, model := range req.Models {
-		modelID := strings.TrimSpace(model.ID)
+		modelID := config.ConcreteModelName(model.ID)
 		if modelID == "" || seenModels[strings.ToLower(modelID)] {
 			continue
 		}

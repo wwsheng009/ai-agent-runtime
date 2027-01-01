@@ -1177,7 +1177,11 @@ func (p *ProviderWrapper) ModelSources() map[string]string {
 	if name := p.DefaultModelName(); name != "" {
 		sources[name] = "configured"
 	}
-	delete(sources, "")
+	for name := range sources {
+		if agentconfig.ConcreteModelName(name) == "" {
+			delete(sources, name)
+		}
+	}
 	return sources
 }
 

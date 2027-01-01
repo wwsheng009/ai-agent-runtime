@@ -37,10 +37,10 @@ func (c RuntimeCatalog) DefaultModel(provider string) string {
 		return ""
 	}
 	if withDefault, ok := runtimeProvider.(interface{ DefaultModelName() string }); ok {
-		return strings.TrimSpace(withDefault.DefaultModelName())
+		return agentconfig.ConcreteModelName(withDefault.DefaultModelName())
 	}
 	if withDefault, ok := runtimeProvider.(interface{ DefaultModel() string }); ok {
-		return strings.TrimSpace(withDefault.DefaultModel())
+		return agentconfig.ConcreteModelName(withDefault.DefaultModel())
 	}
 	return ""
 }
@@ -59,6 +59,9 @@ func (c RuntimeCatalog) SupportsModel(provider, model string) (bool, bool) {
 	}
 	if model == "" {
 		return false, false
+	}
+	if agentconfig.ConcreteModelName(model) == "" {
+		return false, true
 	}
 	runtimeProvider, err := c.Runtime.GetProvider(provider)
 	if err != nil || runtimeProvider == nil {

@@ -61,6 +61,26 @@ func TestRuntimeCatalogSupportsModelFallsBackToCapabilitiesWithoutList(t *testin
 	require.True(t, supported)
 }
 
+func TestCatalogsDoNotRouteWildcardAsModel(t *testing.T) {
+	p := agentconfig.Provider{Enabled: true, SupportedModels: []string{"*", "real"},
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"*": {MaxContextTokens: 128000}}}
+	cfg := &agentconfig.Config{}
+	cfg.Providers.Items = map[string]agentconfig.Provider{"p": p}
+	static := NewConfigCatalog(cfg)
+	require.Empty(t, static.ResolveProviderName("*"))
+	require.Equal(t, p.SupportedModels, static.ProviderBriefs()[0].Supported)
+	runtime := newRuntimeCatalogForTest(t, "p", &llm.ProviderConfig{
+		Type: "openai", SupportedModels: p.SupportedModels, ModelCapabilities: p.ModelCapabilities,
+	})
+	for _, catalog := range []ProviderCatalog{static, runtime} {
+		for model, want := range map[string]bool{"*": false, "real": true} {
+			supported, known := catalog.SupportsModel("p", model)
+			require.True(t, known)
+			require.Equal(t, want, supported)
+		}
+	}
+}
+
 func TestCatalogsCheckVerifiedListAgainstMappedModel(t *testing.T) {
 	const provider = "acct-provider"
 	for _, tc := range []struct {

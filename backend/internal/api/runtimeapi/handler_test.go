@@ -4519,6 +4519,22 @@ func TestGetRuntimeStatus_RequiresAdmin(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestGetRuntimeModels_WildcardIsOnlyACard(t *testing.T) {
+	rt := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "p", DefaultModel: "*"})
+	p, err := llm.NewProvider(&llm.ProviderConfig{Type: "openai", SupportedModels: []string{"*", "real"},
+		ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"*": {MaxContextTokens: 100000}}})
+	require.NoError(t, err)
+	require.NoError(t, rt.RegisterProvider("p", p))
+	require.NoError(t, rt.RegisterProviderAliases("p", "*", "real"))
+	payload := runtimeModelsSnapshot(rt)
+	require.NotEqual(t, "*", payload["default_model"])
+	entry := payload["providers"].([]map[string]interface{})[0]
+	require.Equal(t, []string{"real"}, entry["models"])
+	require.Equal(t, "real", entry["default_model"])
+	require.NotContains(t, entry["model_sources"], "*")
+	require.Contains(t, entry["model_capabilities"], "*")
+}
+
 func TestGetRuntimeModels_DistinguishesExampleAliases(t *testing.T) {
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultProvider: "local", DefaultModel: "ux-model"})
 	provider, err := llm.NewProvider(&llm.ProviderConfig{

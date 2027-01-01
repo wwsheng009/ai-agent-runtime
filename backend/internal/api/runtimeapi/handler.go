@@ -9345,14 +9345,14 @@ func runtimeProviderModels(runtime *llm.LLMRuntime, providerName, defaultProvide
 
 	models := make([]string, 0)
 	for _, alias := range runtime.ProviderAliases(providerName) {
-		alias = strings.TrimSpace(alias)
+		alias = agentconfig.ConcreteModelName(alias)
 		if alias == "" || alias == providerName {
 			continue
 		}
 		models = append(models, alias)
 	}
 
-	if model := strings.TrimSpace(defaultModel); model != "" {
+	if model := agentconfig.ConcreteModelName(defaultModel); model != "" {
 		resolvedDefault := runtime.ResolveProviderName(model)
 		if resolvedDefault == providerName || (resolvedDefault == "" && defaultProvider == providerName) {
 			models = append(models, model)
@@ -9372,7 +9372,7 @@ func runtimeProviderModels(runtime *llm.LLMRuntime, providerName, defaultProvide
 
 func runtimeProviderDefaultModel(runtime *llm.LLMRuntime, providerName, defaultProvider, defaultModel string, models []string) string {
 	if runtime != nil {
-		if model := strings.TrimSpace(defaultModel); model != "" {
+		if model := agentconfig.ConcreteModelName(defaultModel); model != "" {
 			resolvedDefault := runtime.ResolveProviderName(model)
 			if resolvedDefault == providerName || (resolvedDefault == "" && defaultProvider == providerName) {
 				return model
@@ -9387,7 +9387,7 @@ func runtimeProviderDefaultModel(runtime *llm.LLMRuntime, providerName, defaultP
 
 func runtimeModelsSnapshot(runtime *llm.LLMRuntime) map[string]interface{} {
 	defaultProvider := defaultAgentProvider(runtime)
-	defaultModel := defaultAgentModel(runtime)
+	defaultModel := agentconfig.ConcreteModelName(defaultAgentModel(runtime))
 	providersPayload := make([]map[string]interface{}, 0)
 	totalModels := 0
 
@@ -9423,8 +9423,8 @@ func runtimeModelsSnapshot(runtime *llm.LLMRuntime) map[string]interface{} {
 			if provider, err := runtime.GetProvider(name); err == nil && provider != nil {
 				if catalog, ok := provider.(interface{ ModelSources() map[string]string }); ok {
 					sources := catalog.ModelSources()
-					if name == defaultProvider && runtime.DefaultModel() != "" {
-						sources[runtime.DefaultModel()] = "configured"
+					if model := agentconfig.ConcreteModelName(runtime.DefaultModel()); name == defaultProvider && model != "" {
+						sources[model] = "configured"
 					}
 					providerPayload["model_sources"] = sources
 					if current, _ := providerPayload["default_model"].(string); sources[current] == "example" {

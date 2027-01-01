@@ -55,7 +55,7 @@ func NewConfigCatalog(cfg *agentconfig.Config) *ConfigCatalog {
 }
 
 func (c *ConfigCatalog) addModelAlias(alias, provider string) {
-	key := normalizeCatalogKey(alias)
+	key := normalizeCatalogKey(agentconfig.ConcreteModelName(alias))
 	provider = strings.TrimSpace(provider)
 	if key == "" || provider == "" {
 		return
@@ -97,7 +97,7 @@ func (c *ConfigCatalog) ResolveProviderName(name string) string {
 
 func (c *ConfigCatalog) DefaultModel(provider string) string {
 	cfgProvider, model, ok := c.resolveProviderModel(provider, "")
-	if !ok {
+	if !ok || agentconfig.ConcreteModelName(model) == "" {
 		return ""
 	}
 	// The resolver feeds this name back into SupportsModel. For verified
@@ -111,13 +111,16 @@ func (c *ConfigCatalog) DefaultModel(provider string) string {
 	if _, ok := runtimellm.ResolveModelCapabilitySpec(model, cfgProvider.ModelCapabilities); ok {
 		return model
 	}
-	return agentconfig.ApplyModelMapping(&cfgProvider, model)
+	return agentconfig.ConcreteModelName(agentconfig.ApplyModelMapping(&cfgProvider, model))
 }
 
 func (c *ConfigCatalog) SupportsModel(provider, model string) (bool, bool) {
 	cfgProvider, requestedModel, ok := c.resolveProviderModel(provider, model)
 	if !ok {
 		return false, false
+	}
+	if agentconfig.ConcreteModelName(requestedModel) == "" {
+		return false, true
 	}
 	if supported, configured := runtimellm.ConfiguredModelAvailability(requestedModel, cfgProvider.ModelMappings, cfgProvider.SupportedModels); configured {
 		return supported, true

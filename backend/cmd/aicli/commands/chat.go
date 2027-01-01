@@ -1525,12 +1525,18 @@ func selectModelFullScreen(provider config.Provider) (string, bool) {
 func selectModelWithReaderNumeric(provider config.Provider, reader *bufio.Reader) string {
 	printChatSelectionSection("选择 Model")
 
-	if len(provider.SupportedModels) == 0 {
+	models := make([]string, 0, len(provider.SupportedModels))
+	for _, name := range provider.SupportedModels {
+		if model := config.ConcreteModelName(name); model != "" {
+			models = append(models, model)
+		}
+	}
+	if len(models) == 0 {
 		return ""
 	}
 
-	sort.Strings(provider.SupportedModels)
-	for i, m := range provider.SupportedModels {
+	sort.Strings(models)
+	for i, m := range models {
 		if m == provider.DefaultModel {
 			printChatSelectionMutedSuffix(fmt.Sprintf("  [%d] %s ", i+1, m), "(默认)")
 		} else {
@@ -1545,24 +1551,24 @@ func selectModelWithReaderNumeric(provider config.Provider, reader *bufio.Reader
 		input = strings.TrimSpace(input)
 
 		if input == "" {
-			return provider.DefaultModel
+			return config.ConcreteModelName(provider.DefaultModel)
 		}
 
 		if num, err := strconv.Atoi(input); err == nil {
-			if num >= 1 && num <= len(provider.SupportedModels) {
-				return provider.SupportedModels[num-1]
+			if num >= 1 && num <= len(models) {
+				return models[num-1]
 			}
 			printChatSelectionWarning("无效的选择，请重新输入")
 			continue
 		}
 
-		for _, model := range provider.SupportedModels {
+		for _, model := range models {
 			if strings.EqualFold(model, input) {
 				return model
 			}
 		}
 
-		return input
+		return config.ConcreteModelName(input)
 	}
 }
 

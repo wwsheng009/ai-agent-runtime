@@ -104,7 +104,7 @@ func HandleChatWebAPIRuntime(w http.ResponseWriter, r *http.Request) {
 			entry := chatWebRuntimeProvider{
 				Name:         name,
 				Protocol:     strings.TrimSpace(provider.Protocol),
-				DefaultModel: strings.TrimSpace(provider.DefaultModel),
+				DefaultModel: agentconfig.ConcreteModelName(provider.DefaultModel),
 				Models:       models,
 				ModelDetails: collectRuntimeModelDetails(name, provider, models),
 			}
@@ -182,7 +182,7 @@ func collectRuntimeProviderModels(provider agentconfig.Provider) []string {
 	seen := make(map[string]struct{})
 	models := make([]string, 0, len(provider.SupportedModels)+1)
 	add := func(m string) {
-		m = strings.TrimSpace(m)
+		m = agentconfig.ConcreteModelName(m)
 		if m == "" {
 			return
 		}
@@ -197,10 +197,6 @@ func collectRuntimeProviderModels(provider agentconfig.Provider) []string {
 		add(m)
 	}
 	for m := range provider.ModelCapabilities {
-		m = strings.TrimSpace(m)
-		if m == "" || strings.Contains(m, "*") {
-			continue
-		}
 		add(m)
 	}
 	sort.Strings(models)

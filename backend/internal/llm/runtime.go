@@ -200,7 +200,7 @@ func (r *LLMRuntime) ReplaceProviderRegistration(name string, provider Provider,
 	}
 	for _, alias := range aliases {
 		alias = strings.TrimSpace(alias)
-		if alias == "" || alias == name {
+		if alias == "" || alias == name || strings.Contains(alias, "*") {
 			continue
 		}
 		r.aliases[alias] = name
@@ -225,6 +225,10 @@ func (r *LLMRuntime) RegisterProviderAlias(alias string, providerName string) er
 		return errors.New(errors.ErrValidationFailed, fmt.Sprintf("provider not found: %s", providerName))
 	}
 
+	// Wildcard configuration entries describe matching, not literal aliases.
+	if strings.Contains(alias, "*") {
+		return nil
+	}
 	r.aliases[alias] = providerName
 	if _, exists := r.providerAliases[providerName]; !exists {
 		r.providerAliases[providerName] = map[string]struct{}{providerName: {}}

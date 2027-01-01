@@ -1499,6 +1499,15 @@ func (p *Provider) GetAllAPIKeys() []string {
 	return nil
 }
 
+// ConcreteModelName projects a config entry into a selectable model ID. Patterns
+// remain valid in supported_models, model_mappings and model_capabilities.
+func ConcreteModelName(name string) string {
+	if strings.Contains(name, "*") {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
 // ApplyModelMapping applies the provider's model mapping to the requested model name.
 func ApplyModelMapping(provider *Provider, requestedModel string) string {
 	if provider == nil || provider.ModelMappings == nil {

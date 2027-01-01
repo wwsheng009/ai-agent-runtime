@@ -149,6 +149,9 @@ func resolveProviderContextWithModel(cfg *config.Config, providerFlag, modelFlag
 	}
 	requestedModel := modelName
 	mappedModel := config.ApplyModelMapping(&provider, modelName)
+	if strings.Contains(requestedModel, "*") || strings.Contains(mappedModel, "*") {
+		return nil, details, fmt.Errorf("provider '%s' 需要具体的模型 id，不能使用通配符 *", providerName)
+	}
 	details["requested_model"] = requestedModel
 	details["model"] = mappedModel
 	if mappedModel != requestedModel {

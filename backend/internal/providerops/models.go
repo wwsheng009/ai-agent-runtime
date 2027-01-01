@@ -447,7 +447,7 @@ func normalizeProviderModelID(id, loginProtocol string) string {
 	if NormalizeLoginProtocol(loginProtocol, "") == "gemini" {
 		id = strings.TrimPrefix(id, "models/")
 	}
-	return id
+	return config.ConcreteModelName(id)
 }
 
 func dedupeProviderModels(models []ModelInfo) []ModelInfo {

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { listRuntimeModels } from "@/api/runtime/models";
 import type { RuntimeModelsResponse } from "@/types/runtime";
 import {
   findProviderForModel,
@@ -77,6 +78,34 @@ const overlappingRuntimeModelsCatalog: RuntimeModelsResponse = {
 };
 
 describe("runtime model catalog helpers", () => {
+  it("filters legacy picker options without deleting the default capability card", async () => {
+    const cards = { "*": { max_tokens: 512 } };
+    vi.stubGlobal("fetch", async () => Response.json({
+      default_model: "*", count: 3,
+      providers: [{ name: "local", models: ["*", "local-*", "real"], default_model: "*", model_capabilities: cards }],
+    }));
+    try {
+      expect(await listRuntimeModels()).toMatchObject({
+        default_model: "", count: 1,
+        providers: [{ models: ["real"], model_count: 1, default_model: "", model_capabilities: cards }],
+      });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("ignores patterns from legacy catalogs, defaults and stored selections", () => {
+    const catalog: RuntimeModelsResponse = {
+      default_provider: "local", default_model: "*", count: 3,
+      providers: [{ name: "local", default_model: "local-*", models: ["*", "local-*", "real"] }],
+    };
+    for (const model of ["*", "local-*"]) {
+      expect(findProviderForModel(catalog.providers, model)).toBe("");
+      expect(resolveRuntimeModelSelection(catalog, { provider: "local", model }))
+        .toEqual({ provider: "local", model: "real" });
+    }
+    catalog.providers[0].models = ["*"];
+    expect(resolveRuntimeModelSelection(catalog)).toEqual({ provider: "local", model: "" });
+  });
+
   it("resolves the provider from a stored model alias", () => {
     expect(findProviderForModel(runtimeModelsCatalog.providers, "gpt-4.1")).toBe(
       "openai",

@@ -6,6 +6,7 @@ import {
   type RuntimeModelsResponse,
 } from "@/lib/runtime-api";
 import { subscribeRuntimeModelCatalogInvalidation } from "@/lib/runtime-model-catalog-sync";
+import { concreteModelID } from "@/lib/runtime-model-id";
 
 const runtimeModelSelectionStorageKey = "workspace.runtime.modelSelection";
 
@@ -95,10 +96,8 @@ function getProviderModels(
     return [] as string[];
   }
 
-  return provider.models.filter(
-    (model): model is string =>
-      typeof model === "string" && model.trim().length > 0 &&
-      provider.model_sources?.[model] !== "example",
+  return provider.models.map(concreteModelID).filter(
+    (model) => model && provider.model_sources?.[model] !== "example",
   );
 }
 
@@ -106,7 +105,7 @@ function providerSupportsModel(
   provider: RuntimeModelProviderRecord | null | undefined,
   modelName: string,
 ) {
-  const normalizedModelName = normalizeSelectionValue(modelName);
+  const normalizedModelName = concreteModelID(modelName);
   if (!provider || !normalizedModelName || provider.model_sources?.[normalizedModelName] === "example") {
     return false;
   }
@@ -141,7 +140,7 @@ function resolveProviderModel(
 
   const normalizedPreferredModel = normalizeSelectionValue(preferredModel);
   const normalizedDefaultModel = normalizeSelectionValue(defaultModel);
-  const providerDefaultModel = normalizeSelectionValue(provider.default_model);
+  const providerDefaultModel = concreteModelID(provider.default_model);
   const providerModels = getProviderModels(provider);
 
   if (

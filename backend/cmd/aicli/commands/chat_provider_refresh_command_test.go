@@ -113,15 +113,15 @@ func TestExecuteStructuredProviderRefreshInterceptsTokenBeforeProviderParsing(t 
 }
 
 func TestChatProviderRefreshModelListKeepsDefaultAndDedupes(t *testing.T) {
-	got := chatProviderRefreshModelList([]string{"b", "A", "a", " ", "b"}, "A")
+	got := chatProviderRefreshModelList([]string{"b", "A", "a", " ", "b", "*"}, "A", nil)
 	want := []string{"b", "A"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("list = %v, want %v", got, want)
 	}
 
 	// 端点清单里没有的 default_model 必须保留（与 web「获取模型列表」一致）。
-	got = chatProviderRefreshModelList([]string{"only-new"}, "pinned-model")
-	if strings.Join(got, ",") != "only-new,pinned-model" {
+	got = chatProviderRefreshModelList([]string{"only-new"}, "pinned-model", []string{"old", "*"})
+	if strings.Join(got, ",") != "only-new,pinned-model,*" {
 		t.Fatalf("default_model 必须保留: %v", got)
 	}
 }

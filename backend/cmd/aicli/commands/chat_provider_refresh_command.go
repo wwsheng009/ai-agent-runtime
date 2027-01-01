@@ -233,7 +233,7 @@ func chatProviderRefreshProviders(session *ChatSession, request chatProviderRefr
 		}
 		outcome.Unconfirmed = unconfirmed
 		outcome.ModelCount = len(fetchedIDs)
-		nextSupported := chatProviderRefreshModelList(fetchedIDs, provider.DefaultModel)
+		nextSupported := chatProviderRefreshModelList(fetchedIDs, provider.DefaultModel, item.Provider.SupportedModels)
 		outcome.Added, outcome.Removed = diffProviderModelLists(item.Provider.SupportedModels, nextSupported)
 
 		build := refreshProviderModelCapabilitiesFromEndpoint(item.Name, loginProtocol, item.Provider, fetch.Models)
@@ -439,7 +439,7 @@ func chatProviderRefreshVerifiedModelIDs(
 // chatProviderRefreshModelList 生成下一版 supported_models：端点清单去重后保留
 // 已配置的 default_model（与 web「获取模型列表」一致：默认模型即使不在端点清单
 // 里也不丢，避免刷新把用户选定的模型抹掉）。
-func chatProviderRefreshModelList(fetched []string, defaultModel string) []string {
+func chatProviderRefreshModelList(fetched []string, defaultModel string, previous []string) []string {
 	out := make([]string, 0, len(fetched)+1)
 	seen := make(map[string]struct{}, len(fetched)+1)
 	appendModel := func(id string) {
@@ -455,9 +455,15 @@ func chatProviderRefreshModelList(fetched []string, defaultModel string) []strin
 		out = append(out, id)
 	}
 	for _, id := range fetched {
-		appendModel(id)
+		appendModel(config.ConcreteModelName(id))
 	}
-	appendModel(defaultModel)
+	appendModel(config.ConcreteModelName(defaultModel))
+	// Matching rules are local configuration, not endpoint inventory.
+	for _, id := range previous {
+		if strings.Contains(id, "*") {
+			appendModel(id)
+		}
+	}
 	return out
 }
 

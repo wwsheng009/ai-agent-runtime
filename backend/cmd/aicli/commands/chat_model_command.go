@@ -365,6 +365,9 @@ func resolveModelCommandExecutionContext(session *ChatSession, providerName, mod
 	}
 	requestedModel := strings.TrimSpace(modelName)
 	mappedModel := config.ApplyModelMapping(&provider, requestedModel)
+	if strings.Contains(requestedModel, "*") || strings.Contains(mappedModel, "*") {
+		return nil, nil, fmt.Errorf("provider '%s' 需要具体的模型 id，不能使用通配符 *", providerName)
+	}
 	return &providerExecutionContext{
 		ProviderName:   providerName,
 		Provider:       provider,

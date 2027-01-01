@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -254,7 +253,7 @@ func applyRuntimeModelSwitch(session *ChatSession, requestedModel string, intera
 	}
 
 	resolvedModel := strings.TrimSpace(config.ApplyModelMapping(&session.Provider, requestedModel))
-	if resolvedModel == "" {
+	if config.ConcreteModelName(requestedModel) == "" || config.ConcreteModelName(resolvedModel) == "" {
 		return false, fmt.Errorf("未指定可切换的模型")
 	}
 
@@ -288,6 +287,7 @@ func applyRuntimeModelSwitch(session *ChatSession, requestedModel string, intera
 		resetChatContextTokenUsage(session)
 	}
 	session.Model = resolvedModel
+	session.RequestedModel = requestedModel
 	session.ReasoningEffort = reasoningEffort
 	session.BaseURL = buildProviderURL(session.Provider, apiPath, resolvedModel)
 	syncChatLoggerModelState(session)
@@ -1004,40 +1004,7 @@ func runtimeModelSelectionOptions(session *ChatSession) []string {
 	if session == nil {
 		return nil
 	}
-
-	seen := make(map[string]struct{})
-	options := make([]string, 0, 1+len(session.Provider.SupportedModels))
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		key := strings.ToLower(value)
-		if _, exists := seen[key]; exists {
-			return
-		}
-		seen[key] = struct{}{}
-		options = append(options, value)
-	}
-
-	add(effectiveRuntimeModel(session))
-	add(session.Provider.DefaultModel)
-
-	supported := append([]string(nil), session.Provider.SupportedModels...)
-	for _, candidate := range supported {
-		add(candidate)
-	}
-
-	sort.SliceStable(options, func(i, j int) bool {
-		left := strings.ToLower(strings.TrimSpace(options[i]))
-		right := strings.ToLower(strings.TrimSpace(options[j]))
-		if left == right {
-			return strings.TrimSpace(options[i]) < strings.TrimSpace(options[j])
-		}
-		return left < right
-	})
-
-	return options
+	return modelPickerModelOptions(session.Provider, effectiveRuntimeModel(session))
 }
 
 func effectiveRuntimeModel(session *ChatSession) string {
