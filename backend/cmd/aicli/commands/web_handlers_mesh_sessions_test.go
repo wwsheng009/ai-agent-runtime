@@ -372,7 +372,7 @@ func TestHandleChatWebAPISessions_ScopeAllMergesPeers(t *testing.T) {
 	}
 	// 去重时本地条目优先：历史会话仍是本地那条（有消息数），不是合成的空条目。
 	historyAll, _ := findChatWebSessionItem(all.Sessions, "session-history")
-	if historyAll.MessageCount == 0 {
+	if historyAll.MeshOnly || historyAll.MessageCount == nil || *historyAll.MessageCount == 0 {
 		t.Fatalf("去重后应保留本地条目（message_count>0）: %+v", historyAll)
 	}
 	peerItem, ok := findChatWebSessionItem(all.Sessions, "session-peer")
@@ -381,6 +381,9 @@ func TestHandleChatWebAPISessions_ScopeAllMergesPeers(t *testing.T) {
 	}
 	if peerItem.Ownership != chatWebSessionOwnershipPeer || peerItem.SessionState != chatWebSessionStateRunning {
 		t.Fatalf("peer 条目 = %+v, want peer/running", peerItem)
+	}
+	if !peerItem.MeshOnly || peerItem.MessageCount != nil {
+		t.Fatalf("expected mesh-only peer with unknown count: %+v", peerItem)
 	}
 	if peerItem.WorkspacePath != `E:\ws\two` || peerItem.WorkspaceName != "two" {
 		t.Fatalf("peer 条目的工作区 = %q/%q, want E:\\ws\\two/two", peerItem.WorkspacePath, peerItem.WorkspaceName)
@@ -424,6 +427,66 @@ func TestHandleChatWebAPISessions_ScopeAllMergesPeers(t *testing.T) {
 	one, ok := byWorkspace[`E:\ws\one`]
 	if !ok || one.SessionCount != 1 {
 		t.Fatalf("workspaces 缺少本地会话工作区: %+v", all.Workspaces)
+	}
+}
+
+func TestHandleChatWebAPISessions_ScopeAllIgnoresStaleAndOrphaned(t *testing.T) {
+	host := meshTestHost(t)
+	session := newMeshWebSessionsTestSession(t, "current", nil, "history")
+	withWebTestSession(t, session)
+	now := mesh.NowUTC()
+	for _, id := range []string{"missing", "history", "orphaned", "live"} {
+		heartbeat := now.Add(-time.Hour)
+		if id == "orphaned" {
+			heartbeat = now
+		}
+		record := mesh.NodeRecord{
+			NodeID:   "node-" + id,
+			PID:      os.Getpid(),
+			Liveness: mesh.LivenessInfo{HeartbeatAt: heartbeat},
+			Session:  &mesh.SessionInfo{ID: id, Title: "old", Orphaned: id == "orphaned"},
+		}
+		if err := mesh.WriteNodeRecord(host.Paths(), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedMeshSessionsTestNode(t, host.Paths(), "node-z-live", "live", `E:\ws\live`, false)
+	rec := httptest.NewRecorder()
+	HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath+"?scope=all", nil))
+	body := decodeChatWebSessionsTestResponse(t, rec)
+	if len(body.Sessions) != 3 || body.Self == nil || body.Self.Counts.Stale != 3 {
+		t.Fatalf("want current, history and live only; stale nodes still counted: %s", rec.Body.String())
+	}
+	history, ok := findChatWebSessionItem(body.Sessions, "history")
+	if !ok || history.MeshOnly || history.SessionState != chatWebSessionStateIdle || history.MessageCount == nil || *history.MessageCount != 2 {
+		t.Fatalf("lost stored history: %+v", history)
+	}
+	live, ok := findChatWebSessionItem(body.Sessions, "live")
+	if !ok || live.Title != "title" || live.WorkspaceName != "live" {
+		t.Fatalf("expected live node, not its stale duplicate: %+v", live)
+	}
+	deleted := webPostJSON(t, ChatWebAPISessionsDeletePath, `{"session_id":"history"}`, HandleChatWebAPISessionsDelete)
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("stale node blocked deletion: %s", deleted.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath+"?scope=all", nil))
+	if _, found := findChatWebSessionItem(decodeChatWebSessionsTestResponse(t, rec).Sessions, "history"); found {
+		t.Fatal("deleted session reappeared from its stale node")
+	}
+}
+
+func TestHandleChatWebAPISessionsDelete_RejectsLivePeer(t *testing.T) {
+	host := meshTestHost(t)
+	seedMeshSessionsTestNode(t, host.Paths(), "node-peer", "history", `E:\ws\two`, false)
+	session := newMeshWebSessionsTestSession(t, "current", nil, "history")
+	withWebTestSession(t, session)
+	rec := webPostJSON(t, ChatWebAPISessionsDeletePath, `{"session_id":"history"}`, HandleChatWebAPISessionsDelete)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete live peer returned %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := session.SessionManager.Get(context.Background(), "history"); err != nil {
+		t.Fatalf("live session removed: %v", err)
 	}
 }
 
@@ -627,6 +690,12 @@ func TestChatWebSessionsAssetHasMeshOwnershipView(t *testing.T) {
 				"webSessionOpenMode",
 				// P1 ④ 跨工作区分组（§5.3）：数据来自 scope=all，分组只是呈现方式。
 				"scope=all",
+				"消息数未知",
+				"esc(s.protocol)",
+				"!s.protocol_mismatch",
+				"协议不同，仅新窗口",
+				"protocolMismatchHint",
+				`!s.current && !s.mesh_only && (!s.ownership || s.ownership === "none")`,
 				"session-group",
 				"webOtherWorkspacesCollapsed",
 				// P1 ③ resume 冲突（§5.7 / §6.3，D12）：三段式 + force 逃生门。

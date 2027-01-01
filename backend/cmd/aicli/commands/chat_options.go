@@ -295,7 +295,7 @@ func parseChatCommandOptions(cmd *cobra.Command, cfg *config.Config) (*chatComma
 	}
 	if sessionFilter.Protocol == "" && cmd.Flags().Changed("provider") && cfg != nil {
 		if provider, ok := cfg.Providers.Items[strings.TrimSpace(providerFlag)]; ok {
-			sessionFilter.Protocol = provider.GetProtocol()
+			sessionFilter.defaultProviderProtocol(provider.GetProtocol())
 		}
 	}
 

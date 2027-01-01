@@ -278,6 +278,7 @@ function renderSessionList() {
     items = items.filter(function (s) {
       return (s.title || "").toLowerCase().indexOf(query) !== -1 ||
              (s.summary || "").toLowerCase().indexOf(query) !== -1 ||
+             (s.protocol || "").toLowerCase().indexOf(query) !== -1 ||
              (s.id || "").toLowerCase().indexOf(query) !== -1;
     });
   }
@@ -325,6 +326,7 @@ function buildSessionItem(s) {
   var main = document.createElement("button");
   main.type = "button";
   main.className = "session-main";
+  if (s.protocol_mismatch) { main.title = protocolMismatchHint(s); }
   main.addEventListener("click", function () { handleSessionPrimaryClick(s, item); });
 
   var title = document.createElement("span");
@@ -342,7 +344,10 @@ function buildSessionItem(s) {
   meta.className = "session-meta";
   var bits = [];
   if (s.current) { bits.push('<span class="session-current">● 当前</span>'); }
+  if (s.protocol) { bits.push(esc(s.protocol)); }
+  if (s.protocol_mismatch) { bits.push(meshViewAvailable ? "协议不同，仅新窗口" : "协议不同，不能原地切换"); }
   if (typeof s.message_count === "number") { bits.push(s.message_count + " 条消息"); }
+  else if (s.mesh_only) { bits.push("消息数未知"); }
   var ts = sessionsSort === "updated_at"
     ? fmtSessionTime(s.updated_at || s.created_at)
     : fmtSessionTime(s.created_at || s.updated_at);
@@ -357,20 +362,22 @@ function buildSessionItem(s) {
 
   var actions = document.createElement("span");
   actions.className = "session-actions";
-  var renameBtn = document.createElement("button");
-  renameBtn.type = "button";
-  renameBtn.className = "session-action session-rename-btn";
-  renameBtn.title = "重命名会话";
-  renameBtn.textContent = "✎";
-  renameBtn.addEventListener("click", function (ev) {
-    ev.stopPropagation();
-    beginRenameSession(s.id, item, title);
-  });
-  actions.appendChild(renameBtn);
+  if (!s.mesh_only) {
+    var renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "session-action session-rename-btn";
+    renameBtn.title = "重命名会话";
+    renameBtn.textContent = "✎";
+    renameBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      beginRenameSession(s.id, item, title);
+    });
+    actions.appendChild(renameBtn);
+  }
   // 二级动作「在当前进程切换」（§5.1 表的二级动作列）：主点击被打开方式开关
   // 或 peer 归属占走时的显式入口；会话在别处运行时由 /resume 的归属检查兜底
   // （running_elsewhere → 三段式弹窗，§5.7）。
-  if (meshViewAvailable && !s.current && sessionPrimaryAction(s) !== "in_place") {
+  if (meshViewAvailable && !s.current && !s.mesh_only && !s.protocol_mismatch && sessionPrimaryAction(s) !== "in_place") {
     var switchBtn = document.createElement("button");
     switchBtn.type = "button";
     switchBtn.className = "session-action session-switch-btn";
@@ -394,8 +401,8 @@ function buildSessionItem(s) {
     if (!confirmSpawnForSession(s)) { return; }
     openSessionInNewWindow(s.id, item);
   });
-  actions.appendChild(openBtn);
-  if (!s.current) {
+  if (meshViewAvailable || !s.protocol_mismatch) { actions.appendChild(openBtn); }
+  if (!s.current && !s.mesh_only && (!s.ownership || s.ownership === "none")) {
     var deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "session-action session-delete-btn";
@@ -536,15 +543,24 @@ function buildSessionEndpointLine(s) {
 //   in-place 会把它加载进第二个进程、可能状态分叉）
 function sessionPrimaryAction(s) {
   if (s.current) { return "refresh"; }
-  if (!meshViewAvailable) { return "in_place"; }
+  if (!meshViewAvailable) { return s.protocol_mismatch ? "incompatible" : "in_place"; }
   if (s.ownership === "conflict") { return "conflict"; }
   if ((s.session_state || "unknown") === "unknown") { return "disabled"; }
-  if (s.ownership === "peer") { return "new_window"; }
+  if (s.ownership === "peer" || s.protocol_mismatch) { return "new_window"; }
   return sessionOpenMode === "in_place" ? "in_place" : "new_window";
+}
+
+function protocolMismatchHint(s) {
+  return "该会话使用 " + s.protocol + " 协议，不能在当前进程切换。" +
+    (meshViewAvailable ? "请在新窗口打开。" : "请在对应工作区另开终端运行 aicli resume " + s.id);
 }
 
 function handleSessionPrimaryClick(s, itemEl) {
   var action = sessionPrimaryAction(s);
+  if (action === "incompatible") {
+    showToast(protocolMismatchHint(s), "error", 6000);
+    return;
+  }
   if (action === "disabled") {
     showToast("状态未知：先运行 aicli-mesh show " + s.id + " 查看节点档案", "error");
     return;
@@ -569,6 +585,7 @@ function confirmSpawnForSession(s) {
   if (state === "running" || state === "busy") { return true; }
   var ws = sessionWorkspaceLabel(s) || "(未知工作区)";
   return window.confirm(
+    (s.protocol_mismatch ? protocolMismatchHint(s) + "\n" : "") +
     "会话「" + (s.title || s.id) + "」当前没有运行中的节点。\n" +
     "将在工作区 " + ws + " 拉起新进程后打开窗口（等价命令：aicli-mesh open " + s.id + "）。\n\n继续？"
   );
@@ -700,6 +717,9 @@ function confirmDeleteSession(s) {
     body: JSON.stringify({ session_id: s.id })
   })
     .then(function (res) {
+      if (res.status === 404 || res.status === 410) {
+        return { status: "unavailable", reason: res.status === 410 ? "会话已过期" : "会话已不存在" };
+      }
       return res.json().catch(function () { return { status: "error", reason: "bad response" }; });
     })
     .then(function (json) {
@@ -707,6 +727,9 @@ function confirmDeleteSession(s) {
         sessions = sessions.filter(function (x) { return x.id !== s.id; });
         showToast("已删除会话", "ok");
         renderSessionList();
+      } else if (json.status === "unavailable") {
+        showToast(json.reason + "，正在刷新列表", "error");
+        loadSessions();
       } else {
         showToast("删除失败: " + (json.reason || json.status), "error");
       }
@@ -1264,6 +1287,11 @@ export function notifySessionSwitchedCompleted() {
 // 「仍在本进程切换」时使用；takeover=true 走显式租约回收（§4.4，S15）。
 function proceedResumeSession(id, force, takeover) {
   if (!id) { return; }
+  var session = sessions.find(function (entry) { return entry.id === id; });
+  if (session && session.protocol_mismatch) {
+    showToast(protocolMismatchHint(session), "error", 6000);
+    return;
+  }
   // 点击项进入 resuming 状态，避免重复提交
   var all = sessionListEl.querySelectorAll(".session-item");
   for (var i = 0; i < all.length; i++) { all[i].classList.remove("resuming"); }

@@ -1,10 +1,13 @@
 package commands
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -309,31 +312,34 @@ func loadMeshBindingCached(paths mesh.Paths, sessionID string) (mesh.SessionBind
 	return binding, ok
 }
 
-// peerSessionItems 合成 ?scope=all 才并入的跨工作区会话条目（§5.3）：
-// 只取 live / stale 节点档案里的 session 段，已在本进程清单里的 id 跳过
-// （本进程条目信息更全，且是唯一能原地切换的目标）。
-func (idx chatWebMeshSessionIndex) peerSessionItems(seen map[string]bool) []chatWebSessionListItem {
+func (idx chatWebMeshSessionIndex) peerSessionItems(ctx context.Context, session *ChatSession, seen map[string]bool) []chatWebSessionListItem {
 	if !idx.enabled {
 		return nil
 	}
-	items := make([]chatWebSessionListItem, 0, len(idx.view.Nodes))
-	added := make(map[string]bool, len(idx.view.Nodes))
-	for _, node := range idx.view.Nodes {
-		if node.Session == nil || node.State == mesh.NodeStateStopped || node.State == mesh.NodeStateUnknown {
+	reader, _ := session.SessionManager.GetStorage().(runtimechat.SessionStorageMetadataReader)
+	items := make([]chatWebSessionListItem, 0, len(idx.claimants))
+	for _, id := range slices.Sorted(maps.Keys(idx.claimants)) {
+		if seen[id] {
 			continue
 		}
-		id := strings.TrimSpace(node.Session.ID)
-		if id == "" || seen[id] || added[id] {
+		node := idx.claimants[id][0]
+		if node.NodeID == idx.selfNodeID {
 			continue
 		}
-		added[id] = true
 		item := chatWebSessionListItem{
-			ID:    id,
-			Title: strings.TrimSpace(node.Session.Title),
-			// 节点档案只带 activated_at：跨工作区条目用它顶替两个时间戳（仅展示，
-			// 前端对「过于久远的时间」不渲染），消息数未知按 0。
+			ID:        id,
+			MeshOnly:  true,
+			Title:     strings.TrimSpace(node.Session.Title),
 			CreatedAt: node.Session.ActivatedAt,
 			UpdatedAt: node.Session.ActivatedAt,
+		}
+		if reader != nil {
+			stored, err := reader.LoadMetadata(ctx, id)
+			if err == nil && stored != nil && stored.UserID == session.SessionUserID && !stored.IsExpired() {
+				item.MessageCount = new(stored.MessageCount())
+				item.Protocol = runtimeSessionContextString(stored, chatRuntimeContextProtocol)
+				item.ProtocolMismatch = chatSessionProtocolsDiffer(item.Protocol, session.Provider.GetProtocol())
+			}
 		}
 		if item.Title == "" {
 			item.Title = "(untitled)"

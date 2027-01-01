@@ -3598,6 +3598,12 @@ func sessionNeedsWorkspacePathMaterialization(session *chat.Session, workspacePa
 // 单会话详情（GET /sessions/{id}）与运行时接口不做裁剪，需要完整上下文的调用方
 // 应直接使用 sessionManager 返回的对象。
 var sessionListContextKeys = []string{
+	sessionmeta.ProviderProtocol,
+	sessionmeta.LegacyAICLIProviderProtocol,
+	sessionmeta.ProviderName,
+	sessionmeta.LegacyAICLIProviderName,
+	sessionmeta.Model,
+	sessionmeta.LegacyAICLIModel,
 	sessionmeta.WorkspacePath,
 	"workspacePath",
 	"cwd",

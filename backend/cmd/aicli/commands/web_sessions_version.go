@@ -49,8 +49,12 @@ func chatWebSessionsVersion(items []chatWebSessionListItem, currentID, sortBy, s
 	writeString("\x00scope=")
 	writeString(scope)
 	for _, item := range items {
-		fmt.Fprintf(hasher, "\x00%s|%s|%s|%d|%s|%s|%t|%s|%s",
-			item.ID, item.Title, item.Summary, item.MessageCount,
+		count := -1
+		if item.MessageCount != nil {
+			count = *item.MessageCount
+		}
+		fmt.Fprintf(hasher, "\x00%s|%s|%s|%d|%t|%s|%t|%s|%s|%t|%s|%s",
+			item.ID, item.Title, item.Summary, count, item.MeshOnly, item.Protocol, item.ProtocolMismatch,
 			item.CreatedAt.UTC().Format(time.RFC3339Nano),
 			item.UpdatedAt.UTC().Format(time.RFC3339Nano),
 			item.Current, item.WorkspacePath, item.WorkspaceName)

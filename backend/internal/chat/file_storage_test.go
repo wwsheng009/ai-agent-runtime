@@ -234,6 +234,9 @@ func TestFileStorageMetadataListingScansHistoryWithoutRetainingIt(t *testing.T) 
 		t.Fatalf("expected one metadata row, got %d", len(metadata))
 	}
 	item := metadata[0]
+	if !item.HasConversation() {
+		t.Fatal("metadata scan lost the non-system messages")
+	}
 	if item.HistoryLoaded || len(item.History) != 0 {
 		t.Fatalf("metadata listing retained history: loaded=%v len=%d", item.HistoryLoaded, len(item.History))
 	}

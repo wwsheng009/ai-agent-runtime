@@ -190,11 +190,12 @@ func TestChatWebSessionsVersionReturnsStableDigest(t *testing.T) {
 		ID:           "session-1",
 		Title:        "title",
 		Summary:      "summary",
-		MessageCount: 2,
+		MessageCount: new(2),
 		CreatedAt:    time.Unix(1700000000, 0).UTC(),
 		UpdatedAt:    time.Unix(1700000100, 0).UTC(),
 	}}
 	first := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
+	items[0].MessageCount = new(2)
 	second := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
 	if first != second || len(first) != 64 {
 		t.Fatalf("digest = %q / %q, want stable 64-char digest", first, second)
@@ -204,6 +205,24 @@ func TestChatWebSessionsVersionReturnsStableDigest(t *testing.T) {
 	third := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
 	if third == first {
 		t.Fatal("digest must change when a response input changes")
+	}
+	items[0].MeshOnly = true
+	peer := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
+	if peer == third {
+		t.Fatal("digest must distinguish mesh-only items from local history")
+	}
+	items[0].MessageCount = nil
+	unknown := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
+	items[0].MessageCount = new(0)
+	if unknown == chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{}) {
+		t.Fatal("unknown message count must not be cached as a real zero")
+	}
+	zero := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
+	items[0].Protocol = "openai"
+	compatible := chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{})
+	items[0].ProtocolMismatch = true
+	if compatible == zero || compatible == chatWebSessionsVersion(items, "current", "", "", chatWebMeshSessionIndex{}) {
+		t.Fatal("protocol and compatibility must both invalidate cached session actions")
 	}
 }
 

@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1171,13 +1172,16 @@ func handleWebQuestionAnswer(w http.ResponseWriter, session *ChatSession, questi
 
 // chatWebSessionListItem 是 GET /web/api/sessions 响应的单个会话条目。
 type chatWebSessionListItem struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Summary      string    `json:"summary,omitempty"`
-	MessageCount int       `json:"message_count"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	Current      bool      `json:"current,omitempty"`
+	ID               string    `json:"id"`
+	Title            string    `json:"title"`
+	Summary          string    `json:"summary,omitempty"`
+	MessageCount     *int      `json:"message_count"`
+	MeshOnly         bool      `json:"mesh_only,omitempty"`
+	Protocol         string    `json:"protocol,omitempty"`
+	ProtocolMismatch bool      `json:"protocol_mismatch,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Current          bool      `json:"current,omitempty"`
 
 	// 以下为网格便捷视图（Web 子方案 §6.2，S11）：网格关闭时 session_state
 	// 为 unknown、ownership 为 none、endpoint 恒为 null（前端据此回退旧视图）。
@@ -1190,7 +1194,7 @@ type chatWebSessionListItem struct {
 	LastKnown     *chatWebSessionLastKnown `json:"last_known"`
 }
 
-// HandleChatWebAPISessions 返回可恢复的历史会话列表（含当前会话，带 current 标记）。
+// HandleChatWebAPISessions 返回历史会话列表（含当前会话，带 current 标记）。
 //
 // 响应结构：
 //
@@ -1207,8 +1211,7 @@ type chatWebSessionListItem struct {
 //   - ?sort=created_at（默认）→ 按 CreatedAt 降序，当前会话带 current 标记但不置顶
 //   - ?sort=updated_at      → 按 UpdatedAt 降序
 //
-// 列表项来自 listResumeCandidateChatSessions（已排除当前会话并过滤无对话的空会话），
-// 与 TTY /resume 选择器的候选集一致。
+// 跨协议历史可见，但 protocol_mismatch 条目不能在当前进程恢复。
 //
 // 网格便捷视图（Web 子方案 §6.2，S11）：
 //   - ?scope=all 额外并入 peers 发现的跨工作区会话（默认只列本进程清单）；
@@ -1239,7 +1242,8 @@ func HandleChatWebAPISessions(w http.ResponseWriter, r *http.Request) {
 	// 侧栏列表只读元数据：候选不再逐个完整 Get（历史反序列化会把单连接会话库
 	// 排队到相互饿死）。标题/摘要缺失的少数行由 helper 按需回退一次完整加载。
 	dbStart := time.Now()
-	candidates, err := listResumeCandidateChatSessionMetadata(
+	candidates, err := listChatWebSessionMetadata(
+		r.Context(),
 		session.SessionManager,
 		session.SessionUserID,
 		session.SessionFilter,
@@ -1255,14 +1259,12 @@ func HandleChatWebAPISessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := make([]chatWebSessionListItem, 0, len(candidates)+1)
+	currentProtocol := session.Provider.GetProtocol()
 	if current := session.RuntimeSession; current != nil {
-		items = append(items, buildChatWebSessionListItem(current, true))
+		items = append(items, buildChatWebSessionListItem(current, true, currentProtocol))
 	}
 	for _, candidate := range candidates {
-		if candidate == nil {
-			continue
-		}
-		items = append(items, buildChatWebSessionListItem(candidate, false))
+		items = append(items, buildChatWebSessionListItem(candidate, false, currentProtocol))
 	}
 
 	// ?scope=all 才并入 peers 发现的跨工作区会话（默认口径逐字不变）。
@@ -1271,7 +1273,7 @@ func HandleChatWebAPISessions(w http.ResponseWriter, r *http.Request) {
 		for _, item := range items {
 			seen[item.ID] = true
 		}
-		items = append(items, index.peerSessionItems(seen)...)
+		items = append(items, index.peerSessionItems(r.Context(), session, seen)...)
 	}
 
 	// 条件请求短路：指纹覆盖元数据行 + 当前会话 + 网格视图 + binding 文件状态，
@@ -1346,15 +1348,20 @@ func HandleChatWebAPISessions(w http.ResponseWriter, r *http.Request) {
 
 // buildChatWebSessionListItem 从 runtimechat.Session 构建列表条目。
 // 标题为空时回退为 "(untitled)"，保持列表可扫描。
-func buildChatWebSessionListItem(s *runtimechat.Session, current bool) chatWebSessionListItem {
+func buildChatWebSessionListItem(s *runtimechat.Session, current bool, currentProtocol string) chatWebSessionListItem {
 	item := chatWebSessionListItem{
-		ID:      s.ID,
-		Current: current,
+		ID:       s.ID,
+		Current:  current,
+		Protocol: runtimeSessionContextString(s, chatRuntimeContextProtocol),
 	}
+	if current && currentProtocol != "" {
+		item.Protocol = currentProtocol
+	}
+	item.ProtocolMismatch = chatSessionProtocolsDiffer(item.Protocol, currentProtocol)
 	if preview := s.BuildPreview(); preview != nil {
 		item.Title = strings.TrimSpace(preview.Title)
 		item.Summary = strings.TrimSpace(preview.Summary)
-		item.MessageCount = preview.MessageCount
+		item.MessageCount = &preview.MessageCount
 		item.CreatedAt = preview.CreatedAt
 		// updated_at is the sidebar's activity sort key. Use the message-derived
 		// activity time so idle sweeps and metadata syncs cannot reorder it.
@@ -1431,7 +1438,7 @@ func chatWebSessionPreviewReplacements(session *ChatSession, candidates []*runti
 		if session.SessionManager != nil {
 			_ = session.SessionManager.PersistPreviewMetadata(context.Background(), loaded)
 		}
-		replacements[candidate.ID] = buildChatWebSessionListItem(loaded, false)
+		replacements[candidate.ID] = buildChatWebSessionListItem(loaded, false, session.Provider.GetProtocol())
 	}
 	return replacements, dropped
 }
@@ -1604,6 +1611,14 @@ func HandleChatWebAPISessionsResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := ensureRuntimeSessionCompatible(session, target); err != nil {
+		writeWebAPIJSON(w, http.StatusConflict, map[string]string{
+			"status": "protocol_mismatch",
+			"reason": err.Error(),
+		})
+		return
+	}
+
 	// 归属前置检查：拦下「另一个活节点正在服务该会话」与「多节点冲突」两种
 	// 情况，避免两个进程同时写同一会话（§6.5）。takeover=true 时把
 	// running_elsewhere 留到队列接受后再回收租约（§4.4）：注入被拒时不会
@@ -1745,25 +1760,50 @@ func HandleChatWebAPISessionsDelete(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	target, err := manager.Get(context.Background(), targetID)
-	if err != nil {
+	if currentID := currentRuntimeSessionID(session); currentID != "" && strings.EqualFold(currentID, targetID) {
+		writeWebAPIJSON(w, http.StatusConflict, map[string]string{
+			"status": "error",
+			"reason": "cannot delete current session",
+		})
+		return
+	}
+	if len(buildChatWebMeshSessionIndex(mesh.Current()).claimants[targetID]) > 0 {
+		writeWebAPIJSON(w, http.StatusConflict, map[string]string{
+			"status": "error",
+			"reason": "cannot delete a running session",
+		})
+		return
+	}
+	target, err := loadSessionMetadataBestEffort(r.Context(), manager.GetStorage(), targetID)
+	switch {
+	case errors.Is(err, runtimechat.ErrSessionNotFound):
 		writeWebAPIJSON(w, http.StatusNotFound, map[string]string{
 			"status": "error",
 			"reason": "session not found",
 		})
 		return
-	}
-	if target.UserID != session.SessionUserID {
+	case errors.Is(err, runtimechat.ErrSessionExpired):
+		writeWebAPIJSON(w, http.StatusGone, map[string]string{
+			"status": "error",
+			"reason": "session expired",
+		})
+		return
+	case err != nil || target == nil:
+		writeWebAPIJSON(w, http.StatusInternalServerError, map[string]string{
+			"status": "error",
+			"reason": "failed to read session metadata",
+		})
+		return
+	case target.UserID != session.SessionUserID:
 		writeWebAPIJSON(w, http.StatusForbidden, map[string]string{
 			"status": "error",
 			"reason": "session belongs to another user",
 		})
 		return
-	}
-	if currentID := currentRuntimeSessionID(session); currentID != "" && strings.EqualFold(currentID, targetID) {
-		writeWebAPIJSON(w, http.StatusConflict, map[string]string{
+	case target.IsExpired():
+		writeWebAPIJSON(w, http.StatusGone, map[string]string{
 			"status": "error",
-			"reason": "cannot delete current session",
+			"reason": "session expired",
 		})
 		return
 	}

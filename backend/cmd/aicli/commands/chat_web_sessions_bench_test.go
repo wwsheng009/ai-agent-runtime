@@ -17,7 +17,7 @@ import (
 // （top100 会话约 21MB prompt 投影）。
 //
 // 两个子基准用同一份数据比对两条路径：
-//   - metadata-only：当前实现（listResumeCandidateChatSessionMetadata，零完整 Load）；
+//   - metadata-only：当前实现（listChatWebSessionMetadata，零完整 Load）；
 //   - full-load：旧实现（listResumeCandidateChatSessions，逐候选 Get 反序列化历史）。
 //
 // 运行：go test ./cmd/aicli/commands/ -run '^$' -bench BenchmarkChatWebSessions -benchtime 5x
@@ -52,7 +52,7 @@ func BenchmarkChatWebSessions(b *testing.B) {
 			}
 			items := make([]chatWebSessionListItem, 0, len(candidates))
 			for _, candidate := range candidates {
-				items = append(items, buildChatWebSessionListItem(candidate, false))
+				items = append(items, buildChatWebSessionListItem(candidate, false, session.Provider.GetProtocol()))
 			}
 		}
 	})

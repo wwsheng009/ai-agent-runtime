@@ -242,9 +242,7 @@ func prepareChatRuntimeState(cfg *config.Config, opts *chatCommandOptions, loade
 	}
 
 	provider := providerContext.Provider
-	if opts.SessionFilter.Protocol == "" {
-		opts.SessionFilter.Protocol = provider.GetProtocol()
-	}
+	opts.SessionFilter.defaultProviderProtocol(provider.GetProtocol())
 	if loadedRuntimeSession != nil {
 		storedProtocol := runtimeSessionContextString(loadedRuntimeSession, chatRuntimeContextProtocol)
 		if storedProtocol != "" && !strings.EqualFold(storedProtocol, provider.GetProtocol()) {

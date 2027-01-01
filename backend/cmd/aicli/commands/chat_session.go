@@ -52,17 +52,25 @@ const (
 )
 
 type ChatSessionListFilter struct {
-	State     runtimechat.SessionState
-	Protocol  string
-	Provider  string
-	Model     string
-	Workspace string
-	Query     string
-	Limit     int
+	State                runtimechat.SessionState
+	Protocol             string
+	Provider             string
+	Model                string
+	Workspace            string
+	Query                string
+	Limit                int
+	protocolFromProvider bool
 	// HideSubagentSessions 由面向用户的会话列表显式开启。子 agent 创建的
 	// 子会话会继承父会话的工作目录，若不过滤，它们会和用户会话混在一起；
 	// 默认关闭以保持内部调用方（导出、清理、对账等）的既有范围不变。
 	HideSubagentSessions bool
+}
+
+func (filter *ChatSessionListFilter) defaultProviderProtocol(protocol string) {
+	if filter.Protocol == "" {
+		filter.Protocol = protocol
+		filter.protocolFromProvider = true
+	}
 }
 
 func newChatSessionManagerWithRuntimeConfig(dir string, runtimeConfig *runtimecfg.RuntimeConfig, runtimeConfigFile, explicitUserID string) (*runtimechat.SessionManager, string, string, error) {
@@ -2203,6 +2211,10 @@ func listFilteredChatSessionsExcluding(manager *runtimechat.SessionManager, user
 }
 
 func listFilteredChatSessions(manager *runtimechat.SessionManager, userID string, filter ChatSessionListFilter) ([]*runtimechat.Session, error) {
+	return listFilteredChatSessionMetadata(context.Background(), manager, userID, filter, nil)
+}
+
+func listFilteredChatSessionMetadata(ctx context.Context, manager *runtimechat.SessionManager, userID string, filter ChatSessionListFilter, include func(*runtimechat.Session) bool) ([]*runtimechat.Session, error) {
 	if manager == nil {
 		return nil, fmt.Errorf("会话管理未启用")
 	}
@@ -2214,7 +2226,7 @@ func listFilteredChatSessions(manager *runtimechat.SessionManager, userID string
 	filtered := make([]*runtimechat.Session, 0, min(limit, 100))
 	const pageSize = 100
 	for offset := 0; len(filtered) < limit; {
-		sessions, err := manager.ListMetadataPage(context.Background(), userID, pageSize, offset)
+		sessions, err := manager.ListMetadataPage(ctx, userID, pageSize, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -2222,7 +2234,7 @@ func listFilteredChatSessions(manager *runtimechat.SessionManager, userID string
 			break
 		}
 		for _, session := range sessions {
-			if session == nil || !matchesChatSessionFilter(session, filter) {
+			if session == nil || (include != nil && !include(session)) || !matchesChatSessionFilter(session, filter) {
 				continue
 			}
 			filtered = append(filtered, session)
@@ -2267,42 +2279,21 @@ func listResumeCandidateChatSessions(manager *runtimechat.SessionManager, userID
 	return candidates, nil
 }
 
-// listResumeCandidateChatSessionMetadata 是 listResumeCandidateChatSessions 的
-// 元数据版：只走 ListMetadataPage（sessions 单表分页查询），不为每个候选做完整
-// manager.Get。
+// listChatWebSessionMetadata 仅对历史列表放宽由 provider 推导的协议条件。
 //
 // 动机：完整 Get 会把整段 prompt 投影反序列化进内存，而会话库连接池恒为单连接；
 // Web 侧栏列表按候选逐个 Get 会把并发读（历史分页、/web/api/status、会话切换）
 // 排队到相互饿死。侧栏只需要标题/摘要/时间/消息数/工作区，全部可由元数据行渲染
 // （标题/摘要缺失的少数行由调用方按需回退，见 Session.PreviewNeedsHistory）。
-//
-// 「有对话」判定与 TUI 分页选择器同源（resumePickerMetadataHasConversation：
-// 元数据行携带 canonical 计数），保证列表口径与选择器一致。
-func listResumeCandidateChatSessionMetadata(manager *runtimechat.SessionManager, userID string, filter ChatSessionListFilter, currentID string) ([]*runtimechat.Session, error) {
-	limit := filter.Limit
-	filter.Limit = 0
-
-	sessions, err := listFilteredChatSessions(manager, userID, filter)
-	if err != nil {
-		return nil, err
+func listChatWebSessionMetadata(ctx context.Context, manager *runtimechat.SessionManager, userID string, filter ChatSessionListFilter, currentID string) ([]*runtimechat.Session, error) {
+	if filter.protocolFromProvider {
+		filter.Protocol = ""
 	}
-
-	candidates := make([]*runtimechat.Session, 0, len(sessions))
-	for _, session := range sessions {
-		if session == nil || strings.EqualFold(strings.TrimSpace(session.ID), strings.TrimSpace(currentID)) {
-			continue
-		}
-		if !resumePickerMetadataHasConversation(session) {
-			continue
-		}
-		candidates = append(candidates, session)
-		if limit > 0 && len(candidates) >= limit {
-			break
-		}
-	}
-	// 与完整版同一排序口径：UpdatedAt 降序、ID 升序兜底，列表位置不跳动。
-	sortChatSessionsByRecency(candidates)
-	return candidates, nil
+	currentID = strings.TrimSpace(currentID)
+	return listFilteredChatSessionMetadata(ctx, manager, userID, filter, func(candidate *runtimechat.Session) bool {
+		return candidate.UserID == userID && !candidate.IsExpired() &&
+			!strings.EqualFold(strings.TrimSpace(candidate.ID), currentID) && candidate.HasConversation()
+	})
 }
 
 // sortChatSessionsByRecency orders sessions newest-first, with ID ASC as a
@@ -2768,6 +2759,10 @@ func pathWithinBaseDir(baseDir, targetPath string) bool {
 	return relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
 }
 
+func chatSessionProtocolsDiffer(storedProtocol, currentProtocol string) bool {
+	return storedProtocol != "" && currentProtocol != "" && !strings.EqualFold(storedProtocol, currentProtocol)
+}
+
 func ensureRuntimeSessionCompatible(session *ChatSession, runtimeSession *runtimechat.Session) error {
 	if session == nil || runtimeSession == nil {
 		return nil
@@ -2775,7 +2770,7 @@ func ensureRuntimeSessionCompatible(session *ChatSession, runtimeSession *runtim
 
 	storedProtocol := runtimeSessionContextString(runtimeSession, chatRuntimeContextProtocol)
 	currentProtocol := session.Provider.GetProtocol()
-	if storedProtocol != "" && currentProtocol != "" && !strings.EqualFold(storedProtocol, currentProtocol) {
+	if chatSessionProtocolsDiffer(storedProtocol, currentProtocol) {
 		return fmt.Errorf("会话协议为 %s，当前 provider 协议为 %s，无法在当前 chat 中恢复", storedProtocol, currentProtocol)
 	}
 	return nil

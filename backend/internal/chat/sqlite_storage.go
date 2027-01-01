@@ -54,15 +54,12 @@ const sqlitePromptRefVersion = 10
 // metadata sync, TTL bookkeeping) and must not drive user-visible recency.
 const sqliteSessionSelectColumns = `id, user_id, session_generation, state, title, title_source, summary, message_count,
 	head_offset, tags_json, metadata_json, created_at, updated_at, expires_at,
-	COALESCE(
-		(SELECT m.created_at
-		   FROM session_messages m
-		  WHERE m.session_id = sessions.id
-		    AND LOWER(COALESCE(m.role, '')) <> 'system'
-		  ORDER BY m.seq DESC
-		  LIMIT 1),
-		created_at
-	) AS last_activity_at`
+	(SELECT m.created_at
+	   FROM session_messages m
+	  WHERE m.session_id = sessions.id
+	    AND LOWER(TRIM(COALESCE(m.role, ''))) <> 'system'
+	  ORDER BY m.seq DESC
+	  LIMIT 1) AS last_activity_at`
 
 type SQLiteSessionStorage struct {
 	db              *sql.DB
@@ -2553,8 +2550,8 @@ func scanSQLiteSession(row rowScanner) (*Session, error) {
 	var sessionGeneration int64
 	var title, titleSource, summary string
 	var tagsJSON, metadataJSON []byte
-	var createdAt, updatedAt, lastActivityAt string
-	var expiresAt sql.NullString
+	var createdAt, updatedAt string
+	var expiresAt, lastActivityAt sql.NullString
 	if err := row.Scan(
 		&session.ID, &session.UserID, &sessionGeneration, &state, &title, &titleSource, &summary,
 		&session.CanonicalMessageCount, &session.HeadOffset, &tagsJSON,
@@ -2578,7 +2575,11 @@ func scanSQLiteSession(row rowScanner) (*Session, error) {
 	}
 	session.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	session.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
-	session.LastActivityAt, _ = time.Parse(time.RFC3339Nano, lastActivityAt)
+	session.MetadataHasConversation = lastActivityAt.Valid
+	session.LastActivityAt = session.CreatedAt
+	if lastActivityAt.Valid {
+		session.LastActivityAt, _ = time.Parse(time.RFC3339Nano, lastActivityAt.String)
+	}
 	if expiresAt.Valid && strings.TrimSpace(expiresAt.String) != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, expiresAt.String)
 		if err != nil {
@@ -3901,7 +3902,7 @@ func (s *SQLiteSessionStorage) ListAll(ctx context.Context, limit, offset int) (
 func (s *SQLiteSessionStorage) listMetadata(ctx context.Context, where string, args []interface{}, limit, offset int) ([]*Session, error) {
 	query := `
 		SELECT ` + sqliteSessionSelectColumns + `
-		FROM sessions ` + where + ` ORDER BY last_activity_at DESC, id ASC`
+		FROM sessions ` + where + ` ORDER BY COALESCE(last_activity_at, created_at) DESC, id ASC`
 	if limit > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, limit, max(offset, 0))

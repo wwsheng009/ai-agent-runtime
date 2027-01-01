@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/mesh"
+	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
 
@@ -88,6 +92,72 @@ func (s *countingWebSessionStorage) ListMetadataPage(ctx context.Context, userID
 
 func (s *countingWebSessionStorage) fullLoads() int {
 	return int(atomic.LoadInt32(&s.loadCalls))
+}
+
+func TestHandleChatWebAPISessions_PeerCountsUseOnlyOwnMetadata(t *testing.T) {
+	host := meshTestHost(t)
+	storage, _, session := newCountingWebSessionFixture(t)
+	session.SessionFilter.Query = "no local match"
+	withWebTestSession(t, session)
+	for _, id := range []string{"own", "foreign", "missing"} {
+		seedMeshSessionsTestNode(t, host.Paths(), "node-"+id, id, `E:\ws\peer`, false)
+		if id == "missing" {
+			continue
+		}
+		stored := runtimechat.NewSession(session.SessionUserID)
+		stored.ID = id
+		if id == "foreign" {
+			stored.UserID = "other-user"
+		}
+		stored.AddMessage(*runtimetypes.NewUserMessage("test"))
+		if err := storage.Save(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath+"?scope=all", nil))
+	items := webSessionListTitles(t, rec)
+	if storage.fullLoads() != 0 || len(items) != 4 {
+		t.Fatalf("full loads=%d, sessions=%s", storage.fullLoads(), rec.Body.String())
+	}
+	for _, id := range []string{"own", "foreign", "missing"} {
+		item, ok := findChatWebSessionItem(items, id)
+		if !ok || !item.MeshOnly || (item.MessageCount != nil) != (id == "own") {
+			t.Fatalf("unexpected peer metadata for %s: %s", id, rec.Body.String())
+		}
+		if item.MessageCount != nil && *item.MessageCount != 1 {
+			t.Fatalf("expected stored count for %s, got %d", id, *item.MessageCount)
+		}
+	}
+}
+
+func TestHandleChatWebAPISessionsDelete_MetadataErrors(t *testing.T) {
+	storage, _, session := newCountingWebSessionFixture(t)
+	withWebTestSession(t, session)
+	expired := runtimechat.NewSession(session.SessionUserID)
+	expired.Metadata.Title = "Expired"
+	expired.AddMessage(*runtimetypes.NewUserMessage("expired message"))
+	expired.ExpiresAt = new(time.Now().Add(-time.Hour))
+	if err := storage.Save(context.Background(), expired); err != nil {
+		t.Fatal(err)
+	}
+	rec := webPostJSON(t, ChatWebAPISessionsDeletePath, `{"session_id":"`+expired.ID+`"}`, HandleChatWebAPISessionsDelete)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expired session: got %d, want 410", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath+"?scope=all", nil))
+	if _, found := findChatWebSessionItem(webSessionListTitles(t, rec), expired.ID); found {
+		t.Fatal("expired session reappeared after refresh")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, ChatWebAPISessionsDeletePath, strings.NewReader(`{"session_id":"unreadable"}`))
+	rec = httptest.NewRecorder()
+	HandleChatWebAPISessionsDelete(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusInternalServerError || storage.fullLoads() != 0 {
+		t.Fatalf("metadata failure: got %d, full loads=%d", rec.Code, storage.fullLoads())
+	}
 }
 
 func newCountingWebSessionFixture(t *testing.T) (*countingWebSessionStorage, *runtimechat.SessionManager, *ChatSession) {
@@ -180,8 +250,8 @@ func TestHandleChatWebAPISessions_MetadataOnlyListDoesNotLoadHistory(t *testing.
 		if item.Summary != want.summary {
 			t.Fatalf("summary for %q = %q, want %q", want.title, item.Summary, want.summary)
 		}
-		if item.MessageCount != 1 {
-			t.Fatalf("message_count for %q = %d, want 1", want.title, item.MessageCount)
+		if item.MessageCount == nil || *item.MessageCount != 1 {
+			t.Fatalf("expected message_count=1 for %q", want.title)
 		}
 	}
 }
@@ -277,8 +347,134 @@ func TestHandleChatWebAPISessionsResume_UsesMetadataOnlyLookup(t *testing.T) {
 	}
 }
 
-// listResumeCandidateChatSessionMetadata 不返回空会话，且不触发完整 Load。
-func TestListResumeCandidateChatSessionMetadataSkipsEmptySessions(t *testing.T) {
+func TestHandleChatWebAPISessions_WorkspaceProtocolHistory(t *testing.T) {
+	host := meshTestHost(t)
+	storage, manager, session := newCountingWebSessionFixture(t)
+	session.Provider.Protocol = "codex"
+	workspace := t.TempDir()
+	filter := ChatSessionListFilter{Workspace: workspace, Limit: 20}
+	filter.defaultProviderProtocol(session.Provider.GetProtocol())
+	session.SessionFilter = filter
+	withWebTestSession(t, session)
+	for _, row := range []struct{ id, protocol, path, user string }{
+		{"same", "CODEX", workspace, session.SessionUserID},
+		{"other", "openai", workspace, session.SessionUserID},
+		{"third", "gemini", workspace, session.SessionUserID},
+		{"outside", "openai", t.TempDir(), session.SessionUserID},
+		{"another-user", "openai", workspace, "another-user"},
+		{"shell", "openai", workspace, session.SessionUserID},
+	} {
+		stored := runtimechat.NewSession(row.user)
+		stored.ID = row.id
+		stored.SetContext(sessionmeta.WorkspacePath, row.path)
+		stored.SetContext(chatRuntimeContextProtocol, row.protocol)
+		stored.SetContext(chatRuntimeContextProviderName, "provider-"+row.id)
+		stored.SetContext(chatRuntimeContextModel, "model-"+row.id)
+		stored.UpdateTitle(row.id)
+		stored.AddMessage(*runtimetypes.NewSystemMessage("system"))
+		if row.id != "shell" {
+			stored.AddMessage(*runtimetypes.NewUserMessage("test"))
+		}
+		if err := storage.Save(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mesh.WriteNodeRecord(host.Paths(), mesh.NodeRecord{
+		NodeID: "old", PID: os.Getpid(), Liveness: mesh.LivenessInfo{HeartbeatAt: mesh.NowUTC().Add(-time.Hour)},
+		Session: &mesh.SessionInfo{ID: "shell", Title: "stale"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list := func() []chatWebSessionListItem {
+		rec := httptest.NewRecorder()
+		HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath+"?scope=all", nil))
+		return webSessionListTitles(t, rec)
+	}
+	items := list()
+	if len(items) != 4 || storage.fullLoads() != 0 || session.SessionFilter.Protocol != "codex" {
+		t.Fatalf("got %+v, loads=%d, filter=%+v", items, storage.fullLoads(), session.SessionFilter)
+	}
+	for id, protocol := range map[string]string{session.RuntimeSession.ID: "codex", "same": "CODEX", "other": "openai", "third": "gemini"} {
+		item, ok := findChatWebSessionItem(items, id)
+		if !ok || item.Protocol != protocol || item.ProtocolMismatch != (id == "other" || id == "third") || item.MeshOnly {
+			t.Errorf("unexpected item for %s: %+v", id, item)
+		}
+	}
+	strict, err := listResumeCandidateChatSessions(manager, session.SessionUserID, session.SessionFilter, session.RuntimeSession.ID)
+	if err != nil || len(strict) != 1 || strict[0].ID != "same" {
+		t.Fatalf("in-place candidates = %+v, err=%v", strict, err)
+	}
+	storage.stripSummaryID = "other"
+	for _, explicit := range []ChatSessionListFilter{
+		{Workspace: workspace, Provider: "provider-other"},
+		{Workspace: workspace, Model: "model-other"},
+		{Workspace: workspace, Query: "provider-other"},
+		{Workspace: workspace, Protocol: "openai"},
+	} {
+		explicit.defaultProviderProtocol(session.Provider.GetProtocol())
+		session.SessionFilter = explicit
+		filtered := list()
+		other, found := findChatWebSessionItem(filtered, "other")
+		if len(filtered) != 2 || !found || other.Protocol != "openai" || !other.ProtocolMismatch || other.Summary != "test" {
+			t.Errorf("filter %+v: got %+v", explicit, filtered)
+		}
+	}
+}
+
+func TestHandleChatWebAPISessionsResume_RejectsDifferentProtocolBeforeQueue(t *testing.T) {
+	storage, _, session := newCountingWebSessionFixture(t)
+	session.Provider.Protocol = "codex"
+	withWebTestSession(t, session)
+	target := runtimechat.NewSession(session.SessionUserID)
+	target.SetContext(chatRuntimeContextProtocol, "openai")
+	target.AddMessage(*runtimetypes.NewUserMessage("hello"))
+	if err := storage.Save(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range []string{"", `,"force":true`, `,"takeover":true`} {
+		rec := webPostJSON(t, ChatWebAPISessionsResumePath, `{"session_id":"`+target.ID+`"`+options+`}`, HandleChatWebAPISessionsResume)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "openai") || !strings.Contains(rec.Body.String(), "codex") {
+			t.Errorf("incompatible target %q: got %d, %s", options, rec.Code, rec.Body.String())
+		}
+	}
+	if storage.fullLoads() != 0 {
+		t.Fatalf("unexpected full loads: %d", storage.fullLoads())
+	}
+}
+
+func TestHandleChatWebAPISessions_SkipsSystemOnlyBeforeLimit(t *testing.T) {
+	storage, _, session := newCountingWebSessionFixture(t)
+	withWebTestSession(t, session)
+	for _, id := range []string{"real", "system-only", "expired"} {
+		stored := runtimechat.NewSession(session.SessionUserID)
+		stored.ID = id
+		stored.UpdateTitle(id)
+		if id == "system-only" {
+			stored.AddMessage(*runtimetypes.NewSystemMessage("one"))
+			stored.AddMessage(*runtimetypes.NewSystemMessage("two"))
+		} else {
+			stored.AddMessage(*runtimetypes.NewUserMessage("user"))
+		}
+		if id == "expired" {
+			stored.ExpiresAt = new(time.Now().Add(-time.Hour))
+		}
+		if err := storage.Save(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, limit := range []int{0, 1} {
+		session.SessionFilter.Limit = limit
+		rec := httptest.NewRecorder()
+		HandleChatWebAPISessions(rec, httptest.NewRequest(http.MethodGet, ChatWebAPISessionsPath, nil))
+		items := webSessionListTitles(t, rec)
+		if _, found := findChatWebSessionItem(items, "real"); !found || len(items) != 2 || storage.fullLoads() != 0 {
+			t.Errorf("limit=%d, loads=%d, want current and real, got %s", limit, storage.fullLoads(), rec.Body.String())
+		}
+	}
+}
+
+// listChatWebSessionMetadata 不返回空会话，且不触发完整 Load。
+func TestListChatWebSessionMetadataSkipsEmptySessions(t *testing.T) {
 	storage, manager, _ := newCountingWebSessionFixture(t)
 	ctx := context.Background()
 
@@ -290,9 +486,9 @@ func TestListResumeCandidateChatSessionMetadataSkipsEmptySessions(t *testing.T) 
 		t.Fatalf("save empty: %v", err)
 	}
 
-	candidates, err := listResumeCandidateChatSessionMetadata(manager, "test-user", ChatSessionListFilter{}, "")
+	candidates, err := listChatWebSessionMetadata(ctx, manager, "test-user", ChatSessionListFilter{}, "")
 	if err != nil {
-		t.Fatalf("listResumeCandidateChatSessionMetadata: %v", err)
+		t.Fatalf("listChatWebSessionMetadata: %v", err)
 	}
 	if got := storage.fullLoads(); got != 0 {
 		t.Fatalf("metadata candidate scan performed %d full loads, want 0", got)

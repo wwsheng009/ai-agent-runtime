@@ -122,6 +122,28 @@ func TestSQLiteSessionStorageKeepsCanonicalTranscriptAcrossProjectionReplacement
 	require.Equal(t, "new answer", canonical[len(canonical)-1].Content)
 }
 
+func TestSQLiteSessionStorageConversationMetadata(t *testing.T) {
+	ctx := context.Background()
+	store := newTestSQLiteSessionStorage(t, nil)
+	stored := NewSession("conversation-user")
+	stored.UpdateTitle("named system only")
+	stored.AddMessage(*types.NewSystemMessage("one"))
+	stored.AddMessage(*types.NewSystemMessage("two"))
+	require.NoError(t, store.Save(ctx, stored))
+	rows, err := store.ListMetadataPage(ctx, stored.UserID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.False(t, rows[0].HasConversation())
+	require.Equal(t, 2, rows[0].MessageCount())
+	require.True(t, rows[0].ActivityAt().Equal(stored.CreatedAt))
+	require.NoError(t, store.AddMessage(ctx, stored.ID, *types.NewUserMessage("hello")))
+	rows, err = store.ListMetadataPage(ctx, stored.UserID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].HasConversation())
+	require.Empty(t, rows[0].History)
+}
+
 func TestSQLiteSessionStorageListsMetadataWithoutLoadingHistory(t *testing.T) {
 	ctx := context.Background()
 	store := newTestSQLiteSessionStorage(t, nil)

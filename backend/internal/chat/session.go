@@ -96,7 +96,8 @@ type Session struct {
 
 	// HistoryLoaded distinguishes a metadata-only listing result from an
 	// intentionally empty prompt projection. It is never serialized.
-	HistoryLoaded bool `json:"-" yaml:"-"`
+	HistoryLoaded           bool `json:"-" yaml:"-"`
+	MetadataHasConversation bool `json:"metadataHasConversation,omitempty" yaml:"-"`
 
 	// HistoryTruncated is a transient flag (never persisted) declaring that the
 	// in-memory history was *deliberately* shortened by a rewind path
@@ -914,6 +915,21 @@ func (s *Session) PreviewNeedsHistory() bool {
 	return title == "" || shouldRepairLegacyDerivedTitle(title)
 }
 
+func (s *Session) HasConversation() bool {
+	if s == nil {
+		return false
+	}
+	if !s.HistoryLoaded && len(s.History) == 0 {
+		return s.MetadataHasConversation
+	}
+	for _, message := range s.visibleHistory() {
+		if !strings.EqualFold(strings.TrimSpace(message.Role), "system") {
+			return true
+		}
+	}
+	return false
+}
+
 // Clone 克隆会话（不包含敏感信息）
 func (s *Session) Clone() *Session {
 	if s == nil {
@@ -969,6 +985,7 @@ func (s *Session) CloneWithoutHistory() *Session {
 		State:                      s.State,
 		HeadOffset:                 s.HeadOffset,
 		CanonicalMessageCount:      s.CanonicalMessageCount,
+		MetadataHasConversation:    s.HasConversation(),
 		Metadata:                   s.Metadata,
 		CreatedAt:                  s.CreatedAt,
 		UpdatedAt:                  s.UpdatedAt,

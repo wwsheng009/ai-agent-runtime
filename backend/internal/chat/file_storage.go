@@ -472,15 +472,19 @@ func (s *FileStorage) readSessionFileLocked(path string) (*Session, error) {
 }
 
 type fileSessionPreviewText struct {
-	firstUser      string
-	firstAssistant string
-	firstOther     string
-	lastContent    string
-	messageCount   int
+	firstUser       string
+	firstAssistant  string
+	firstOther      string
+	lastContent     string
+	messageCount    int
+	hasConversation bool
 }
 
 func (p *fileSessionPreviewText) observe(message types.Message) {
 	p.messageCount++
+	if !strings.EqualFold(strings.TrimSpace(message.Role), "system") {
+		p.hasConversation = true
+	}
 	content := strings.TrimSpace(message.Content)
 	if content == "" {
 		return
@@ -611,6 +615,7 @@ func (s *FileStorage) readSessionMetadataFileLocked(path string) (*Session, erro
 		session.CanonicalMessageCount = previewText.messageCount
 	}
 	session.Metadata.TotalTurns = session.CanonicalMessageCount
+	session.MetadataHasConversation = previewText.hasConversation
 	previewText.apply(&session.Metadata)
 	session.HistoryLoaded = false
 	return session, nil

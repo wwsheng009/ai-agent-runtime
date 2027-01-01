@@ -33,13 +33,16 @@ func seedListRowInternalContext(t *testing.T, handler *Handler, sessionID string
 		require.NoError(t, handler.sessionManager.SetContext(ctx, sessionID, key, value))
 	}
 	for key, value := range map[string]interface{}{
-		sessionmeta.ReasoningEffort:        "high",
-		"fork_parent_session_id":           "session-parent",
-		"fork_origin_title":                "父会话",
-		sessionmeta.ProfileRef:             "reviewer",
-		sessionmeta.ProfileName:            "reviewer",
-		sessionmeta.ProfileAgent:           "review-agent",
-		sessionmeta.LegacyAICLIProfileName: "legacy-name",
+		sessionmeta.ReasoningEffort:         "high",
+		sessionmeta.ProviderProtocol:        "codex",
+		sessionmeta.LegacyAICLIProviderName: "local",
+		sessionmeta.Model:                   "example",
+		"fork_parent_session_id":            "session-parent",
+		"fork_origin_title":                 "父会话",
+		sessionmeta.ProfileRef:              "reviewer",
+		sessionmeta.ProfileName:             "reviewer",
+		sessionmeta.ProfileAgent:            "review-agent",
+		sessionmeta.LegacyAICLIProfileName:  "legacy-name",
 	} {
 		require.NoError(t, handler.sessionManager.SetContext(ctx, sessionID, key, value))
 	}
@@ -68,6 +71,9 @@ func requireTrimmedListContext(t *testing.T, row map[string]interface{}, dir str
 	// Keys the list UI consumes must survive the projection.
 	require.Equal(t, filepath.Clean(dir), contextMap[sessionmeta.WorkspacePath])
 	require.Equal(t, "high", contextMap[sessionmeta.ReasoningEffort])
+	require.Equal(t, "codex", contextMap[sessionmeta.ProviderProtocol])
+	require.Equal(t, "local", contextMap[sessionmeta.LegacyAICLIProviderName])
+	require.Equal(t, "example", contextMap[sessionmeta.Model])
 	require.Equal(t, "session-parent", contextMap["fork_parent_session_id"])
 	require.Equal(t, "父会话", contextMap["fork_origin_title"])
 	// Composer profile 切换器回显当前绑定（handler.go sessionListContextKeys）。
