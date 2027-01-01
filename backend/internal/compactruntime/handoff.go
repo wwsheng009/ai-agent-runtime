@@ -135,7 +135,10 @@ func (a *SummaryAdapter) customHandoff(ctx context.Context, req Request, limit t
 	}
 	return &Result{
 		saveHandoff: save,
-		Mode:        req.Mode, Phase: req.Phase,
+		// This user checkpoint is a new instruction, not summary text.
+		// Capture the resolved message, never the write request or its body.
+		userEcho: []string{resume.Content},
+		Mode:     req.Mode, Phase: req.Phase,
 		ResolvedProvider: req.Provider, ResolvedModel: req.Model,
 		TriggerTokenLimit: limit.TriggerTokenLimit, MaxContextTokens: limit.MaxContextTokens,
 		TokenBefore: resolveObservedTokenCount(req, counter), TokenAfter: counter(replacement),

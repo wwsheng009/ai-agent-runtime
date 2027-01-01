@@ -13,6 +13,30 @@ type CallRef struct {
 	Call    int
 }
 
+// PendingTailStart locates the same unsent suffix for compaction and send.
+// Unlike older history, it must be unambiguous and independently pairable:
+// a boundary in the middle of a tool batch is never safe.
+func PendingTailStart(history []types.Message, id string) (int, error) {
+	start := len(history)
+	if id == "" {
+		return start, nil
+	}
+	for i, row := range history {
+		if types.MessageID(row) != id {
+			continue
+		}
+		if start != len(history) {
+			return 0, fmt.Errorf("ambiguous pending tail in conversation window")
+		}
+		start = i
+	}
+	if start == len(history) {
+		return 0, fmt.Errorf("pending tail missing from conversation window")
+	}
+	_, err := IndexToolExchanges(history[start:])
+	return start, err
+}
+
 // IndexToolExchanges validates a sendable window and associates each result
 // row with its call. IDs belong to one batch, not to all past turns. Parallel
 // results can arrive in any order, including calls sharing the same name.

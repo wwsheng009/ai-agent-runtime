@@ -9,8 +9,12 @@ import (
 // ApproximateEventBytes estimates retained heap pressure without serializing
 // the payload into another full-size buffer.
 func ApproximateEventBytes(event Event) int64 {
+	var display int64
+	for _, text := range event.LocalUserEcho {
+		display += int64(len(text))
+	}
 	return int64(len(event.Type)+len(event.TraceID)+len(event.AgentName)+len(event.SessionID)+len(event.ToolName)) +
-		ApproximateValueBytes(event.Payload)
+		ApproximateValueBytes(event.Payload) + display
 }
 
 // ApproximateValueBytes estimates JSON-like values commonly used in events.

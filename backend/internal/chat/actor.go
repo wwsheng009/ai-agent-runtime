@@ -3730,7 +3730,7 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		return nil
 	}
 
-	result.PublishCommitted()
+	userEcho := result.PublishCommitted()
 	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
 	historyguard.IndexWindow(a.agent.GetConfig().UserContext.Inject(session.visibleHistory())).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
@@ -3753,10 +3753,11 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 		payload["checkpoint_id"] = result.CheckpointIDs[len(result.CheckpointIDs)-1]
 	}
 	a.publish(runtimeevents.Event{
-		Type:      EventSessionCompactCompleted,
-		SessionID: a.id,
-		TraceID:   turnID,
-		Payload:   payload,
+		Type:          EventSessionCompactCompleted,
+		SessionID:     a.id,
+		TraceID:       turnID,
+		Payload:       payload,
+		LocalUserEcho: userEcho,
 	})
 	// Codex emits SessionStart(source=compact) after compaction. The runtime
 	// has no separate session-start entry point here, so mark the next turn.
@@ -4002,7 +4003,13 @@ func (a *SessionActor) runCompactWithTriggerReason(
 		return nil, status, persistErr
 	}
 
-	result.PublishCommitted()
+	userEcho := result.PublishCommitted()
+	if triggerReason == "manual" {
+		userEcho = nil
+	} else if turnID := agent.TurnIDFromContext(ctx); turnID != "" {
+		// Preflight recovery belongs to the running turn, not the compact trace.
+		payload["turn_id"] = turnID
+	}
 	session.RequestProgress().AddEventSnapshot(payload, status.ResolvedProvider, status.ResolvedModel)
 	historyguard.IndexWindow(a.agent.GetConfig().UserContext.Inject(session.visibleHistory())).AddEventSnapshot(payload)
 	payload["token_after"] = result.TokenAfter
@@ -4021,10 +4028,11 @@ func (a *SessionActor) runCompactWithTriggerReason(
 		payload["checkpoint_id"] = result.CheckpointIDs[len(result.CheckpointIDs)-1]
 	}
 	a.publish(runtimeevents.Event{
-		Type:      EventSessionCompactCompleted,
-		SessionID: a.id,
-		TraceID:   traceID,
-		Payload:   payload,
+		Type:          EventSessionCompactCompleted,
+		SessionID:     a.id,
+		TraceID:       traceID,
+		Payload:       payload,
+		LocalUserEcho: userEcho,
 	})
 	session.SetContext(ContextPendingSessionStartSource, "compact")
 	session.SetContext(sessionHookStartedContextKey, nil)
@@ -8229,6 +8237,8 @@ func (a *SessionActor) publish(event runtimeevents.Event) {
 		}
 	}
 	a.mu.RUnlock()
+	userEcho := event.LocalUserEcho
+	event.LocalUserEcho = nil
 	a.touchRunActivity(run, event)
 	if event.AgentName == "" && a.agent != nil && a.agent.GetConfig() != nil {
 		event.AgentName = a.agent.GetConfig().Name
@@ -8246,6 +8256,7 @@ func (a *SessionActor) publish(event runtimeevents.Event) {
 		}
 	}
 	if a.eventBus != nil {
+		event.LocalUserEcho = userEcho
 		a.eventBus.Publish(event)
 	}
 }

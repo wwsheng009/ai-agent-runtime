@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -253,7 +254,10 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 		Client map[string]string `json:"client_metadata"`
 		Input  json.RawMessage   `json:"input"`
 	}
-	for _, scenario := range []string{"auto", "persist_failure", "cancel", "preflight", "preflight_persist_failure", "preflight_oversize"} {
+	for _, scenario := range []string{
+		"auto", "auto_pending", "auto_pending_persist_failure", "persist_failure", "cancel",
+		"preflight", "preflight_persist_failure", "preflight_oversize",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(agent.WithTurnID(t.Context(), "turn-compact"), 15*time.Second)
 			defer cancel()
@@ -287,6 +291,16 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 			current.SetContext(historyguard.RequestProgressKey, current.RequestProgress().Record("p", "m"))
 			current.AddMessage(*types.NewUserMessage("prefix-before-compact"))
 			current.AddMessage(*types.NewAssistantMessage("old answer"))
+			var pendingID string
+			if strings.HasPrefix(scenario, "auto_pending") {
+				// The interactive shared executor admits the input before pre-turn compaction.
+				msg := types.NewUserMessage("continue")
+				types.EnsureMessageIdentity(msg, "")
+				current.AddMessage(*msg)
+				current.SetContext(historyguard.RequestProgressKey, current.RequestProgress().AdmitInputs(*msg))
+				pendingID = types.MessageID(*msg)
+				ctx = context.WithValue(ctx, prewrittenChatInputKey{}, pendingID)
+			}
 			require.NoError(t, store.Save(ctx, current))
 			capability := agentconfig.ModelCapabilitySpec{SupportsRemoteCompact: new(true), AutoCompactTokenLimit: 4000}
 			observed := 4500
@@ -306,6 +320,11 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 					ModelCapabilities: map[string]agentconfig.ModelCapabilitySpec{"m": capability}},
 				DisableTools: true, SessionManager: manager, RuntimeSession: current, Messages: current.GetMessages(), ContextTokenCount: observed,
 			}
+			bridge := newChatRuntimeEventBridge(session)
+			bridge.eventLogPathOverride = filepath.Join(t.TempDir(), "runtime-events.jsonl")
+			session.RuntimeEventBridge = bridge
+			session.Interaction = newTestChatInteractionCoordinator(t, session)
+			session.Interaction.SetWriter(io.Discard)
 			_, err = newAICLISharedChatExecutor().Execute(ctx, session, "continue")
 			stopped := scenario == "cancel" || (preflight && store.fail) || scenario == "preflight_oversize"
 			if stopped {
@@ -339,6 +358,7 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 				require.Contains(t, metadata, `"reason":"context_limit"`)
 			}
 			require.Contains(t, string(compact.Input), "prefix-before-compact")
+			require.NotContains(t, string(compact.Input), `"continue"`)
 
 			epoch := 5
 			if store.fail || scenario == "cancel" || scenario == "preflight_oversize" {
@@ -357,6 +377,9 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 				require.Equal(t, v.Key, v.Header.Get("Session-Id"))
 				require.Equal(t, epoch == 5, strings.Contains(string(v.Input), "shared-checkpoint"))
 				require.Equal(t, 1, strings.Count(string(v.Input), "prefix-before-compact"))
+				if turn == "turn-compact" || pendingID != "" {
+					require.Equal(t, 1, strings.Count(string(v.Input), `"continue"`))
+				}
 			}
 			if !stopped {
 				checkTurn("turn-compact")
@@ -370,6 +393,21 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, epoch, chat.RequestSession(t.Context(), persisted).Epoch)
 			require.Equal(t, epoch-4, persisted.RequestProgress().Get("p", "m").Generation)
+			if pendingID != "" {
+				progress := persisted.RequestProgress()
+				require.True(t, progress.Inputs[pendingID])
+				require.Equal(t, 1, progress.Get("p", "m").UserRequests)
+				page, err := store.GetCanonicalMessagePage(t.Context(), current.ID, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, page.Messages, 4) // original pair, prewritten input, reply
+				require.Equal(t, pendingID, types.MessageID(page.Messages[2]))
+				require.Equal(t, "assistant", page.Messages[3].Role)
+			}
+			var wantEcho []string
+			if scenario == "auto_pending" || scenario == "preflight" {
+				wantEcho = []string{"continue"}
+			}
+			require.Equal(t, wantEcho, compactEchoUsers(t, bridge))
 			// Resume from SQLite without another automatic checkpoint.
 			session.RuntimeSession = persisted
 			session.setPromptMessages(persisted.GetMessages())
@@ -379,6 +417,7 @@ func TestSharedChatCodexCompactWire(t *testing.T) {
 			_, err = newAICLISharedChatExecutor().Execute(agent.WithTurnID(t.Context(), "turn-next"), session, "next question")
 			require.NoError(t, err)
 			checkTurn("turn-next")
+			require.Equal(t, wantEcho, compactEchoUsers(t, bridge))
 		})
 	}
 }

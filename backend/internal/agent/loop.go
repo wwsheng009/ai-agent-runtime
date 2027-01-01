@@ -2767,16 +2767,20 @@ func (loop *ReActLoop) resetSurfaceMismatchStreakOnSuccess(toolCalls []types.Too
 // durable actor turn identity. Trace IDs identify individual model/tool work;
 // they are not sufficient to reject delayed events after the next turn starts.
 func (loop *ReActLoop) emitRuntimeEvent(eventType, sessionID, toolName string, payload map[string]interface{}) {
+	loop.publishRuntimeEvent(events.Event{Type: eventType, SessionID: sessionID, ToolName: toolName, Payload: payload})
+}
+
+func (loop *ReActLoop) publishRuntimeEvent(event events.Event) {
 	if loop == nil || loop.agent == nil {
 		return
 	}
-	if payload == nil {
-		payload = make(map[string]interface{})
+	if event.Payload == nil {
+		event.Payload = make(map[string]interface{})
 	}
 	if turnID := strings.TrimSpace(loop.turnID); turnID != "" {
-		payload["turn_id"] = turnID
+		event.Payload["turn_id"] = turnID
 	}
-	loop.agent.emitRuntimeEvent(eventType, sessionID, toolName, payload)
+	loop.agent.publishRuntimeEvent(event)
 }
 
 func stepExceedsLimit(maxSteps int, step int) bool {
@@ -8095,15 +8099,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		loop.emitRuntimeEvent("session_compact_failed", sessionID, "", failed)
 		return nil, false, err
 	}
-	if session != nil {
-		result.PublishCommitted()
-	}
-	if result.MemoryRefresh != nil {
-		completedPayload["memory_refresh"] = result.MemoryRefresh
-		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
-	}
-	loop.emitRuntimeEvent("session_compact_completed", sessionID, "", completedPayload)
-	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
+	loop.publishInstalledCompaction(ctx, session, "session_compact_completed", sessionID, result, completedPayload)
 
 	return cloneMessageHistory(result.ReplacementHistory), true, nil
 }
@@ -8296,16 +8292,21 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		loop.emitRuntimeEvent(eventPrefix+".failed", sessionID, "", failed)
 		return nil, nil, false, err
 	}
+	loop.publishInstalledCompaction(ctx, session, eventPrefix+".completed", sessionID, result, completedPayload)
+	return cloneMessageHistory(result.ReplacementHistory), result.Usage, true, nil
+}
+
+func (loop *ReActLoop) publishInstalledCompaction(ctx context.Context, session HistorySession, kind, sessionID string, result *compactruntime.Result, payload map[string]any) {
+	event := events.Event{Type: kind, SessionID: sessionID, Payload: payload}
 	if session != nil {
-		result.PublishCommitted()
+		event.LocalUserEcho = result.PublishCommitted()
 	}
 	if result.MemoryRefresh != nil {
-		completedPayload["memory_refresh"] = result.MemoryRefresh
-		completedPayload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
+		payload["memory_refresh"] = result.MemoryRefresh
+		payload["memory_refresh_degraded"] = result.MemoryRefresh.Degraded
 	}
-	loop.emitRuntimeEvent(eventPrefix+".completed", sessionID, "", completedPayload)
-	loop.agent.dispatchPostCompactHook(ctx, completedPayload)
-	return cloneMessageHistory(result.ReplacementHistory), result.Usage, true, nil
+	loop.publishRuntimeEvent(event)
+	loop.agent.dispatchPostCompactHook(ctx, payload)
 }
 
 func activeTurnSemanticCompactionEligible(budget promptPreflightBudget, observedUsage *types.TokenUsage) bool {

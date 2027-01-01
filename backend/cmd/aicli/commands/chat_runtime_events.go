@@ -46,10 +46,11 @@ import (
 type chatRuntimeEventBridge struct {
 	session *ChatSession
 	// sceneTrimPolicy 是 T6 scene 层窗口化策略（默认 nil = 不裁剪，行为与引入前一致）。
-	sceneTrimPolicy  *bridgeSceneTrimPolicy
-	primarySessionMu sync.RWMutex
-	primarySessionID string
-	startOnce        sync.Once
+	sceneTrimPolicy   *bridgeSceneTrimPolicy
+	primarySessionMu  sync.RWMutex
+	primarySessionID  string
+	compactEchoWindow int // guarded by primarySessionMu, scoped to primarySessionID
+	startOnce         sync.Once
 	// shutdownOnce / stopCh / eventBusUnsubscribe 构成 bridge 的显式生命周期
 	// 终点。此前 worker goroutine（for range eventQueue）与 EventBus 全量订阅
 	// 只进不出：生产代码从不 close eventQueue、Subscribe
@@ -1186,7 +1187,7 @@ func (b *chatRuntimeEventBridge) start() {
 		b.startProcessor()
 		// 记录退订句柄：Shutdown 需要它把 bridge 从共享 EventBus 上摘下来，
 		// 否则废弃 bridge 的 Handle 会在每次 Publish 时被无谓调用（泄漏放大器）。
-		unsubscribe := b.session.LocalRuntimeHost.EventBus.SubscribeCancelable("", b.Handle)
+		unsubscribe := b.session.LocalRuntimeHost.EventBus.SubscribeLocalDisplay(b.primaryRuntimeSessionID, b.Handle)
 		b.eventBusMu.Lock()
 		b.eventBusUnsubscribe = unsubscribe
 		b.eventBusMu.Unlock()
@@ -3539,7 +3540,7 @@ func (b *chatRuntimeEventBridge) trailingUserCellRetryState(content string) (ret
 	}
 	for index := len(snapshot.Cells) - 1; index >= 0; index-- {
 		cell := snapshot.Cells[index]
-		if cell == nil || strings.TrimSpace(cell.Source) == "" {
+		if cell == nil || cell.IsUserEcho() || strings.TrimSpace(cell.Source) == "" {
 			continue
 		}
 		switch cell.Kind {
@@ -6488,6 +6489,8 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 	if b == nil || b.session == nil {
 		return
 	}
+	userEcho := event.LocalUserEcho
+	event.LocalUserEcho = nil
 	b.observePrimaryRunTurn(event)
 	// An auto-adopted run (sidecar-initiated turn that never went through a
 	// CLI BeginRun) closes itself on its own session_end once the event has
@@ -6519,7 +6522,7 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 	// (2026-10-11 incident: suppressed llm.request.* events left the status
 	// bar on the local estimate while the provider counted 261K/262K).
 	b.applyLLMRequestStatus(event)
-	b.applySessionCompactStatus(event)
+	compactWindow := b.applySessionCompactStatus(event)
 	// 网关 attention 的决议收口同理必须在 turn 归属闸门之前：resolved/answered
 	// 载荷不带 turn_id（approvalResolvedEventPayload），闸门会把 active-run 期间
 	// 的它们整批丢弃（豁免名单只有 requested/asked）——徽标就永远清不掉，直到
@@ -6684,6 +6687,11 @@ func (b *chatRuntimeEventBridge) handleEvent(event runtimeevents.Event) {
 	if rendered.Line != "" && shouldRenderInteractiveOutput(b.session) && b.shouldRenderTimelineEvent(rendered) {
 		b.emitTimelineEvent(rendered)
 		renderedSomething = true
+	}
+	// Only an accepted turn may project the committed window. The reducer
+	// mirrors the resulting Scene after this event, before the next tool.
+	if compactWindow > 0 && len(userEcho) > 0 && !payloadBoolValue(event.Payload, "manual") {
+		b.renderCompactUserEcho(event.SessionID, compactWindow, userEcho)
 	}
 	if response := b.asyncTeamAssistantResponse(event); response != "" && shouldRenderInteractiveOutput(b.session) {
 		b.renderResponse(response)
@@ -7592,20 +7600,63 @@ func (b *chatRuntimeEventBridge) applyLLMRequestStatus(event runtimeevents.Event
 	}
 }
 
-func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.Event) {
-	if b == nil || b.session == nil || !b.isPrimarySessionEvent(event) {
+// renderCompactUserEcho projects an already committed batch. Like other
+// ephemeral UI content it never enters the submission journal or transcript.
+// Only synchronous shared chat without a durable session can lack a window ID.
+func (b *chatRuntimeEventBridge) renderCompactUserEcho(sessionID string, window int, messages []string) {
+	if b == nil || b.renderEncoder == nil || len(messages) == 0 || !shouldRenderInteractiveOutput(b.session) {
 		return
+	}
+	// Restoring the actor snapshot can already have advanced past this event.
+	if window < chatRequestProgress(b.session).WindowID {
+		return
+	}
+	b.renderMu.Lock()
+	b.primarySessionMu.Lock()
+	if b.primarySessionID != sessionID || (window > 0 && window <= b.compactEchoWindow) {
+		b.primarySessionMu.Unlock()
+		b.renderMu.Unlock()
+		return
+	}
+	b.compactEchoWindow = max(b.compactEchoWindow, window)
+	b.primarySessionMu.Unlock()
+
+	for _, text := range messages {
+		b.applyChangeSet(b.renderEncoder.EchoUser(text))
+	}
+	b.renderMu.Unlock()
+
+	// The unified presenter owns the Scene. Legacy terminals need the same
+	// user blocks, but no draft clearing, retry suppression or Web submission.
+	if c := b.session.Interaction; c == nil || !c.UnifiedRendererEnabled() {
+		renderer := newAICLIReplayTranscriptRenderer(b.session)
+		for _, text := range messages {
+			renderer.RenderUser(text)
+		}
+	}
+}
+
+// Return the accepted window for display; accounting itself is session scoped
+// and must remain independent of turn ownership.
+func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.Event) int {
+	if b == nil || b.session == nil || !b.isPrimarySessionEvent(event) {
+		return 0
 	}
 	switch event.Type {
 	case "context.mid_turn_compact.completed", "context.pre_turn_compact.completed", runtimechat.EventSessionCompactCompleted:
 		if payloadBoolValue(event.Payload, "prompt_only") {
-			return
+			return 0
 		}
+		window := firstPositivePayloadInt(event.Payload, "window_id")
 		if _, ok := event.Payload["window_id"]; ok {
-			window := firstPositivePayloadInt(event.Payload, "window_id")
 			current := chatRequestProgress(b.session)
-			if window < current.WindowID || (window == current.WindowID && current.Revision > 0) {
-				return // Do not reset a newer request's provider usage anchor.
+			if window < current.WindowID {
+				return 0
+			}
+			if window == current.WindowID && current.Revision > 0 {
+				// Progress can arrive before the UI sees this commit. Keep the
+				// newer usage anchor but let the turn and echo gates decide display.
+				return window
 			}
 		}
 		contextTokens := firstPositivePayloadInt(event.Payload, "token_after", "context_prompt_tokens", "prompt_tokens_after")
@@ -7632,6 +7683,7 @@ func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.E
 		} else if b.session.Interaction != nil {
 			b.session.Interaction.RefreshStatus("")
 		}
+		return window
 	case runtimechat.EventSessionCompactStarted, runtimechat.EventSessionCompactSkipped, runtimechat.EventSessionCompactFailed:
 		windowTokens := firstPositivePayloadInt(event.Payload, "max_context_tokens", "context_window_tokens")
 		if windowTokens > 0 && b.session.ContextWindowTokenCount != windowTokens {
@@ -7641,6 +7693,7 @@ func (b *chatRuntimeEventBridge) applySessionCompactStatus(event runtimeevents.E
 			}
 		}
 	}
+	return 0
 }
 
 func (b *chatRuntimeEventBridge) approvalRequestForEvent(event runtimeevents.Event) *runtimechat.ApprovalRequest {
@@ -9765,6 +9818,9 @@ func (b *chatRuntimeEventBridge) setPrimarySessionID(sessionID string) {
 	b.primarySessionMu.Lock()
 	previous := b.primarySessionID
 	b.primarySessionID = strings.TrimSpace(sessionID)
+	if previous != b.primarySessionID {
+		b.compactEchoWindow = 0
+	}
 	if previous != b.primarySessionID && b.session != nil && b.session.TitleNotifier != nil {
 		b.session.TitleNotifier.setMailboxWaiting("", false)
 	}

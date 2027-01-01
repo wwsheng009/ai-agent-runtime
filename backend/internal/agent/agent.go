@@ -576,21 +576,14 @@ func (a *Agent) SetEventBus(bus *runtimeevents.Bus) {
 }
 
 func (a *Agent) emitRuntimeEvent(eventType, sessionID, toolName string, payload map[string]interface{}) {
-	traceID := ""
-	if payload != nil {
-		if value, ok := payload["trace_id"].(string); ok {
-			traceID = value
-		}
-	}
+	a.publishRuntimeEvent(runtimeevents.Event{Type: eventType, SessionID: sessionID, ToolName: toolName, Payload: payload})
+}
+
+func (a *Agent) publishRuntimeEvent(event runtimeevents.Event) {
 	if bus := a.GetEventBus(); bus != nil {
-		bus.Publish(runtimeevents.Event{
-			Type:      eventType,
-			TraceID:   traceID,
-			AgentName: a.config.Name,
-			SessionID: sessionID,
-			ToolName:  toolName,
-			Payload:   payload,
-		})
+		event.TraceID, _ = event.Payload["trace_id"].(string)
+		event.AgentName = a.config.Name
+		bus.Publish(event)
 	}
 }
 

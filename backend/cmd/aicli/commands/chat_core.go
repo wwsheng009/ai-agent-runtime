@@ -122,8 +122,9 @@ type sharedChatExecuteOptions struct {
 }
 
 type sharedChatAutoCompactReport struct {
-	Result *compactruntime.Result
-	Status compactruntime.Status
+	Result   *compactruntime.Result
+	Status   compactruntime.Status
+	userEcho []string // populated only after the staged replacement commits
 }
 
 type sharedChatPromptBudget struct {
@@ -588,7 +589,9 @@ func commitSharedChatCompaction(ctx context.Context, session *ChatSession, repor
 		}
 	}
 	candidate, _ := chatRuntimeSessionRead(session, func(live *runtimechat.Session) *runtimechat.Session {
-		next := live.CloneWithoutHistory()
+		// ApplyCompactResult snapshots the old window for pending-input
+		// validation. It replaces the slice without editing the source rows.
+		next := live.CloneForMetadataUpdate()
 		next.ApplyCompactTitleLineage(live.ID, live.CompactRootTitleCandidate())
 		return next
 	})
@@ -613,7 +616,7 @@ func commitSharedChatCompaction(ctx context.Context, session *ChatSession, repor
 			runtime.Responses.CloseThread(report.Result.PreviousThreadID)
 		}
 	}
-	report.Result.PublishCommitted()
+	report.userEcho = report.Result.PublishCommitted()
 	session.clearResumeHistory()
 	session.StatusMessageCount = countChatStatusMessages(session.Messages)
 	applyChatCompactContextUsage(session, report.Result, report.Status, true)
@@ -911,6 +914,18 @@ func emitSharedChatAutoCompactEvent(renderer *aicliEventRenderer, report *shared
 		return
 	}
 	renderer.Handle(event)
+	if err == nil && len(report.userEcho) > 0 && shouldRenderInteractiveOutput(renderer.session) {
+		messages := report.userEcho
+		report.userEcho = nil
+		s := renderer.session
+		b := s.RuntimeEventBridge
+		if b == nil {
+			b = ensureChatRuntimeEventBridge(s)
+		}
+		b.renderCompactUserEcho(currentRuntimeSessionID(s), chatRequestProgress(s).WindowID, messages)
+		// Shared chat runs outside the runtime-event reducer.
+		b.sessionInteractionSnapshot()
+	}
 }
 
 func sharedChatAutoCompactChatEvent(report *sharedChatAutoCompactReport, err error) (runtimechatcore.ChatEvent, bool) {

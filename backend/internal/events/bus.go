@@ -16,6 +16,9 @@ type Event struct {
 	ToolName  string                 `json:"tool_name,omitempty"`
 	Payload   map[string]interface{} `json:"payload,omitempty"`
 	Timestamp time.Time              `json:"timestamp"`
+	// LocalUserEcho is an immutable, live-only display attachment. It must
+	// never be retained, serialized, or forwarded to ordinary subscribers.
+	LocalUserEcho []string `json:"-"`
 }
 
 // Handler 处理一条 runtime event。
@@ -232,8 +235,9 @@ type Bus struct {
 }
 
 type subscription struct {
-	id       int64
-	dispatch func(Event)
+	id             int64
+	dispatch       func(Event)
+	displaySession func() string
 }
 
 // NewBus 创建一个新的 runtime event bus。
@@ -278,14 +282,28 @@ func (b *Bus) SubscribeCancelable(eventType string, handler Handler) Unsubscribe
 	return unsubscribe
 }
 
+// SubscribeLocalDisplay keeps display attachments ordered with the events
+// they belong to. Only the current session's UI may receive the extra text.
+func (b *Bus) SubscribeLocalDisplay(sessionID func() string, handler Handler) Unsubscribe {
+	if b == nil || handler == nil || sessionID == nil {
+		return func() {}
+	}
+	_, unsubscribe := b.addSubscription("", subscription{dispatch: handler, displaySession: sessionID})
+	return unsubscribe
+}
+
 // subscribeDispatch registers a raw dispatch function and returns its id and
 // unsubscribe handle. SubscribeAsync uses it to install a queueing dispatcher;
 // SubscribeCancelable wraps a plain Handler.
 func (b *Bus) subscribeDispatch(eventType string, dispatch func(Event)) (int64, Unsubscribe) {
+	return b.addSubscription(eventType, subscription{dispatch: dispatch})
+}
+
+func (b *Bus) addSubscription(eventType string, item subscription) (int64, Unsubscribe) {
 	b.mu.Lock()
 	b.nextID++
 	id := b.nextID
-	item := subscription{id: id, dispatch: dispatch}
+	item.id = id
 	if eventType == "" {
 		b.all = appendSubscription(b.all, item)
 	} else {
@@ -328,6 +346,8 @@ func (b *Bus) Publish(event Event) {
 		event.Timestamp = time.Now().UTC()
 	}
 
+	echo := event.LocalUserEcho
+	event.LocalUserEcho = nil
 	// retention/byteLimit 仅构造期写入，锁外读取安全。
 	var slot retainedSlot
 	if b.retention > 0 && !IsPersistStreamDeltaEventType(event.Type) {
@@ -345,6 +365,12 @@ func (b *Bus) Publish(event Event) {
 	b.mu.Unlock()
 
 	for _, sub := range all {
+		if len(echo) > 0 && sub.displaySession != nil && event.SessionID != "" && sub.displaySession() == event.SessionID {
+			display := event
+			display.LocalUserEcho = echo
+			sub.dispatch(display)
+			continue
+		}
 		sub.dispatch(event)
 	}
 	for _, sub := range typed {

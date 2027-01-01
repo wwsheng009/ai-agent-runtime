@@ -131,6 +131,102 @@ func TestCompactSessionNativeFrozenContextOnWire(t *testing.T) {
 	}
 }
 
+func TestCompactPendingTailWithUserInputs(t *testing.T) {
+	for _, strategy := range []string{agentconfig.CompactSessionNew, agentconfig.CompactSessionCodex} {
+		t.Run(strategy, func(t *testing.T) {
+			runtime, provider, req := customHandoffFixture(t)
+			card := provider.capabilities["m"]
+			card.CompactSessionStrategy = strategy
+			provider.capabilities["m"] = card
+			req.Mode, req.Force = ModeSummary, true
+			batch := types.NewAssistantMessage("reading")
+			batch.ToolCalls = []types.ToolCall{{ID: "list", Name: "job_list"}, {ID: "read", Name: "job_output"}}
+			req.History = []types.Message{
+				*types.NewUserMessage("old"), *types.NewAssistantMessage("done"),
+				*types.NewUserMessage("steer before"), *types.NewAssistantMessage("prior reply"),
+				*batch, *types.NewToolMessage("list", "listed"), *types.NewToolMessage("read", "unsent page"),
+				*types.NewUserMessage("steer after"),
+			}
+			types.EnsureHistoryMessageIdentities(req.History)
+			req.Inputs = historyguard.InputConsumption{types.MessageID(req.History[2]): false, types.MessageID(req.History[7]): false}
+			req.PendingTailID = types.MessageID(req.History[4])
+			protectedID := compactOperationID(req)
+			result, status, err := runtime.MaybeCompact(t.Context(), req)
+			require.NoError(t, err)
+			require.NotNil(t, result, status.Reason)
+			require.Equal(t, []string{"steer before", "steer after"}, result.PublishCommitted())
+			for _, row := range provider.lastRequest.Messages {
+				require.NotContains(t, row.Content, "steer")
+				require.NotContains(t, row.Content, "unsent page")
+				require.Empty(t, row.ToolCalls)
+			}
+			rows := result.ReplacementHistory
+			// The first pending input precedes the protected tool batch and
+			// must survive independently of the tail and any display echo.
+			require.GreaterOrEqual(t, len(rows), 5)
+			require.Contains(t, rows[:len(rows)-4], req.History[2])
+			require.Equal(t, req.History[4:], rows[len(rows)-4:])
+			refs, err := historyguard.IndexToolExchanges(rows)
+			require.NoError(t, err)
+			require.Len(t, refs, 2)
+			req.PendingTailID = ""
+			require.NotEqual(t, protectedID, compactOperationID(req))
+		})
+	}
+}
+
+func TestCompactPendingTailBoundaries(t *testing.T) {
+	for _, scenario := range []string{"no_inputs", "empty_ledger", "missing", "duplicate", "split", "orphan", "over_budget"} {
+		t.Run(scenario, func(t *testing.T) {
+			runtime, provider, req := customHandoffFixture(t)
+			card := provider.capabilities["m"]
+			card.CompactSessionStrategy = agentconfig.CompactSessionNew
+			provider.capabilities["m"] = card
+			req.Mode, req.Force, req.PendingInput = ModeSummary, true, false
+			call := types.NewAssistantMessage("")
+			call.ToolCalls = []types.ToolCall{{ID: "read", Name: "job_output"}}
+			req.History = []types.Message{
+				*types.NewUserMessage("old"), *types.NewAssistantMessage("done"),
+				*call, *types.NewToolMessage("read", "unsent page"),
+			}
+			types.EnsureHistoryMessageIdentities(req.History)
+			req.PendingTailID = types.MessageID(req.History[2])
+			switch scenario {
+			case "empty_ledger":
+				req.Inputs = historyguard.InputConsumption{}
+			case "missing":
+				req.PendingTailID = "not in this projection"
+			case "duplicate":
+				req.History[1].Metadata.Set(types.MetadataKeyMessageID, req.PendingTailID)
+			case "split":
+				req.PendingTailID = types.MessageID(req.History[3])
+			case "orphan":
+				req.History = append(req.History, *types.NewToolMessage("unmatched", "must not disappear"))
+			case "over_budget":
+				req.ReplacementTokenLimit = 1
+			}
+			result, status, err := runtime.MaybeCompact(t.Context(), req)
+			switch scenario {
+			case "no_inputs", "empty_ledger":
+				require.NoError(t, err)
+				require.NotNil(t, result, status.Reason)
+				require.Empty(t, result.PublishCommitted())
+				require.Len(t, result.ReplacementHistory, 3)
+				require.Equal(t, req.History[2:], result.ReplacementHistory[1:])
+				return
+			case "over_budget":
+				require.NoError(t, err)
+				require.Equal(t, "pending_input_exceeds_budget", status.Reason)
+			default:
+				require.Error(t, err)
+				require.Equal(t, "invalid_pending_tail", status.Reason)
+			}
+			require.Nil(t, result)
+			require.Nil(t, provider.lastRequest)
+		})
+	}
+}
+
 func TestCompactSessionFreshOnlyReplaysPendingInputs(t *testing.T) {
 	for _, mode := range []string{ModeSummary, ModeDeterministic, ModeCustom} {
 		t.Run(mode, func(t *testing.T) {

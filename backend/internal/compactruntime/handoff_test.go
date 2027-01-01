@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextmgr"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -271,6 +272,7 @@ func TestCustomHandoffThresholdAndPendingInput(t *testing.T) {
 	require.Equal(t, "pending input", replacement[2].Content)
 	name := replacement[1].Metadata.GetString("handoff_file", "")
 	require.Equal(t, "Read "+name, replacement[1].Content)
+	require.Equal(t, []string{"Read " + name, "pending input"}, result.PublishCommitted())
 	require.Regexp(t, handoffFilename, name)
 	require.Contains(t, provider.lastRequest.Tools[0].Description, name)
 	require.True(t, types.IsCompactionMessage(replacement[1]))
@@ -281,5 +283,37 @@ func TestCustomHandoffThresholdAndPendingInput(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, second)
 	require.NotEqual(t, second.ReplacementHistory[1].Content, replacement[1].Content)
+	require.Equal(t, []string{second.ReplacementHistory[1].Content}, second.PublishCommitted())
 	require.Equal(t, replacement[1].Metadata[llm.HandoffThreadKey], provider.lastRequest.Session.ThreadID)
+}
+
+func TestCompactEchoUsesPendingIdentities(t *testing.T) {
+	for _, strategy := range []string{agentconfig.CompactSessionCodex, agentconfig.CompactSessionNew} {
+		t.Run(strategy, func(t *testing.T) {
+			runtime, provider, req := customHandoffFixture(t)
+			spec := provider.capabilities["m"]
+			spec.CompactSessionStrategy = strategy
+			spec.AutoCompactPrompt = "record {{file}}"
+			spec.AutoCompactResumePrompt = "任意指令\n保留换行"
+			provider.capabilities["m"] = spec
+			user := func(id, text string) types.Message {
+				m := types.NewUserMessage(text)
+				m.Metadata[types.MetadataKeyMessageID] = id
+				return *m
+			}
+			reminder := user("reminder", "not a submission")
+			reminder.Metadata["system_reminder"] = true
+			req.History = append(req.History, user("past", "继续"), user("a", "继续"),
+				reminder, user("known", "already handled"), user("b", "继续"))
+			req.Inputs = historyguard.InputConsumption{"past": true, "a": false, "known": true, "b": false}
+			result, _, err := runtime.MaybeCompact(t.Context(), req)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			want := []string{spec.AutoCompactResumePrompt, "继续", "继续"}
+			echo := result.PublishCommitted()
+			require.Equal(t, want, echo)
+			echo[0] = "changed by receiver"
+			require.Equal(t, want, result.PublishCommitted())
+		})
+	}
 }

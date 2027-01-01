@@ -1,9 +1,64 @@
 package events
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestBusLocalDisplayEchoIsSessionScopedAndEphemeral(t *testing.T) {
+	bus := NewBusWithRetention(8)
+	const kind = "session_compact_completed"
+	event := Event{Type: kind, SessionID: "one", LocalUserEcho: []string{"private instruction", "pending input"}}
+	public := 0
+	checkPublic := func(e Event) {
+		public++
+		if e.LocalUserEcho != nil {
+			t.Fatal("display text reached a public event")
+		}
+	}
+	bus.Subscribe("", checkPublic)
+	bus.Subscribe(kind, checkPublic)
+	bus.SubscribeLocalDisplay(func() string { return "other" }, checkPublic)
+	active := "one"
+	var received []Event
+	stop := bus.SubscribeLocalDisplay(func() string { return active }, func(e Event) {
+		received = append(received, e)
+	})
+	bus.Publish(event)
+	active = "two"
+	bus.Publish(event)
+	active = ""
+	bus.Publish(Event{Type: kind, LocalUserEcho: event.LocalUserEcho})
+	stop()
+	active = "one"
+	bus.Publish(event)
+	if len(received) != 3 || !slices.Equal(received[0].LocalUserEcho, event.LocalUserEcho) ||
+		received[1].LocalUserEcho != nil || received[2].LocalUserEcho != nil {
+		t.Fatal("only the matching live display should receive the ordered batch")
+	}
+	if public != 12 {
+		t.Fatalf("ordinary event delivery changed: got %d, want 12", public)
+	}
+	recent := bus.Recent(8)
+	if len(recent) != 4 {
+		t.Fatalf("retained %d events, want 4", len(recent))
+	}
+	for _, e := range recent {
+		checkPublic(e)
+	}
+	raw, err := json.Marshal(received[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range event.LocalUserEcho {
+		if strings.Contains(string(raw), text) {
+			t.Fatal("display text entered JSON")
+		}
+	}
+}
 
 func TestBus_SubscribeAndPublish(t *testing.T) {
 	bus := NewBus()

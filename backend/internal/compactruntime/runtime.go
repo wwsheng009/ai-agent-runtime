@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,8 +69,12 @@ type Request struct {
 	History        []types.Message
 	// Inputs identifies pending rows, including resumed prompts before tools.
 	// PendingInput is the suffix fallback for callers without a ledger.
-	Inputs             historyguard.InputConsumption `json:"-"`
-	PendingInput       bool
+	Inputs       historyguard.InputConsumption `json:"-"`
+	PendingInput bool
+	// PendingTailID starts an unsent runtime suffix (instruction or whole
+	// tool batch). Preserve it even on a fresh thread, without treating it
+	// as a user submission or including it in the summary.
+	PendingTailID      string `json:"-"`
 	KeepRecentMessages int
 	// ReplacementTokenLimit optionally fits the summary and recent replay to a
 	// concrete message budget, such as prompt budget minus tool schema tokens.
@@ -142,6 +147,7 @@ type Result struct {
 	CompactSessionStrategy string
 	OperationID            string
 	saveHandoff            func() error
+	userEcho               []string // new user instructions, then protected submissions; never the retained tail
 	// RefreshIntent travels with the replacement, never in the prompt. Only a
 	// durable refresher can supply the destination of an outbox entry.
 	RefreshIntent      *contextmgr.MemoryRefreshRequest   `json:"-"`
@@ -169,11 +175,16 @@ type Result struct {
 
 // PublishCommitted runs only after the owner has installed the new window.
 // Discarding a candidate (including prompt-only recovery) has no ledger or
-// memory effects. Repeated delivery of the same receipt is harmless.
-func (r *Result) PublishCommitted() {
-	if r != nil && r.afterCommit != nil {
+// memory effects. Return an owned display snapshot here, not in Status or
+// event payloads: the next request may consume the inputs before UI delivery.
+func (r *Result) PublishCommitted() []string {
+	if r == nil {
+		return nil
+	}
+	if r.afterCommit != nil {
 		r.afterCommit()
 	}
+	return slices.Clone(r.userEcho)
 }
 
 // Status captures skip/failure context for observability.
@@ -352,21 +363,32 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	req.Phase = status.Phase
 	ceiling := req.ReplacementTokenLimit
 	source := req.History
-	start, err := req.Inputs.PendingStart(source)
+	inputStart, err := req.Inputs.PendingStart(source)
 	if err != nil {
 		status.Reason = "invalid_pending_input"
 		return nil, status, err
 	}
-	if req.Inputs == nil && req.PendingInput {
-		start = pendingBatchStart(source)
+	legacyPending := req.Inputs == nil && req.PendingInput
+	if legacyPending {
+		inputStart = pendingBatchStart(source)
 	}
-	req.PendingInput = start < len(source)
+	tail, err := historyguard.PendingTailStart(source, req.PendingTailID)
+	if err != nil {
+		status.Reason = "invalid_pending_tail"
+		return nil, status, err
+	}
+	pendingUser := func(row types.Message) bool {
+		if legacyPending {
+			return types.ConversationRole(row) == "user"
+		}
+		return req.Inputs.Pending(row)
+	}
 	var pending []types.Message
-	if req.PendingInput {
+	if start := min(inputStart, tail); start < len(source) {
 		req.History = source[:start:start]
 		if limit.SessionStrategy == agentconfig.CompactSessionNew {
-			for _, row := range source[start:] {
-				if req.Inputs.Pending(row) || req.Inputs == nil && types.ConversationRole(row) == "user" {
+			for i, row := range source[start:] {
+				if start+i >= tail || pendingUser(row) {
 					pending = append(pending, *row.Clone())
 				} else {
 					req.History = append(req.History, row)
@@ -434,6 +456,13 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	}
 	if len(pending) > 0 {
 		result.ReplacementHistory = append(result.ReplacementHistory, pending...)
+		// A protected suffix can also contain reminders, tool exchanges and
+		// already consumed users. Only echo the admitted rows, in wire order.
+		for _, row := range source[inputStart:] {
+			if pendingUser(row) && strings.TrimSpace(row.Content) != "" {
+				result.userEcho = append(result.userEcho, row.Content)
+			}
+		}
 		result.TokenBefore = status.TokenBefore
 		result.TokenAfter = counter(result.ReplacementHistory)
 	}
@@ -524,6 +553,7 @@ func compactOperationID(req Request) string {
 		Mode           string
 		PromptCacheKey string
 		KeepRecent     int
+		PendingTailID  string `json:",omitempty"`
 		History        []types.Message
 		Tools          []types.ToolDefinition
 		OmitTools      bool `json:",omitempty"`
@@ -537,6 +567,7 @@ func compactOperationID(req Request) string {
 		Mode:           strings.TrimSpace(req.Mode),
 		PromptCacheKey: strings.TrimSpace(req.PromptCacheKey),
 		KeepRecent:     req.KeepRecentMessages,
+		PendingTailID:  req.PendingTailID,
 		History:        req.History,
 		Tools:          req.Tools,
 		OmitTools:      req.OmitTools,

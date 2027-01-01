@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/events"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimehooks "github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
@@ -234,6 +235,14 @@ func checkHandoffSession(t *testing.T, target string) {
 		worker.SetToolExecutionPolicy(memoryTemplatePolicy(t, "minimal"))
 	}
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
+	var echoes []string
+	defer worker.GetEventBus().SubscribeLocalDisplay(session.SessionID, func(e events.Event) {
+		if len(e.LocalUserEcho) > 0 {
+			require.Equal(t, "context.mid_turn_compact.completed", e.Type)
+			require.Equal(t, "investigate", e.Payload["turn_id"])
+			echoes = append(echoes, e.LocalUserEcho...)
+		}
+	})()
 	progress := historyguard.RequestProgress{SessionID: session.SessionID()}
 	session.SetContext(historyguard.RequestProgressKey, progress.With(historyguard.RequestCount{Provider: "p", Model: "m", Count: 1}))
 	for _, turn := range turns {
@@ -275,7 +284,9 @@ func checkHandoffSession(t *testing.T, target string) {
 	require.NoError(t, err)
 	require.Equal(t, "verified milestone", string(data))
 	require.Contains(t, string(write.Input), strings.ReplaceAll(prompt, "{{file}}", name))
-	require.Contains(t, string(resume.Input), strings.ReplaceAll(nextPrompt, "{{file}}", name))
+	instruction := strings.ReplaceAll(nextPrompt, "{{file}}", name)
+	require.Equal(t, []string{instruction}, echoes)
+	require.Equal(t, 1, strings.Count(string(resume.Input), instruction))
 	require.NotContains(t, string(resume.Input), "verified milestone")
 	require.NotContains(t, string(resume.Input), "log evidence")
 }

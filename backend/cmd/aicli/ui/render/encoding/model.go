@@ -49,6 +49,7 @@ type ItemKind string
 
 const (
 	KindUser       ItemKind = "user"       // 用户消息
+	KindUserEcho   ItemKind = "user_echo"  // 显示副本，不参与真实输入的历史对齐
 	KindAssistant  ItemKind = "assistant"  // assistant 流式消息
 	KindReasoning  ItemKind = "reasoning"  // reasoning 块
 	KindSupplement ItemKind = "supplement" // 无 runtime 事件的本地补充

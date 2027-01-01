@@ -257,13 +257,23 @@ func (e *EventEncoder) Encode(ev runtimeevents.Event) *ChangeSet {
 // （StatusCompleted，append 即终态提交，INV-SCENE-04），与切片 7 parity
 // 基线（手工构造的 KindUser completed item）一致。
 func (e *EventEncoder) SubmitUserInput(text string) *ChangeSet {
+	return e.userBlock(KindUser, text)
+}
+
+// EchoUser shares the submitted block's presentation but cannot satisfy a
+// canonical user row during history reconciliation.
+func (e *EventEncoder) EchoUser(text string) *ChangeSet {
+	return e.userBlock(KindUserEcho, text)
+}
+
+func (e *EventEncoder) userBlock(kind ItemKind, text string) *ChangeSet {
 	if e == nil {
 		return nil
 	}
 	e.clock++
 	e.stats.EncodeCount++
 	cs := &ChangeSet{}
-	it := e.appendItem(KindUser, "", text)
+	it := e.appendItem(kind, "", text)
 	it.Status = StatusCompleted
 	e.change(cs, OpAppend, it)
 	if e.model.Tail == nil {

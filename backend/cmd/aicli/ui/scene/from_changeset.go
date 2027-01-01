@@ -553,16 +553,22 @@ func presentationFromEncoding(source encoding.Presentation) TranscriptPresentati
 	return presentation
 }
 
+// IsUserEcho identifies read-only copies even when the visible text is
+// identical to a new submission.
+func (c *TranscriptCell) IsUserEcho() bool {
+	return c != nil && c.Kind == KindUser && c.Provenance == "changeset:"+string(encoding.KindUserEcho)
+}
+
 // cellKind 把 ItemKind 映射为 Scene CellKind（render-model-spec §5 表格）。
 //
-//	KindUser → KindUser；KindAssistant → KindAssistant；KindReasoning → KindReasoning
+//	KindUser/KindUserEcho → KindUser；KindAssistant → KindAssistant；KindReasoning → KindReasoning
 //	KindToolCall/KindToolOutput → KindToolChain；KindCommand → KindCommand
 //	KindSystem → KindSystem；KindPriorityPrompt → KindSupplement；KindUserInteraction → KindCommand
 //	（/debug、/model 输出按 command cell 呈现，与既有 /debug display 实现一致）
 //	未知 → KindDiagnostic（降级，内容保持可见，记 FallbackCount）
 func (m *ChangeSetMapper) cellKind(it *encoding.Item) CellKind {
 	switch it.Kind {
-	case encoding.KindUser:
+	case encoding.KindUser, encoding.KindUserEcho:
 		return KindUser
 	case encoding.KindAssistant:
 		return KindAssistant

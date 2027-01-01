@@ -11,6 +11,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextledger"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/prompt"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
@@ -24,6 +25,7 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 		roundLimit int
 		trigger    string
 		workspace  string
+		pending    bool
 	}{
 		{name: "anchored", observed: limit - 1},
 		{name: "prefix anchored", workspace: "workspace rules", observed: limit - 1},
@@ -31,6 +33,9 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 		{name: "prefix over", workspace: strings.Repeat("workspace rules\n", 900), trigger: "context_limit"},
 		{name: "legacy", observed: limit},
 		{name: "over", observed: limit + 1, trigger: "context_limit"},
+		{name: "pending", observed: limit + 1, trigger: "context_limit", pending: true},
+		{name: "pending recovery", trigger: "prompt_preflight_recovery", pending: true},
+		{name: "pending manual", trigger: "manual", pending: true},
 		{name: "round", roundLimit: 1, trigger: "round_limit"},
 		{name: "round below", roundLimit: 3},
 		{name: "round with prefix", roundLimit: 3, workspace: "workspace rules", trigger: "round_limit"},
@@ -55,6 +60,13 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 			session := NewSession("pre-turn")
 			session.AddMessage(*types.NewUserMessage("Investigate the log."))
 			session.AddMessage(*types.NewAssistantMessage(strings.Repeat("long log line\n", 400)))
+			if tc.pending {
+				ctx = agent.WithTurnID(ctx, "turn")
+				pending := types.NewUserMessage("继续")
+				pending.Metadata[types.MetadataKeyMessageID] = "input"
+				session.AddMessage(*pending)
+				session.SetContext(historyguard.RequestProgressKey, session.RequestProgress().AdmitInputs(*pending))
+			}
 			history := session.GetMessages()
 			var prefix prompt.SessionUserContext
 			if tc.workspace != "" {
@@ -82,6 +94,14 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 				})
 			}
 			var events []runtimeevents.Event
+			var echoes []string
+			actor.eventBus.SubscribeLocalDisplay(func() string { return session.ID }, func(e runtimeevents.Event) {
+				if len(e.LocalUserEcho) != 0 {
+					require.Equal(t, EventSessionCompactCompleted, e.Type)
+					require.Equal(t, "turn", e.Payload["turn_id"])
+					echoes = append(echoes, e.LocalUserEcho...)
+				}
+			})
 			for _, kind := range []string{EventSessionCompactStarted, EventSessionCompactCompleted, EventSessionCompactSkipped, EventSessionCompactFailed} {
 				actor.eventBus.Subscribe(kind, func(e runtimeevents.Event) { events = append(events, e) })
 			}
@@ -94,6 +114,11 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 				err = actor.maybeAutoCompactSession(ctx, session, "turn", nil, false)
 			}
 			require.NoError(t, err)
+			if tc.pending && tc.trigger != "manual" {
+				require.Equal(t, []string{"继续"}, echoes)
+			} else {
+				require.Empty(t, echoes)
+			}
 			if tc.trigger == "" {
 				require.Len(t, events, 1)
 				require.Equal(t, EventSessionCompactSkipped, events[0].Type)
@@ -107,6 +132,7 @@ func TestSessionActorPreTurnCompactTriggers(t *testing.T) {
 				require.Equal(t, rt.CountMessagesTokens(replacement), events[1].Payload["token_after"])
 				require.LessOrEqual(t, rt.CountMessagesTokens(prefix.Inject(replacement))+schema, budget)
 				for _, e := range events {
+					require.Empty(t, e.LocalUserEcho)
 					require.Equal(t, compactruntime.PhasePreTurn, e.Payload["phase"])
 					require.Equal(t, tc.trigger, e.Payload["trigger_reason"])
 					require.Equal(t, tc.trigger == "manual", e.Payload["manual"] == true)
