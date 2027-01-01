@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
@@ -138,6 +139,7 @@ type sharedChatPromptBudget struct {
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
 	ModelCapabilityAutoCompactRoundLimit int
+	SessionPolicy                        agentconfig.SessionPolicy
 	ModelCapabilityAutoCompactRoundMode  string
 }
 
@@ -247,6 +249,9 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 	}
 
 	renderer := newAICLIEventRenderer(session)
+	if host := session.LocalRuntimeHost; host != nil {
+		ctx = runtimechat.WithBudgetOwner(ctx, host.SessionStore, chatRequestProgress(session).SessionID)
+	}
 	var currentScope aicliLogScope
 	scopePrompt := prompt
 	provider := &aicliProviderTurnExecutor{
@@ -269,7 +274,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		if compactedHistory, compactReport, compactErr := autoCompactSharedChatHistory(ctx, session, history); compactErr != nil {
 			emitSharedChatAutoCompactEvent(renderer, compactReport, compactErr)
 			writeSessionDebugInfo(session, formatSharedChatAutoCompactDebug(compactReport, compactErr), true)
-			if ctx.Err() != nil || errors.Is(compactErr, context.Canceled) || runtimellm.IsHistoryRejection(compactErr) {
+			if ctx.Err() != nil || errors.Is(compactErr, context.Canceled) || runtimellm.IsHistoryRejection(compactErr) || runtimellm.IsBudgetBlocked(compactErr) {
 				return "", compactErr
 			}
 		} else {
@@ -318,7 +323,7 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		}
 	}
 	var historyCompactor runtimechatcore.HistoryCompactor
-	if !isGoalContinuation || promptBudget.ModelCapabilityAutoCompactRoundLimit > 0 {
+	if !isGoalContinuation || promptBudget.ModelCapabilityAutoCompactRoundLimit > 0 || promptBudget.SessionPolicy.HasHardLimit() || promptBudget.SessionPolicy.AutoCompactMessageLimit != nil {
 		historyCompactor = buildSharedChatPromptPreflightCompactor(session, renderer)
 	}
 	toolLoopMetadata := buildToolLoopRequestMetadataFromExposureReport(exposureReport)
@@ -355,6 +360,8 @@ func (e *aicliSharedChatExecutor) execute(ctx context.Context, session *ChatSess
 		ModelCapabilityAutoCompactTokenLimit: promptBudget.ModelCapabilityAutoCompactTokenLimit,
 		ModelCapabilityAutoCompactRoundLimit: promptBudget.ModelCapabilityAutoCompactRoundLimit,
 		ModelCapabilityAutoCompactRoundMode:  promptBudget.ModelCapabilityAutoCompactRoundMode,
+		SessionPolicy:                        promptBudget.SessionPolicy,
+		AutomaticContinuation:                isGoalContinuation,
 		RequestProgress:                      chatRequestProgress(session),
 		OnRequestProgress: func(progress historyguard.RequestProgress) {
 			saveChatRequestProgress(session, progress)
@@ -433,6 +440,22 @@ func resolveSharedChatActiveTurnPromptBudget(session *ChatSession) int {
 	return resolveSharedChatPromptBudget(session).ActiveTurnMaxTokens
 }
 
+// The CLI stores the mapped wire model in Model. Recover the requested card
+// only for the active mapping, never from a stale or fallback route.
+func chatCapabilityModel(session *ChatSession) string {
+	model := strings.TrimSpace(session.Model)
+	requested := strings.TrimSpace(session.RequestedModel)
+	if requested != "" && requested != model && !session.FallbackUsed &&
+		(session.RequestedProvider == "" || strings.EqualFold(session.RequestedProvider, session.ProviderName)) &&
+		strings.TrimSpace(session.Provider.ModelMappings[requested]) == model && model != "" {
+		name, _, ok := runtimellm.ResolveMappedModelCapability(requested, session.Provider.ModelMappings, chatSessionModelCapabilities(session))
+		if ok {
+			return name
+		}
+	}
+	return model
+}
+
 func resolveSharedChatPromptBudget(session *ChatSession) sharedChatPromptBudget {
 	budget := sharedChatPromptBudget{}
 	if session == nil {
@@ -443,11 +466,12 @@ func resolveSharedChatPromptBudget(session *ChatSession) sharedChatPromptBudget 
 		budget.ResolvedProvider = strings.TrimSpace(session.Provider.Protocol)
 	}
 	budget.ResolvedModel = strings.TrimSpace(session.Model)
-	capability, ok := runtimellm.ResolveModelCapabilitySpec(session.Model, session.Provider.ModelCapabilities)
+	capability, ok := runtimellm.ResolveModelCapabilitySpec(chatCapabilityModel(session), chatSessionModelCapabilities(session))
 	if ok {
 		budget.ModelCapabilityMaxContextTokens = capability.MaxContextTokens
 		budget.ModelCapabilityAutoCompactTokenLimit = capability.AutoCompactTokenLimit
 		budget.ModelCapabilityAutoCompactRoundLimit = capability.AutoCompactRoundLimit
+		budget.SessionPolicy = capability.SessionPolicy
 		budget.ModelCapabilityAutoCompactRoundMode = capability.AutoCompactRoundMode
 		if capability.AutoCompactTokenLimit > 0 {
 			budget.ActiveTurnMaxTokens = capability.AutoCompactTokenLimit
@@ -532,6 +556,8 @@ func maybeAutoCompactSharedChatHistory(ctx context.Context, session *ChatSession
 
 	identity := sharedRequestSession(ctx, session)
 	sessionID := identity.ThreadID
+	budget := resolveSharedChatPromptBudget(session)
+	ctx = historyguard.WithBudgetRequest(ctx, runtimellm.BudgetFor(chatRequestProgress(session), budget.ResolvedProvider, budget.SessionPolicy, history))
 	result, status, err := compactruntime.New(llmRuntime, nil).MaybeCompact(ctx, compactruntime.Request{
 		HandoffWrite:      session.handoffWrite,
 		SummaryContext:    agent.CompactSummaryContext(ctx, localChatUserContext(session, session.WorkspaceAnchor)),
@@ -539,7 +565,7 @@ func maybeAutoCompactSharedChatHistory(ctx context.Context, session *ChatSession
 		SessionID:         sessionID,
 		TaskID:            sessionID,
 		Provider:          strings.TrimSpace(session.ProviderName),
-		Model:             strings.TrimSpace(session.Model),
+		Model:             chatCapabilityModel(session),
 		History:           history,
 		Inputs:            chatRequestProgress(session).Inputs,
 		Phase:             compactruntime.PhasePreTurn,
@@ -727,7 +753,7 @@ func buildSharedChatPromptPreflightCompactor(session *ChatSession, renderer *aic
 		sessionID = strings.TrimSpace(session.RuntimeSession.ID)
 	}
 	providerName := strings.TrimSpace(session.ProviderName)
-	model := strings.TrimSpace(session.Model)
+	model := chatCapabilityModel(session)
 
 	return func(ctx context.Context, history []runtimetypes.Message) ([]runtimetypes.Message, bool, error) {
 		if len(history) == 0 {

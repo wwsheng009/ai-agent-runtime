@@ -53,6 +53,9 @@ var (
 // 注意：本判据只回答「这类错误是否无副作用」，是否真的可以重放还要看
 // shouldAutoRetryTurnError 里的工具执行计数——整轮重放会重放已执行过的工具。
 func turnAutoRetryReason(err error) string {
+	if llm.IsBudgetBlocked(err) {
+		return ""
+	}
 	var malformed *llmadapter.MalformedToolCallError
 	if errors.As(err, &malformed) {
 		return "invalid_tool_arguments"
@@ -152,7 +155,7 @@ func maybeAutoRetryDegenerateTurn(ctx context.Context, session *ChatSession, exe
 			return lastResponse, lastErr, true
 		}
 		attemptCtx, cancel := turnAutoRetryAttemptContext(ctx, session)
-		response, err := executor.Execute(attemptCtx, session, userMessage)
+		response, err := executor.Execute(llm.WithTurnRetry(attemptCtx), session, userMessage)
 		cancel()
 		if err == nil {
 			writeSessionDebugInfo(session, fmt.Sprintf("[turn] auto retry succeeded attempt=%d reason=%s", attempt, reason), false)
@@ -225,6 +228,12 @@ func turnAutoRetryAttemptContext(ctx context.Context, session *ChatSession) (con
 	base := context.Background()
 	if session != nil && session.cancelCtx != nil && session.cancelCtx.Err() == nil {
 		base = session.cancelCtx
+		// Refresh the deadline, not the shared executor's submission identity.
+		if ctx != nil {
+			if id, _ := ctx.Value(prewrittenChatInputKey{}).(string); id != "" {
+				base = context.WithValue(base, prewrittenChatInputKey{}, id)
+			}
+		}
 	} else if ctx != nil && ctx.Err() == nil {
 		base = ctx
 	}

@@ -20,6 +20,9 @@ func insertCompactIntentsTx(ctx context.Context, tx *sql.Tx, s *Session) error {
 	if !s.HistoryReplaced || s.writeSource == nil {
 		return nil
 	}
+	if err := checkpointBudgetTx(ctx, tx, s); err != nil {
+		return err
+	}
 	if err := insertCompactLedgerTx(ctx, tx, s); err != nil {
 		return err
 	}

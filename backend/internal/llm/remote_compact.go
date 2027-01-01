@@ -373,6 +373,8 @@ func sendRemoteCompactRequest(
 	headers map[string]string,
 	bodyBytes []byte,
 ) ([]byte, int, error) {
+	ctx = BeginBudget(ctx, historyguard.CurrentBudget(ctx))
+	defer FinishBudget(ctx, nil)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create remote compact request: %w", err)
@@ -381,7 +383,7 @@ func sendRemoteCompactRequest(
 		req.Header.Set(key, value)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := budgetClient(client, req).Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to send remote compact request: %w", err)
 	}
@@ -394,7 +396,7 @@ func sendRemoteCompactRequest(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return responseBody, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(responseBody))
 	}
-	return responseBody, resp.StatusCode, nil
+	return responseBody, resp.StatusCode, FinishBudget(ctx, &LLMResponse{})
 }
 
 func buildCodexRemoteCompactHeaders(apiKey string, timeout time.Duration, requestBody map[string]interface{}, headers map[string]string, identity adapter.CodexIdentityMetadata) map[string]string {

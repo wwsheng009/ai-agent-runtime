@@ -354,6 +354,16 @@ func (r *Runtime) MaybeCompact(ctx context.Context, req Request) (*Result, Statu
 	}
 	req.Provider = limit.ResolvedProvider
 	req.Model = limit.ResolvedModel
+	// Only sends made by the compactor may spend the handoff reserve. Keep
+	// the account pinned to the source even if the candidate changes thread.
+	account := historyguard.CurrentBudget(ctx)
+	if account.Provider == "" {
+		if p, _, spec, ok := llm.ResolveRuntimeModelCapability(r.llmRuntime, req.Provider, req.Model); ok {
+			account = llm.BudgetFor(historyguard.RequestProgress{SessionID: req.SessionID}, p, spec.SessionPolicy, req.History)
+		}
+	}
+	account.Compact = true
+	ctx = historyguard.WithBudgetRequest(ctx, account)
 	// Hash only actual candidates, before removing the protected tail or
 	// resolving an automatic fallback to a different implementation.
 	if strings.TrimSpace(req.OperationID) == "" {

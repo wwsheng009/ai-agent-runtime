@@ -69,7 +69,7 @@ func (s *FileStorage) Save(ctx context.Context, session *Session) error {
 	}
 	stored.PreserveUpdatedAt = false
 
-	return s.writeSessionLocked(stored)
+	return s.saveBudgetCheckpoint(stored, session.HistoryReplaced && session.writeSource != nil)
 }
 
 // Load 加载会话。
@@ -103,6 +103,9 @@ func (s *FileStorage) Delete(ctx context.Context, sessionID string) error {
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("delete session %s: %w", sessionID, err)
+	}
+	if err := os.Remove(s.budgetPath(sessionID)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delete upstream budget: %w", err)
 	}
 	return nil
 }
@@ -215,7 +218,7 @@ func (s *FileStorage) Update(ctx context.Context, session *Session) error {
 		stored.UpdatedAt = time.Now()
 	}
 	stored.PreserveUpdatedAt = false
-	return s.writeSessionLocked(stored)
+	return s.saveBudgetCheckpoint(stored, session.HistoryReplaced && session.writeSource != nil)
 }
 
 // AddMessage 添加消息。

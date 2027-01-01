@@ -109,6 +109,7 @@ func CodexTurnHTTPClient(client *http.Client, req *http.Request, protocol, provi
 }
 
 func (r codexTurnRoute) client(client *http.Client, req *http.Request) *http.Client {
+	client = budgetClient(client, req)
 	sample, _ := req.Context().Value(codexSampleKey{}).(*codexSample)
 	fallback := sample != nil && sample.httpOnly
 	if r.state == nil && !fallback {

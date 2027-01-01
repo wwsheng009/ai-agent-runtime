@@ -83,6 +83,7 @@ func (e *aicliToolExecutor) ExecuteTool(ctx context.Context, call runtimetypes.T
 	recordChatTurnToolExecution(session)
 	catalog := ensureFunctionCatalog(session)
 	output, meta, err := catalog.ExecuteFunctionWithMeta(ctx, call.Name, call.Args)
+	result.Dispatched = true
 	if err != nil {
 		result.Error = err.Error()
 		result.Content = fmt.Sprintf("执行失败: %v", err)

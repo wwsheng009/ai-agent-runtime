@@ -628,7 +628,7 @@ func (r *LLMRuntime) UpdateRetryConfig(maxRetries int, tuning RetryTuning, rules
 }
 
 // Call 调用 LLM（统一接口）
-func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
+func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (reply *LLMResponse, callErr error) {
 	if req == nil {
 		return nil, errors.New(errors.ErrValidationFailed, "request cannot be nil")
 	}
@@ -643,6 +643,17 @@ func (r *LLMRuntime) Call(ctx context.Context, req *LLMRequest) (*LLMResponse, e
 		return nil, err
 	}
 	req.Provider = providerName
+	if budgetFrom(ctx) == nil {
+		ctx, err = r.beginBudget(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if e := FinishBudget(ctx, reply); e != nil && callErr == nil {
+				reply, callErr = nil, e
+			}
+		}()
+	}
 
 	// 获取提供者
 	provider, err := r.GetProvider(providerName)
@@ -762,6 +773,10 @@ func (r *LLMRuntime) Stream(ctx context.Context, req *LLMRequest) (<-chan Stream
 		return nil, err
 	}
 	req.Provider = providerName
+	ctx, err = r.beginBudget(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 
 	provider, err := r.GetProvider(providerName)
 	if err != nil {
@@ -781,6 +796,7 @@ func (r *LLMRuntime) Stream(ctx context.Context, req *LLMRequest) (<-chan Stream
 
 	stream, attempt, err := openStreamWithRetry(ctx, provider, policy, startedAt, 1, policy.initialMaxAttempts(), req, meta)
 	if err != nil {
+		_ = FinishBudget(ctx, nil)
 		return nil, err
 	}
 
@@ -866,6 +882,7 @@ func openStreamWithRetry(ctx context.Context, provider Provider, policy retryPol
 
 func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provider Provider, policy retryPolicy, startedAt time.Time, attempt int, stream <-chan StreamChunk, req *LLMRequest, meta retryExecutionMeta) {
 	defer close(out)
+	defer FinishBudget(ctx, nil)
 	activeMaxAttempts := policy.initialMaxAttempts()
 	degenerateReplies := 0
 
@@ -925,6 +942,11 @@ func forwardStreamWithRetry(ctx context.Context, out chan<- StreamChunk, provide
 				}
 			}
 
+			if chunk.Done && chunk.Type != EventTypeError && chunk.Error == "" && chunk.Cause == nil {
+				if err := FinishBudget(ctx, &LLMResponse{}); err != nil {
+					chunk = StreamChunk{Type: EventTypeError, Cause: err, Error: err.Error(), Done: true}
+				}
+			}
 			if !sendStreamChunk(ctx, out, chunk) {
 				return
 			}

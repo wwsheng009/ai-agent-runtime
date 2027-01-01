@@ -183,6 +183,7 @@ type SessionStatistics struct {
 
 // InMemoryStorage 内存会话存储（用于开发和测试）
 type InMemoryStorage struct {
+	budgets     map[string][]byte
 	sessions    map[string]*Session
 	mu          sync.RWMutex
 	sessionTags map[string]map[string]bool // tag -> sessionIDs
@@ -230,6 +231,9 @@ func (s *InMemoryStorage) Save(ctx context.Context, session *Session) error {
 	stored.ClearHistoryReplaced()
 	if existing := s.sessions[stored.ID]; existing != nil {
 		preserveStoredTitle(&stored.Metadata, existing.Metadata)
+	}
+	if err := s.checkpointBudgetLocked(session); err != nil {
+		return err
 	}
 	s.sessions[stored.ID] = stored
 
@@ -297,6 +301,7 @@ func (s *InMemoryStorage) Delete(ctx context.Context, sessionID string) error {
 	s.removeFromTagIndex(session)
 
 	delete(s.sessions, sessionID)
+	delete(s.budgets, sessionID)
 	// A new session may reuse this ID. Its first turn must never resolve
 	// to the deleted session's outbox, even when the turn ID also matches.
 	for id, receipt := range s.receipts {
@@ -405,6 +410,9 @@ func (s *InMemoryStorage) Update(ctx context.Context, session *Session) error {
 	stored.PreserveUpdatedAt = false
 	stored.ClearHistoryReplaced()
 	preserveStoredTitle(&stored.Metadata, s.sessions[stored.ID].Metadata)
+	if err := s.checkpointBudgetLocked(session); err != nil {
+		return err
+	}
 	s.sessions[stored.ID] = stored
 
 	s.updateTagIndex(stored)

@@ -31,6 +31,11 @@ func (r *LLMRuntime) StartCodexPrewarmWithEffort(ctx context.Context, provider, 
 	}
 	cfg := p.config.Codex
 	mode := cfg.Websocket.StartupMode()
+	// Startup has no durable turn owner. Warm the connection only; an
+	// unaccounted response.create would bypass the ordinary send gate.
+	if _, spec, ok := p.ResolveModelCapability(model); ok && mode == "prewarm" && (spec.HasHardLimit() || spec.SessionRequirements != nil) {
+		mode = "connect"
+	}
 	if mode != "prewarm" && mode != "connect" {
 		return false
 	}

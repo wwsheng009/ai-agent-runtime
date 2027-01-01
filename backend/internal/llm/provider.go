@@ -1100,6 +1100,9 @@ func (p *ProviderWrapper) ChatStream(ctx context.Context, request ChatRequest, o
 		return fmt.Errorf("truncated_tool_call: model output was truncated before completing a tool call; split long file writes into smaller chunks and retry")
 	}
 
+	if err := finishStreamBudget(ctx, responseBody, assistantMsg); err != nil {
+		return err
+	}
 	// 发送结束块（如果完成原因不是 stop）
 	if finishReason, ok := assistantMsg["finish_reason"].(string); ok && finishReason != "" {
 		onResponse(ChatChunk{

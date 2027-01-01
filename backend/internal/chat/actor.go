@@ -695,6 +695,8 @@ type SubmitPromptOption struct {
 	// TurnIDSelected receives the actor-authoritative turn identity after
 	// suspension lookup and before the prompt is loaded or persisted.
 	TurnIDSelected func(string)
+	// RetryInputID replays only the last failed CLI submission in a fresh episode.
+	RetryInputID string
 }
 
 // turnInjection carries one-shot per-turn injections for a single prompt run.
@@ -728,6 +730,7 @@ func (a *SessionActor) SubmitPrompt(ctx context.Context, prompt string, runMeta 
 		TurnPinnedTools:    cloneRuntimeToolDefinitions(opt.TurnPinnedTools),
 		TriggerTurnAuto:    opt.TriggerTurnAuto,
 		TurnIDSelected:     opt.TurnIDSelected,
+		RetryInputID:       opt.RetryInputID,
 		Reply:              reply,
 	}
 	if err := a.send(ctx, cmd); err != nil {
@@ -1732,8 +1735,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		return
 	}
 	a.noteRunTriggerOrigin(cmd.TriggerTurnAuto)
-	// A submitted prompt starts a new logical turn. Only a mailbox wake
-	// may reuse a parked turn without another user message.
+	// Ordinary submissions (including manual resends) start new logical turns.
 	turnID, err := a.nextTurnIDChecked(ctx)
 	if err != nil {
 		acceptanceErr = err
@@ -1741,7 +1743,18 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		return
 	}
 	prior, _ := a.StateSummary()
-	if cmd.TurnIDSelected != nil {
+	retry := cmd.RetryInputID != ""
+	if retry {
+		// Never run the CLI pre-write callback on a replay. A delayed retry
+		// cannot claim a newer turn, even if its text is identical.
+		turnID = agent.TurnIDFromContext(ctx)
+		if turnID == "" || prior.FinalizedTurnID != turnID || prior.CurrentTurnID != "" ||
+			!llm.IsTurnRetry(ctx) || len(cmd.PromptPrefix) != 0 || len(cmd.ReplaceHistory) != 0 {
+			acceptanceErr = fmt.Errorf("chat: automatic retry no longer owns the last turn")
+			reply <- SubmitResult{Err: acceptanceErr}
+			return
+		}
+	} else if cmd.TurnIDSelected != nil {
 		if requested := agent.TurnIDFromContext(ctx); requested != "" && !prior.IsCurrentOrFinalizedTurn(requested) {
 			turnID = requested
 		}
@@ -1817,9 +1830,18 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 	// it would change the projection but not its append-only canonical row.
 	last := session.LastMessage()
 	appendPrompt := len(cmd.PromptPrefix) > 0 || shouldAppendUserPromptMessage(last, preparedPrompt)
-	resend := !appendPrompt && last != nil && prior.IsCurrentOrFinalizedTurn(runtimetypes.TurnID(*last))
+	if retry {
+		_, admitted := session.RequestProgress().Inputs[cmd.RetryInputID]
+		if !admitted || appendPrompt || last == nil || runtimetypes.MessageID(*last) != cmd.RetryInputID || runtimetypes.TurnID(*last) != turnID {
+			a.releaseSessionRun(run)
+			acceptanceErr = fmt.Errorf("chat: automatic retry input is no longer current")
+			run.complete(SubmitResult{Err: acceptanceErr})
+			return
+		}
+	}
+	resend := !retry && !appendPrompt && last != nil && prior.IsCurrentOrFinalizedTurn(runtimetypes.TurnID(*last))
 	promptIdentityRepaired := false
-	if cmd.TurnIDSelected != nil && !appendPrompt && !resend {
+	if !retry && cmd.TurnIDSelected != nil && !appendPrompt && !resend {
 		promptIdentityRepaired = repairTrailingUserPromptTurnID(session, preparedPrompt, turnID)
 	}
 	if appendPrompt || resend {
@@ -1829,7 +1851,7 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 		// 与事件流的 id 空间分裂，前端按 turn 匹配实时占位与历史投影必然落空。
 		StampMessageTurnID(preparedPrompt, turnID)
 		session.AddMessage(*preparedPrompt)
-	} else if last != nil {
+	} else if !retry && last != nil {
 		inputStart-- // CLI pre-write
 	}
 	// Admission owns the identity, including a CLI pre-write. Persist it
@@ -1868,6 +1890,10 @@ func (a *SessionActor) handleSubmitPrompt(cmd SubmitPrompt) {
 			annotateLogicalTurnPayload(replacedTurn, state.CurrentEpisodeID, ParentTurnPhaseCanceled)
 		}
 		state.Status = SessionRunning
+		if retry {
+			// This turn can now park for tools/mailbox before finalizing again.
+			state.FinalizedTurnID, state.FinalizedEpisodeID = "", ""
+		}
 		state.CurrentTurnID = turnID
 		state.CurrentEpisodeID = episodeID
 		state.TurnPhase = ParentTurnPhaseRunning
@@ -3637,15 +3663,21 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 	projected := a.applyCompactProjection(session, &compactRequest, payload)
 	// Prefer the durable pre-turn checkpoint. The loop also checks before
 	// each model call for resumed runs and continuations within one turn.
-	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok && spec.AutoCompactRoundLimit > 0 {
-		progress := session.RequestProgress()
-		compactRequest.Force = progress.LimitReached(projected, progress.Get(provider, model), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
-		if compactRequest.Force {
-			compactRequest.TriggerReason = "user_turn_limit"
-			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
-				compactRequest.TriggerReason = "request_round_limit"
-			}
+	if provider, model, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactProvider, compactModel); ok {
+		account := llm.BudgetFor(session.RequestProgress(), provider, spec.SessionPolicy, projected)
+		ctx = historyguard.WithBudgetRequest(ctx, account)
+		hits, err := account.CompactDecision(ctx, model, spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
+		if err != nil {
+			return err
+		}
+		if len(hits) > 0 {
+			compactRequest.Force = true
+			compactRequest.TriggerReason = hits[0]
+			payload["trigger_reasons"] = hits
 			payload["trigger_reason"] = "round_limit"
+			if strings.HasPrefix(hits[0], "session_") {
+				payload["trigger_reason"] = hits[0]
+			}
 			payload["auto_compact_round_mode"] = firstNonEmpty(spec.AutoCompactRoundMode, "turn")
 			payload["auto_compact_round_limit"] = spec.AutoCompactRoundLimit
 		}
@@ -3686,7 +3718,10 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
-		if llm.IsHistoryRejection(err) {
+		if strings.HasPrefix(compactRequest.TriggerReason, "session_") {
+			return fmt.Errorf("%w: handoff failed: %w", historyguard.ErrBudgetBlocked, err)
+		}
+		if llm.IsHistoryRejection(err) || llm.IsBudgetBlocked(err) {
 			return err
 		}
 		return nil
@@ -3698,6 +3733,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
+		if strings.HasPrefix(compactRequest.TriggerReason, "session_") {
+			return fmt.Errorf("%w: handoff skipped: %s", historyguard.ErrBudgetBlocked, status.Reason)
+		}
 		return nil
 	}
 
@@ -3727,6 +3765,9 @@ func (a *SessionActor) maybeAutoCompactSession(ctx context.Context, session *Ses
 			TraceID:   turnID,
 			Payload:   payload,
 		})
+		if strings.HasPrefix(compactRequest.TriggerReason, "session_") || llm.IsBudgetBlocked(persistErr) {
+			return fmt.Errorf("%w: handoff checkpoint: %w", historyguard.ErrBudgetBlocked, persistErr)
+		}
 		return nil
 	}
 
@@ -3935,6 +3976,10 @@ func (a *SessionActor) runCompactWithTriggerReason(
 		Tools:              a.compactToolSurface(ctx, traceID),
 	}
 	a.applyCompactProjection(session, &compactRequest, payload)
+	ctx = WithBudgetOwner(ctx, a.sessionStore, a.id)
+	if provider, _, spec, ok := llm.ResolveRuntimeModelCapability(a.llmRuntime, compactRequest.Provider, compactRequest.Model); ok {
+		ctx = historyguard.WithBudgetRequest(ctx, llm.BudgetFor(session.RequestProgress(), provider, spec.SessionPolicy, compactRequest.History))
+	}
 	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
 	if status.CompactSessionStrategy != "" {
 		payload[llm.CompactStrategyKey] = status.CompactSessionStrategy
@@ -4531,6 +4576,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		Payload:   startPayload,
 	})
 
+	runCtx = WithBudgetOwner(runCtx, a.sessionStore, a.id)
 	historyErr := a.maybeAutoCompactSession(runCtx, session, turnID, runMeta, resume)
 	a.runLifecycleMu.Lock()
 	if runCtx.Err() != nil || !a.sessionRunOwnsRunningState(run) {
@@ -6034,6 +6080,11 @@ func (a *SessionActor) resumePendingToolWithResult(ctx context.Context, state *R
 	toolMessage, err := a.buildPendingToolResultMessage(ctx, state.PendingTool, content, toolErr, metadata...)
 	if err != nil {
 		return err
+	}
+	// A denied or expired approval returned a synthetic result, not a tool
+	// execution. Never infer this from the rendered (possibly localized) text.
+	if state.PendingApproval != nil && state.PendingTool.ExecutionState == "" {
+		toolMessage.Metadata = historyguard.MarkNotExecuted(toolMessage.Metadata)
 	}
 	session.AddMessage(*toolMessage)
 	if err := a.persistSession(ctx, session); err != nil {

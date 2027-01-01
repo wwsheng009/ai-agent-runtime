@@ -279,11 +279,13 @@ func (loop *ReActLoop) executeParallelToolCall(ctx context.Context, gateway *out
 		rawMeta   map[string]interface{}
 		err       error
 	)
+	result.beginDispatch()
 	if caller, ok := loop.agent.mcpManager.(richToolCaller); ok {
 		rawOutput, rawMeta, err = caller.CallToolWithMeta(callCtx, item.toolInfo.MCPName, item.call.Name, item.call.Args)
 	} else {
 		rawOutput, err = loop.agent.mcpManager.CallTool(callCtx, item.toolInfo.MCPName, item.call.Name, item.call.Args)
 	}
+	result.endDispatch()
 	recordToolExecutionOutcome(&result, metadata, rawOutput, rawMeta, err)
 	loop.finishToolExecutionOutcome(metadata, item.call.Name, decision.Digest, result.Error)
 

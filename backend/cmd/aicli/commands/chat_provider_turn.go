@@ -12,6 +12,7 @@ import (
 
 	config "github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	runtimechatcore "github.com/wwsheng009/ai-agent-runtime/internal/chatcore"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	runtimellm "github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	logpkg "github.com/wwsheng009/ai-agent-runtime/internal/pkg/logger"
@@ -43,7 +44,7 @@ func freezeChatRoute(s *ChatSession) *ChatSession {
 		SessionDir: s.SessionDir, RuntimeSession: chatRuntimeSessionSnapshot(s)}
 }
 
-func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimechatcore.ProviderTurnRequest) (*runtimechatcore.ProviderTurnResponse, error) {
+func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimechatcore.ProviderTurnRequest) (reply *runtimechatcore.ProviderTurnResponse, callErr error) {
 	if e == nil || e.session == nil {
 		return nil, fmt.Errorf("chat session is not configured")
 	}
@@ -66,6 +67,27 @@ func (e *aicliProviderTurnExecutor) Complete(ctx context.Context, req runtimecha
 		req.Session = req.Session.AtEpoch(current.Epoch)
 	}
 	req.Session = runtimellm.HandoffSession(req.Session, req.Session.ThreadID, req.Messages)
+	account := historyguard.CurrentBudget(ctx)
+	if account.Provider == "" {
+		budget := resolveSharedChatPromptBudget(route)
+		account = runtimellm.BudgetFor(chatRequestProgress(session), budget.ResolvedProvider, budget.SessionPolicy, req.Messages)
+	}
+	if account.Enabled() {
+		if account.Thread != req.Session.ThreadID {
+			return nil, fmt.Errorf("%w: request thread mismatch", historyguard.ErrBudgetBlocked)
+		}
+		account.TurnID = req.Session.TurnID
+		ctx = runtimellm.BeginBudget(ctx, account)
+		defer func() {
+			var result *runtimellm.LLMResponse
+			if callErr == nil && reply != nil && reply.Message != nil {
+				result = &runtimellm.LLMResponse{Usage: reply.Usage, ToolCalls: reply.Message.ToolCalls}
+			}
+			if err := runtimellm.FinishBudget(ctx, result); err != nil && callErr == nil {
+				reply, callErr = nil, err
+			}
+		}()
+	}
 	if !req.Stream || route.Adapter.Name() != "codex" {
 		return e.completeAttempt(ctx, req)
 	}

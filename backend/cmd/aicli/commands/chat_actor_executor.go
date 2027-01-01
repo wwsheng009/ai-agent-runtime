@@ -278,7 +278,21 @@ func (e *aicliActorChatExecutor) Execute(ctx context.Context, session *ChatSessi
 		ImagePaths:       session.ImagePaths,
 		ImageArtifactDir: chatSessionImageArtifactDir(session),
 	}
-	if session.pendingActorTurnID != "" {
+	if runtimellm.IsTurnRetry(ctx) {
+		// The previous attempt restored the actor's admitted input. Replay
+		// that exact row; never let the pre-write callback create a new one.
+		session.promptMessagesMu.RLock()
+		if n := len(session.Messages); n > 0 {
+			last := session.Messages[n-1]
+			if last.Role == "user" && runtimetypes.TurnID(last) == session.pendingActorTurnID {
+				submitOption.RetryInputID = runtimetypes.MessageID(last)
+			}
+		}
+		session.promptMessagesMu.RUnlock()
+		if submitOption.RetryInputID == "" {
+			return "", fmt.Errorf("自动重试的用户输入已不在当前会话末尾")
+		}
+	} else if session.pendingActorTurnID != "" {
 		submitOption.TurnIDSelected = func(turnID string) {
 			// SubmitPrompt invokes this after consulting durable suspension
 			// state. Persist the prompt only after this authoritative choice,

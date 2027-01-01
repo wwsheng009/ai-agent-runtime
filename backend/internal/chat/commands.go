@@ -41,6 +41,8 @@ type SubmitPrompt struct {
 	// TurnIDSelected receives the actor-authoritative identity after durable
 	// suspension lookup and before the prompt is loaded or persisted.
 	TurnIDSelected func(string)
+	// RetryInputID identifies an admitted CLI input, never a new submission.
+	RetryInputID string
 	// TriggerTurnAuto marks a prompt submitted by the P0-3b trigger_turn drain.
 	TriggerTurnAuto bool
 	// mailboxInstruction is accepted by the receiving actor itself. It carries

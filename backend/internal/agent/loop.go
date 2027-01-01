@@ -194,6 +194,7 @@ type ReActLoop struct {
 	progressWriter    historySessionContextWriter
 	requestTarget     historyguard.RequestCount
 	roundLimit        int
+	sessionPolicy     agentconfig.SessionPolicy
 	roundByRequest    bool
 	agent             *Agent
 	llmRuntime        *llm.LLMRuntime
@@ -324,6 +325,25 @@ type toolExecutionResult struct {
 	// A later call in this batch can suspend and persist earlier results.
 	// Reuse the ID from that first materialization in the final transcript.
 	batchMessageID string
+	dispatchedAt   time.Time
+	elapsed        time.Duration
+}
+
+func (r *toolExecutionResult) beginDispatch() { r.dispatchedAt = time.Now() }
+func (r *toolExecutionResult) endDispatch()   { r.elapsed = time.Since(r.dispatchedAt) }
+
+func (r toolExecutionResult) withReceipts(metadata types.Metadata) types.Metadata {
+	metadata = r.withJobOutputReceipt(metadata)
+	if !r.dispatchedAt.IsZero() {
+		if metadata == nil {
+			metadata = types.NewMetadata()
+		}
+		historyguard.MarkExecution(metadata, r.elapsed, r.Error != "")
+	} else if r.Error != "" {
+		// Rejected before dispatch (including an in-flight approval denial).
+		metadata = historyguard.MarkNotExecuted(metadata)
+	}
+	return metadata
 }
 
 type mailboxAck struct {
@@ -867,6 +887,7 @@ func (loop *ReActLoop) initRequestProgress(session HistorySession) {
 	budget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
 	loop.requestTarget = loop.requestProgress.Get(budget.ResolvedProvider, budget.ResolvedModel)
 	loop.roundLimit = budget.ModelCapabilityAutoCompactRoundLimit
+	loop.sessionPolicy = budget.SessionPolicy
 	loop.roundByRequest = historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode)
 }
 
@@ -1353,7 +1374,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		// Check at the next logical request, including continuations that skip
 		// the post-tool token check (mailbox, hooks, recovery, etc.).
 		requestLimitReached := loop.roundByRequest && loop.requestProgress.LimitReached(nil, loop.requestTarget, "request", loop.roundLimit)
-		if step == 1 || requestLimitReached || (!loop.roundByRequest && loop.roundLimit > 0) {
+		if step == 1 || requestLimitReached || (!loop.roundByRequest && loop.roundLimit > 0) || loop.sessionPolicy.HasHardLimit() || loop.sessionPolicy.AutoCompactMessageLimit != nil {
 			phase := compactruntime.PhasePreTurn
 			if step > 1 {
 				phase = compactruntime.PhaseMidTurn
@@ -1378,7 +1399,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				if ctxErr := currentCtx.Err(); ctxErr != nil {
 					return result, ctxErr
 				}
-				if stderrors.Is(compactErr, errCommitCompaction) {
+				if stderrors.Is(compactErr, errCommitCompaction) || llm.IsBudgetBlocked(compactErr) {
 					return result, compactErr
 				}
 				if llm.IsHistoryRejection(compactErr) {
@@ -3460,6 +3481,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	if loop.config.PassiveMailbox && loop.turnID != "" && sessionID == loop.requestProgress.SessionID {
 		binding.JobOutputs = loop.bindJobOutputs(transcript, req.Messages)
 	}
+	callCtx = historyguard.WithBudgetRequest(callCtx, llm.BudgetFor(loop.requestProgress, loop.requestTarget.Provider, loop.sessionPolicy, history))
 	if loop.roundLimit > 0 {
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
 		requestPayload["compact_request_source"] = string(binding.Source())
@@ -3485,7 +3507,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 		return loop.llmRuntime.Call(callCtx, req)
 	}
 	response, err := callModel()
-	for err != nil && !llm.ReplayBlocked(err) {
+	for err != nil && !llm.IsBudgetBlocked(err) && !llm.ReplayBlocked(err) {
 		parameter := loop.downgradeUnsupportedProviderRequest(req, err)
 		if parameter == "" {
 			break
@@ -4787,11 +4809,13 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 			rawOutput interface{}
 			rawMeta   map[string]interface{}
 		)
+		result.beginDispatch()
 		if caller, ok := loop.agent.mcpManager.(richToolCaller); ok {
 			rawOutput, rawMeta, err = caller.CallToolWithMeta(callCtx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 		} else {
 			rawOutput, err = loop.agent.mcpManager.CallTool(callCtx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 		}
+		result.endDispatch()
 		recordToolExecutionOutcome(&result, metadata, rawOutput, rawMeta, err)
 		loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 
@@ -6230,7 +6254,7 @@ func toolResultsToPayloads(results []toolExecutionResult, advisory string) []Too
 		}
 		envelope := result.Envelope
 		payload.Content = output.RenderToolResultContentForModel(result.Output, result.Error, envelope)
-		payload.Metadata = result.withJobOutputReceipt(payload.Metadata)
+		payload.Metadata = result.withReceipts(payload.Metadata)
 		if result.Error != "" {
 			payload.Metadata["tool_error"] = result.Error
 		}
@@ -6667,7 +6691,7 @@ func toolExecutionResultMessage(result toolExecutionResult) *types.Message {
 	if strings.TrimSpace(result.Error) != "" {
 		message.Metadata["tool_error"] = result.Error
 	}
-	message.Metadata = result.withJobOutputReceipt(message.Metadata)
+	message.Metadata = result.withReceipts(message.Metadata)
 	return message
 }
 
@@ -7574,6 +7598,7 @@ type promptPreflightBudget struct {
 	ModelCapabilityAutoCompactRatio      float64
 	ModelCapabilityAutoCompactTokenLimit int
 	ModelCapabilityAutoCompactRoundLimit int
+	SessionPolicy                        agentconfig.SessionPolicy
 	ModelCapabilityAutoCompactRoundMode  string
 	ReservedOutputTokens                 int
 }
@@ -8018,7 +8043,8 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		return nil, false, nil
 	}
 
-	result, status, err := runtime.MaybeCompact(ctx, compactruntime.Request{
+	account := llm.BudgetFor(loop.requestProgress, loop.requestTarget.Provider, loop.sessionPolicy, history)
+	result, status, err := runtime.MaybeCompact(historyguard.WithBudgetRequest(ctx, account), compactruntime.Request{
 		HandoffWrite:          loop.handoffWriter(toolWhitelist),
 		SummaryContext:        CompactSummaryContext(ctx, loop.agent.config.UserContext),
 		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
@@ -8150,10 +8176,12 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	// The observed usage parameter is only an eligibility input; the raw
 	// estimate is not allowed to gate the trigger (2026-10-11 incident).
 	promptTokens, projection := loop.projectPromptTokens(projectedHistory, messageTokens, toolSchemaTokens, toolFingerprint, promptCacheEpoch)
-	turnLimitReached := reason != "context_limit" &&
-		!historyguard.CountsRequests(budget.ModelCapabilityAutoCompactRoundMode) &&
-		loop.requestProgress.LimitReached(projectedHistory, loop.requestTarget, "turn", budget.ModelCapabilityAutoCompactRoundLimit)
-	roundLimitReached := turnLimitReached || requestLimitReached
+	account := llm.BudgetFor(loop.requestProgress, loop.requestTarget.Provider, budget.SessionPolicy, projectedHistory)
+	hits, budgetErr := account.CompactDecision(ctx, loop.requestTarget.Model, budget.ModelCapabilityAutoCompactRoundMode, budget.ModelCapabilityAutoCompactRoundLimit)
+	if budgetErr != nil {
+		return nil, nil, false, fmt.Errorf("%w: %w", historyguard.ErrBudgetBlocked, budgetErr)
+	}
+	roundLimitReached := requestLimitReached || reason != "context_limit" && len(hits) > 0
 	if (!roundLimitReached && promptTokens <= inputBudget) || !activeTurnSemanticCompactionEligible(budget, observedUsage) {
 		return nil, nil, false, nil
 	}
@@ -8167,10 +8195,10 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	model := loop.requestModel()
 	phase = firstNonEmptyTrimmed(phase, compactruntime.PhaseMidTurn)
 	reason = firstNonEmptyTrimmed(reason, "context_limit")
-	if requestLimitReached {
+	if roundLimitReached && len(hits) > 0 {
+		reason = hits[0]
+	} else if requestLimitReached {
 		reason = "request_round_limit"
-	} else if turnLimitReached {
-		reason = "user_turn_limit"
 	}
 	eventPrefix := "context.mid_turn_compact"
 	if phase == compactruntime.PhasePreTurn {
@@ -8187,6 +8215,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 	startedPayload["requested_mode"] = compactruntime.ModeAuto
 	startedPayload["mode"] = compactruntime.ModeAuto
 	startedPayload["trigger_reason"] = reason
+	startedPayload["trigger_reasons"] = hits
 	startedPayload["reason"] = reason
 	startedPayload["provider"] = provider
 	startedPayload["model"] = model
@@ -8243,7 +8272,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		Tools:             compactTools,
 		OmitTools:         loop.agent.OmitToolSurface(),
 	}
-	result, status, err := runtime.MaybeCompact(ctx, compactRequest)
+	result, status, err := runtime.MaybeCompact(historyguard.WithBudgetRequest(ctx, account), compactRequest)
 	if status.NativeFallbackReason != "" {
 		fallbackPayload := cloneInterfaceMap(startedPayload)
 		fallbackPayload["mode"] = status.Mode
@@ -8334,7 +8363,7 @@ func (loop *ReActLoop) publishInstalledCompaction(ctx context.Context, session H
 }
 
 func activeTurnSemanticCompactionEligible(budget promptPreflightBudget, observedUsage *types.TokenUsage) bool {
-	if budget.ModelCapabilityAutoCompactRoundLimit > 0 || budget.ModelCapabilityAutoCompactTokenLimit > 0 || budget.ModelCapabilityMaxContextTokens > 0 {
+	if budget.SessionPolicy.HasHardLimit() || budget.SessionPolicy.AutoCompactMessageLimit != nil || budget.ModelCapabilityAutoCompactRoundLimit > 0 || budget.ModelCapabilityAutoCompactTokenLimit > 0 || budget.ModelCapabilityMaxContextTokens > 0 {
 		return true
 	}
 	return observedUsage != nil && observedUsage.PromptTokens > 0 && budget.ProviderContextLimit > 0
@@ -8509,6 +8538,7 @@ func resolvePromptPreflightBudget(runtime *llm.LLMRuntime, agent *Agent, loopCon
 			budget.ModelCapabilityMaxContextTokens = capability.MaxContextTokens
 			budget.ModelCapabilityAutoCompactTokenLimit = capability.AutoCompactTokenLimit
 			budget.ModelCapabilityAutoCompactRoundLimit = capability.AutoCompactRoundLimit
+			budget.SessionPolicy = capability.SessionPolicy
 			budget.ModelCapabilityAutoCompactRoundMode = capability.AutoCompactRoundMode
 			if capability.AutoCompactTokenLimit > 0 {
 				value := capability.AutoCompactTokenLimit

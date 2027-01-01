@@ -75,9 +75,16 @@ var (
 //	defer unlock()
 //	// 读-改-写
 func LockConfigFileWrite(path string) func() {
+	unlock, _ := LockFileWriteChecked(path)
+	return unlock
+}
+
+// LockFileWriteChecked also reports whether the OS lock succeeded. Callers
+// that cannot tolerate process-local fallback must still call unlock on false.
+func LockFileWriteChecked(path string) (func(), bool) {
 	key := normalizeConfigWriteLockKey(path)
 	if key == "" {
-		return func() {}
+		return func() {}, false
 	}
 
 	configFileWriteLocksMu.Lock()
@@ -97,6 +104,7 @@ func LockConfigFileWrite(path string) func() {
 	// 锁文件互相阻塞（同一进程对同一文件重复加锁会自锁），也避免无谓的系统调用。
 	osUnlock, ok := acquireConfigFileOSLock(key)
 	if !ok || osUnlock == nil {
+		ok = false
 		// 静默降级：仅进程内锁（原因见函数注释）。
 		osUnlock = func() {}
 	}
@@ -114,7 +122,7 @@ func LockConfigFileWrite(path string) func() {
 			}
 			configFileWriteLocksMu.Unlock()
 		})
-	}
+	}, ok
 }
 
 // LockConfigFileWriteAll 为一次事务涉及的多个目标文件取共享配置写锁，返回统一释放

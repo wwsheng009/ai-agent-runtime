@@ -2609,6 +2609,7 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	h.applyAgentHooks(a, selectedConfig)
 	h.applyAgentRuntimeServices(a, selectedConfig)
 	if session != nil && h.sessionManager != nil {
+		ctx = chat.WithBudgetOwner(ctx, h.sessionManager.GetStorage(), session.ID)
 		chat.RecoverCompactLedger(ctx, h.sessionManager.GetStorage(), session, a.GetContextManager())
 	}
 	// Web direct turns do not pass through SessionDeps.OnRunPrepare; inject
@@ -2633,6 +2634,12 @@ func (h *Handler) AgentChat(w http.ResponseWriter, r *http.Request) {
 	for i := range directPrompt {
 		chat.StampMessageTurnID(&directPrompt[i], turnID)
 		types.EnsureMessageIdentity(&directPrompt[i], "")
+	}
+	if session != nil {
+		if p, _, spec, ok := llm.ResolveRuntimeModelCapability(runtimeLLM, agentProvider, agentModel); ok {
+			progress := session.RequestProgress().AdmitInputs(directPrompt...)
+			ctx = historyguard.WithBudgetRequest(ctx, llm.BudgetFor(progress, p, spec.SessionPolicy, chatMessages))
+		}
 	}
 	streamingRequested := req.Stream || wantsEventStream(r)
 	effectivePlanningMode := h.resolvePlanningMode(req.PlanningMode, selectedConfig)
@@ -4873,14 +4880,18 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 		ReplacementTokenLimit: ceiling,
 		InputBudget:           inputBudget,
 	}
+	var hits []string
 	if p, m, spec, ok := llm.ResolveRuntimeModelCapability(h.llmRuntime, provider, model); ok {
-		progress := session.RequestProgress()
-		if progress.LimitReached(projected, progress.Get(p, m), spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit) {
+		account := llm.BudgetFor(session.RequestProgress(), p, spec.SessionPolicy, projected)
+		ctx = historyguard.WithBudgetRequest(ctx, account)
+		var err error
+		hits, err = account.CompactDecision(ctx, m, spec.AutoCompactRoundMode, spec.AutoCompactRoundLimit)
+		if err != nil {
+			return err
+		}
+		if len(hits) > 0 {
 			request.Force = true
-			request.TriggerReason = "user_turn_limit"
-			if historyguard.CountsRequests(spec.AutoCompactRoundMode) {
-				request.TriggerReason = "request_round_limit"
-			}
+			request.TriggerReason = hits[0]
 		}
 	}
 	result, status, err := runtime.MaybeCompact(ctx, request)
@@ -4898,6 +4909,7 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	}
 	if request.Force {
 		payload["trigger_reason"] = request.TriggerReason
+		payload["trigger_reasons"] = hits
 	}
 	if request.Force || (status.TriggerTokenLimit > 0 && status.TokenBefore > status.TriggerTokenLimit) {
 		h.publishSessionRuntimeEvent(chat.EventSessionCompactStarted, traceID, session.ID, cloneAnyMap(payload))
@@ -4906,6 +4918,9 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 	if err != nil {
 		payload["error"] = err.Error()
 		h.publishSessionRuntimeEvent(chat.EventSessionCompactFailed, traceID, session.ID, payload)
+		if llm.IsBudgetBlocked(err) || strings.HasPrefix(request.TriggerReason, "session_") {
+			return err
+		}
 		if llm.IsHistoryRejection(err) {
 			diagnostic := llm.DiagnoseFailure(err)
 			return errors.WrapWithContext(errors.ErrorCode(diagnostic.ErrorCode), diagnostic.NextAction, err, map[string]interface{}{
@@ -4929,6 +4944,9 @@ func (h *Handler) maybeAutoCompactSessionHistory(ctx context.Context, session *c
 			undoHistory()
 			payload["error"] = updateErr.Error()
 			h.publishSessionRuntimeEvent(chat.EventSessionCompactFailed, traceID, session.ID, payload)
+			if strings.HasPrefix(request.TriggerReason, "session_") {
+				return updateErr
+			}
 			return nil
 		}
 	}

@@ -115,6 +115,8 @@ func (gateway *GatewayClient) remoteCompactV2(ctx context.Context, req RemoteCom
 }
 
 func sendCompactV2(ctx context.Context, client *http.Client, url string, headers map[string]string, payload []byte, original RemoteCompactRequest, scope string) (*RemoteCompactResponse, int, error) {
+	ctx = BeginBudget(ctx, historyguard.CurrentBudget(ctx))
+	defer FinishBudget(ctx, nil)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, errors.New("invalid compact v2 endpoint")
@@ -123,8 +125,11 @@ func sendCompactV2(ctx context.Context, client *http.Client, url string, headers
 		request.Header.Set(key, value)
 	}
 	request.Header.Set("Accept", "text/event-stream")
-	response, err := client.Do(request)
+	response, err := budgetClient(client, request).Do(request)
 	if err != nil {
+		if IsBudgetBlocked(err) {
+			return nil, 0, err
+		}
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
@@ -145,6 +150,9 @@ func sendCompactV2(ctx context.Context, client *http.Client, url string, headers
 		return nil, response.StatusCode, ctx.Err()
 	}
 	result.bindReplayScope(scope)
+	if err == nil {
+		err = FinishBudget(ctx, &LLMResponse{})
+	}
 	return result, response.StatusCode, err
 }
 

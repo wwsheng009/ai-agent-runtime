@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm/adapter"
 	runtimehttpclient "github.com/wwsheng009/ai-agent-runtime/internal/pkg/httpclient"
 )
@@ -48,6 +49,7 @@ type codexWebSocketRoute struct {
 	client                            *http.Client
 	keyID                             string
 	lease                             *codexLease
+	attempt                           *historyguard.Attempt
 	epoch                             int
 	candidate                         *CodexContinuationSnapshot
 	explicit, incremental             bool
@@ -325,11 +327,17 @@ func (route codexWebSocketRoute) send(ctx context.Context, shared *codexSharedCo
 	if inbox == nil {
 		return nil, outcome.failure(ctx, "closed_before_write", nil)
 	}
+	route.attempt, err = budgetFrom(ctx).send(ctx, "ws", body, len(frame), route.prewarm)
+	if err != nil {
+		shared.retire()
+		return nil, err
+	}
 	stop := context.AfterFunc(ctx, shared.retire)
 	conn.SetWriteDeadline(time.Now().Add(route.idle))
 	err = conn.WriteMessage(websocket.TextMessage, frame)
 	stop()
 	if err != nil {
+		route.attempt.NoteIssue("ws_write", 0)
 		_ = conn.Close()
 		route.reportTransport(ctx, "failed", HTTPDebugEvent{ResponseStatusCode: handshakeStatus, Error: "send response.create failed"})
 		return nil, (AttemptOutcome{Stage: "write"}).failure(ctx, "create_write_unknown", err)
@@ -452,6 +460,7 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 	for {
 		payload, err := s.next(timer.C)
 		if payload == nil && (ctx.Err() != nil || err == context.Canceled) {
+			route.attempt.NoteIssue("cancelled", 0)
 			s.cancel(route)
 			return
 		}
@@ -465,6 +474,7 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 				// The peer-supplied close text may contain sensitive data.
 				stats.Error += fmt.Sprintf(" (code %d)", closeErr.Code)
 			}
+			route.attempt.NoteIssue("ws_close", s.outcome.CloseCode)
 			route.reportTransport(ctx, "closed", stats)
 			s.outcome = *s.outcome.failure(ctx, "closed_before_terminal", err)
 			if s.outcome.CloseCode == websocket.CloseMessageTooBig && !s.outcome.TextReceived && ctx.Err() == nil && (!s.explicit || s.prewarm) {
@@ -477,6 +487,7 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 		}
 		frame, kind := route.webSocketEventFrame(payload)
 		if kind == "" || !s.acceptEvent(payload, kind) {
+			route.attempt.NoteIssue("ws_protocol", 0)
 			s.outcome.Stage = "protocol"
 			s.outcome = *s.outcome.failure(ctx, "invalid_event", nil)
 			stats.Error = "invalid WebSocket event"
@@ -493,6 +504,9 @@ func (s *codexWebSocketStream) pump(ctx context.Context, writer *io.PipeWriter, 
 		}
 		stats.TransportReadBytes += len(payload)
 		name, terminal := codexWebSocketDiagnosticEvent(kind)
+		if terminal == "failed" {
+			route.attempt.NoteIssue("ws_terminal", s.outcome.Status)
+		}
 		if !seen[name] {
 			seen[name] = true
 			event := stats

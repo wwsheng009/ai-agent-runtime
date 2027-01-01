@@ -174,12 +174,14 @@ func chatRuntimeRoundPolicyStale(session *ChatSession) bool {
 	if host == nil || host.Bootstrap == nil {
 		return false
 	}
-	want, ok := runtimellm.ResolveModelCapabilitySpec(session.Model, session.Provider.ModelCapabilities)
+	model := chatCapabilityModel(session)
+	want, ok := runtimellm.ResolveModelCapabilitySpec(model, session.Provider.ModelCapabilities)
 	if !ok {
 		return false
 	}
-	_, _, got, _ := runtimellm.ResolveRuntimeModelCapability(host.Bootstrap.LLMRuntime(), session.ProviderName, session.Model)
-	return got.AutoCompactRoundLimit != want.AutoCompactRoundLimit || got.AutoCompactRoundMode != want.AutoCompactRoundMode
+	_, _, got, _ := runtimellm.ResolveRuntimeModelCapability(host.Bootstrap.LLMRuntime(), session.ProviderName, model)
+	return got.AutoCompactRoundLimit != want.AutoCompactRoundLimit || got.AutoCompactRoundMode != want.AutoCompactRoundMode ||
+		!reflect.DeepEqual(got.SessionPolicy, want.SessionPolicy) || got.CompactSessionStrategy != want.CompactSessionStrategy
 }
 
 // reconcileChatSessionAfterConfigReload aligns the in-memory session view with a
@@ -302,7 +304,7 @@ func resolveChatConfiguredMaxContextTokens(session *ChatSession) int {
 	if session == nil {
 		return 0
 	}
-	capability, ok := runtimellm.ResolveModelCapabilitySpec(strings.TrimSpace(session.Model), session.Provider.ModelCapabilities)
+	capability, ok := runtimellm.ResolveModelCapabilitySpec(chatCapabilityModel(session), session.Provider.ModelCapabilities)
 	if !ok {
 		return 0
 	}

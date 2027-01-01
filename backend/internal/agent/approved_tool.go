@@ -161,7 +161,7 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 			}
 			message.Metadata["tool_error"] = result.Error
 		}
-		message.Metadata = result.withJobOutputReceipt(message.Metadata)
+		message.Metadata = result.withReceipts(message.Metadata)
 		return message
 	}
 
@@ -290,11 +290,13 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 	}
 
 	var rawMeta map[string]interface{}
+	result.beginDispatch()
 	if caller, ok := a.mcpManager.(richToolCaller); ok {
 		result.Output, rawMeta, err = caller.CallToolWithMeta(ctx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 	} else {
 		result.Output, err = a.mcpManager.CallTool(ctx, dispatch.info.MCPName, dispatch.name, dispatch.args)
 	}
+	result.endDispatch()
 	recordToolExecutionOutcome(&result, metadata, result.Output, rawMeta, err)
 	loop.finishToolExecutionOutcome(metadata, dispatch.name, decision.Digest, result.Error)
 

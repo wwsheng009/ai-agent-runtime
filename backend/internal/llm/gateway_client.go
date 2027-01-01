@@ -180,7 +180,10 @@ func (c *GatewayClient) ResolveModelCapability(requestedModel string) (string, a
 	if err != nil || selected == nil {
 		return model, agentconfig.ModelCapabilitySpec{}, false
 	}
+	return c.selectedCapability(selected, model)
+}
 
+func (c *GatewayClient) selectedCapability(selected *SelectedResource, model string) (string, agentconfig.ModelCapabilitySpec, bool) {
 	resolvedModel := resolveGatewaySelectedModel(selected, model)
 	cards := selectedProviderModelCapabilities(selected)
 	isCodex := strings.EqualFold(gatewaySelectedProviderProtocol(selected), "codex")
@@ -412,7 +415,7 @@ func (c *GatewayClient) Call(ctx context.Context, req *LLMRequest) (*LLMResponse
 				0,
 			)
 
-			if ReplayBlocked(err) || IsHistoryRejection(err) {
+			if IsBudgetBlocked(err) || ReplayBlocked(err) || IsHistoryRejection(err) {
 				return nil, err
 			}
 			lastError = err
@@ -553,6 +556,7 @@ func (c *GatewayClient) callProvider(ctx context.Context, selected *SelectedReso
 	if selected.Provider == nil {
 		return nil, fmt.Errorf("selected provider is nil")
 	}
+	ctx = c.bindSelectedBudget(ctx, selected, model)
 	if req != nil && req.Stream {
 		return c.callProviderStreamingAggregate(ctx, selected, model, req)
 	}
@@ -1168,6 +1172,7 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 	if selected.Provider == nil {
 		return nil, fmt.Errorf("selected provider is nil")
 	}
+	ctx = c.bindSelectedBudget(ctx, selected, model)
 
 	// 创建协议适配器
 	protocol := selected.Provider.Type
@@ -1378,6 +1383,10 @@ func (c *GatewayClient) streamProvider(ctx context.Context, selected *SelectedRe
 			return
 		}
 
+		if err := finishStreamBudget(ctx, responseBody, assistantMsg); err != nil {
+			sendStreamChunk(ctx, ch, StreamChunk{Type: EventTypeError, Error: err.Error(), Cause: err, Done: true})
+			return
+		}
 		finishReason := assistantMessageFinishReason(assistantMsg)
 		sendStreamChunk(ctx, ch, StreamChunk{
 			Type:     EventTypeDone,

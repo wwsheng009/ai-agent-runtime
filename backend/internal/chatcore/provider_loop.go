@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agent"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
 	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
@@ -80,9 +82,10 @@ func HistoryCompactionReason(ctx context.Context) string {
 
 // ToolResult captures the normalized output of one tool invocation.
 type ToolResult struct {
-	Content  string                 `json:"content,omitempty"`
-	Error    string                 `json:"error,omitempty"`
-	Metadata map[string]interface{} `json:"metadata,omitempty"`
+	Dispatched bool                   `json:"-"`
+	Content    string                 `json:"content,omitempty"`
+	Error      string                 `json:"error,omitempty"`
+	Metadata   map[string]interface{} `json:"metadata,omitempty"`
 }
 
 // ToolLoopRequest describes the prepared inputs required to replay provider tool calls.
@@ -106,6 +109,8 @@ type ToolLoopRequest struct {
 	ModelCapabilityAutoCompactTokenLimit int
 	ModelCapabilityAutoCompactRoundLimit int
 	ModelCapabilityAutoCompactRoundMode  string
+	SessionPolicy                        agentconfig.SessionPolicy
+	AutomaticContinuation                bool
 	RequestProgress                      historyguard.RequestProgress
 	OnRequestProgress                    func(historyguard.RequestProgress)
 	HistoryCompactor                     HistoryCompactor
@@ -162,7 +167,9 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 				}
 			}
 			history = append(history, *msg)
-			req.RequestProgress = req.RequestProgress.AdmitInputs(*msg)
+			if !req.AutomaticContinuation {
+				req.RequestProgress = req.RequestProgress.AdmitInputs(*msg)
+			}
 		}
 		for _, warning := range llm.ValidateLocalInputImagePaths(req.ExplicitImagePaths) {
 			emitChatEvent(req.EventSink, ChatEvent{
@@ -218,7 +225,8 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 
 		sent := req.UserContext.Inject(cloneMessages(promptHistory))
 		binding := req.RequestProgress.BindRequest(req.ResolvedProvider, req.ResolvedModel, sent)
-		turn, err := req.Provider.Complete(providerCtx, ProviderTurnRequest{
+		account := llm.BudgetFor(req.RequestProgress, req.ResolvedProvider, req.SessionPolicy, sent)
+		turn, err := req.Provider.Complete(historyguard.WithBudgetRequest(providerCtx, account), ProviderTurnRequest{
 			Session:   req.Session,
 			Messages:  sent,
 			Tools:     cloneToolDefinitions(req.Tools),
@@ -233,6 +241,7 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			return nil, fmt.Errorf("provider returned no message")
 		}
 		assistantMessage := cloneMessage(turn.Message)
+		types.EnsureMessageIdentity(assistantMessage, "")
 		history = append(history, *assistantMessage)
 		binding.Sent.Codex = turn.CodexInput
 		saveProgress(req.RequestProgress.CommitRequest(binding))
@@ -270,7 +279,9 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 				Metadata:   cloneInterfaceMap(toolDefinitionMetadata(req.Tools, call.Name)),
 			})
 
+			started := time.Now()
 			toolResult := req.ToolExecutor.ExecuteTool(ctx, call)
+			elapsed := time.Since(started)
 			if toolResult.Metadata == nil {
 				toolResult.Metadata = map[string]interface{}{}
 			}
@@ -304,6 +315,10 @@ func ExecuteToolLoop(ctx context.Context, req ToolLoopRequest) (*ToolLoopResult,
 			for key, value := range types.CloneJSONMap(toolResult.Metadata) {
 				toolMessage.Metadata[key] = value
 			}
+			if toolResult.Dispatched {
+				historyguard.MarkExecution(toolMessage.Metadata, elapsed, !execution.Success)
+			}
+			types.EnsureMessageIdentity(toolMessage, "")
 			history = append(history, *toolMessage)
 
 			emitChatEvent(req.EventSink, ChatEvent{
@@ -335,19 +350,17 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 		PromptHistory: cloneMessages(history),
 	}
 	limit := req.ModelCapabilityAutoCompactRoundLimit
-	item := req.RequestProgress.Get(req.ResolvedProvider, req.ResolvedModel)
 	mode := req.ModelCapabilityAutoCompactRoundMode
-	var projected []types.Message
-	if req.HistoryCompactor != nil && limit > 0 && !historyguard.CountsRequests(mode) {
-		projected = req.UserContext.Inject(history)
+	account := llm.BudgetFor(req.RequestProgress, req.ResolvedProvider, req.SessionPolicy, req.UserContext.Inject(history))
+	ctx = historyguard.WithBudgetRequest(ctx, account)
+	hits, err := account.CompactDecision(ctx, req.ResolvedModel, mode, limit)
+	if err != nil {
+		return result, err
 	}
-	roundLimitReached := req.HistoryCompactor != nil && req.RequestProgress.LimitReached(projected, item, mode, limit)
+	rotation := len(hits) > 0 && strings.HasPrefix(hits[0], "session_")
+	roundLimitReached := req.HistoryCompactor != nil && len(hits) > 0
 	if roundLimitReached {
-		reason := "user_turn_limit"
-		if historyguard.CountsRequests(req.ModelCapabilityAutoCompactRoundMode) {
-			reason = "request_round_limit"
-		}
-		compactCtx := context.WithValue(ctx, compactReasonKey{}, reason)
+		compactCtx := context.WithValue(ctx, compactReasonKey{}, hits[0])
 		if compacted, changed, err := req.HistoryCompactor(compactCtx, history); err == nil && changed && len(compacted) > 0 {
 			if req.CountTokens != nil && req.ActiveTurnMaxTokens > 0 {
 				if tokens := req.CountTokens(compacted); tokens > req.ActiveTurnMaxTokens {
@@ -358,6 +371,9 @@ func enforceToolLoopPromptPreflight(ctx context.Context, history []types.Message
 		} else if err != nil {
 			return result, err
 		}
+	}
+	if rotation {
+		return result, fmt.Errorf("%w: %s; no safe handoff", historyguard.ErrBudgetBlocked, hits[0])
 	}
 	if req.CountTokens == nil || req.ActiveTurnMaxTokens <= 0 {
 		if compacted, changed := compactToolLoopActiveTurnReplay(history, req); changed {
