@@ -4,9 +4,10 @@
 
 由 `aicli profile create <name> --template minimal` 生成。
 
-## 五项工具白名单
+## 工具白名单
 
 - 用 `view` 读取文件，用 `grep` 搜索内容。
+- 用 `write` 创建或完整覆盖文件，支持 `custom` 压缩保存交接文档。
 - 用 `apply_patch` 新增、修改或删除文件。
 - 用 `shell` 运行验证命令。等待超时后保留返回的 `job_id`，用 `job_output` 读取后续结果。
 

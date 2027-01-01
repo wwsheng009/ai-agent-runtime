@@ -264,8 +264,8 @@ func TestRunProfileShowCommandEffectiveSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show minimal: %v", err)
 	}
-	// 只保留一种文件编辑入口，shell 超时后仍能按 job_id 读取输出。
-	wantMinimal := []string{"view", "grep", "apply_patch", "shell", "job_output"}
+	// custom 文件交接需要独立的 write 权限，apply_patch 不能代替。
+	wantMinimal := []string{"view", "grep", "write", "apply_patch", "shell", "job_output"}
 	if minimal.ToolPolicy.EffectiveAllowCount != len(wantMinimal) {
 		t.Fatalf("minimal allowlist = %v, want %v", minimal.ToolPolicy.Allowlist, wantMinimal)
 	}

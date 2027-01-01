@@ -163,6 +163,7 @@ func TestCustomHandoffWriteRespectsPolicy(t *testing.T) {
 
 func TestCustomHandoffSwitchesUpstreamSession(t *testing.T) {
 	t.Run("generated", func(t *testing.T) { checkHandoffSession(t, "{{file}}") })
+	t.Run("workspace_default", func(t *testing.T) { checkHandoffSession(t, "./.tmp/{{file}}") })
 	t.Run("subdirectory", func(t *testing.T) { checkHandoffSession(t, "./tmp/{{file}}") })
 	t.Run("fixed", func(t *testing.T) { checkHandoffSession(t, "notes/next.md") })
 }
@@ -227,6 +228,11 @@ func checkHandoffSession(t *testing.T, target string) {
 	manager := runtimetools.NewAgentAdapter(runtimetools.NewDefaultManager(nil))
 	worker := NewAgentWithLLM(&Config{Name: "test", Provider: "p", Model: "m", MaxSteps: 3, Options: map[string]any{"workspace_path": workspace}}, manager, runtime)
 	defer worker.Close()
+	// The generated handoff must work under the minimal profile, not just
+	// with an unrestricted tool policy.
+	if target == "{{file}}" {
+		worker.SetToolExecutionPolicy(memoryTemplatePolicy(t, "minimal"))
+	}
 	session := &testContextHistorySession{testHistorySession: newTestHistorySession("thread")}
 	progress := historyguard.RequestProgress{SessionID: session.SessionID()}
 	session.SetContext(historyguard.RequestProgressKey, progress.With(historyguard.RequestCount{Provider: "p", Model: "m", Count: 1}))

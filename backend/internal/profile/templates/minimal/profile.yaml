@@ -12,6 +12,7 @@ tools:
   allowlist:
     - view
     - grep
+    - write
     - apply_patch
     - shell
     - job_output

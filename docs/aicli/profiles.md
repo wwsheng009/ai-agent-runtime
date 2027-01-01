@@ -237,7 +237,9 @@ chat 启动摘要与前端只消费同一结果，不各自换算。
 | `full` | 用 `allowlist: ["*"]` 显式放行全部可用工具 | 全部 |
 | `remote` | 操作单个远端，使用前配置 `mcp.use_servers` 和远端执行范围 | 禁用本地 shell 和作业工具，远端工具由 MCP 提供 |
 
-`minimal` 的白名单只有 `view`、`grep`、`apply_patch`、`shell`、`job_output` 五项。`apply_patch` 支持新增、修改和删除文件。运行时还可提供读取大段输出所需的 `artifact_read`，因此实际工具数可能多于白名单项数。
+`minimal` 模板的工具白名单为 `view`、`grep`、`write`、`apply_patch`、`shell`、`job_output`。运行时还可提供读取大段输出所需的 `artifact_read`，因此实际工具数可能多于白名单项数。
+
+`apply_patch` 支持新增、修改和删除文件，但不能代替 `custom` 文件交接所需的 `write`。若旧版 `minimal` 缺少 `write`，请在使用文件交接前将它加入 `profile.yaml` 的 `tools.allowlist`。这项授权适用于整个 Profile，允许在审批和沙箱限制内创建或覆盖文件，不限于交接文档。
 
 模型调用 `shell` 时，后台管理器会登记作业。前台等待超时后，使用原 `job_id` 和输出偏移量调用 `job_output`，避免重复执行。只有主动创建后台任务时才需要 `job_start`。自定义白名单时也建议同时列出 `shell` 和 `job_output`，以便 CLI 和 Runtime Server 都能读取结果。
 
