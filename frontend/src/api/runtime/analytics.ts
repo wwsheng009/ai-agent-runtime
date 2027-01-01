@@ -21,6 +21,7 @@ import type {
   AnalyticsToolStatsQuery,
   AnalyticsToolStatsResponse,
   AnalyticsUsageHealth,
+  MonitorHistory,
 } from "@/types/runtime";
 
 import { buildRuntimeUrlWithQuery, fetchRuntimeJson } from "./shared";
@@ -42,7 +43,7 @@ type OverviewRequestOptions = AnalyticsRequestOptions & { signal?: AbortSignal }
 
 function overviewRequestInit({ adminToken, signal }: OverviewRequestOptions): RequestInit {
   const headers = buildAnalyticsHeaders(adminToken);
-  if (!signal) return { headers };
+  if (!signal) return { headers, signal: AbortSignal.timeout(ANALYTICS_FETCH_TIMEOUT_MS) };
   // shared 按 URL 合并无 signal 的 GET。概览每轮独立取消，且仍保留分析查询的超时。
   return {
     headers,
@@ -65,6 +66,7 @@ export async function listAnalyticsSessions(
 ): Promise<AnalyticsSessionsResponse> {
   return fetchAnalyticsJson<AnalyticsSessionsResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/sessions", {
+      monitor: options.monitor,
       from: options.from,
       to: options.to,
       provider: options.provider,
@@ -77,9 +79,7 @@ export async function listAnalyticsSessions(
       offset: options.offset,
       max_scan: options.max_scan,
     }),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 
@@ -88,6 +88,7 @@ export async function getAnalyticsSummary(
 ): Promise<AnalyticsSummaryResponse> {
   return fetchAnalyticsJson<AnalyticsSummaryResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/summary", {
+      monitor: options.monitor,
       from: options.from,
       to: options.to,
       provider: options.provider,
@@ -150,6 +151,7 @@ export async function getAnalyticsOverview(
 ): Promise<AnalyticsOverviewResponse> {
   return fetchAnalyticsJson<AnalyticsOverviewResponse>(
     buildRuntimeUrlWithQuery("/api/runtime/analytics/overview", {
+      monitor: options.monitor,
       from: options.from,
       to: options.to,
       provider: options.provider,
@@ -194,16 +196,33 @@ export function invalidateDimensionsCache(): void {
   dimensionsCache = null;
 }
 
+export function getAnalyticsMonitorHistory(
+  sessionId: string,
+  options: OverviewRequestOptions & {
+    archive_id: string; provider: string; generation: number; before?: number; window_id?: number;
+  },
+) {
+  return fetchAnalyticsJson<MonitorHistory>(
+    buildRuntimeUrlWithQuery(`/api/runtime/analytics/sessions/${encodeURIComponent(sessionId)}/monitor-history`, {
+      archive_id: options.archive_id,
+      provider: options.provider,
+      generation: options.generation,
+      before: options.before,
+      window_id: options.window_id,
+      limit: 10,
+    }),
+    overviewRequestInit(options),
+  );
+}
+
 export async function getAnalyticsSessionUsage(
   sessionId: string,
-  options: AnalyticsRequestOptions = {},
+  options: OverviewRequestOptions = {},
 ): Promise<AnalyticsSessionUsageDetail> {
   const encoded = encodeURIComponent(sessionId);
   return fetchAnalyticsJson<AnalyticsSessionUsageDetail>(
     buildRuntimeUrlWithQuery(`/api/runtime/analytics/sessions/${encoded}`, {}),
-    {
-      headers: buildAnalyticsHeaders(options.adminToken),
-    },
+    overviewRequestInit(options),
   );
 }
 

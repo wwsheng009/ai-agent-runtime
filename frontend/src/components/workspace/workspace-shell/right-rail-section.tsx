@@ -78,6 +78,7 @@ const FALLBACK_RAIL_WIDTH: RightRailWidthController = {
 };
 
 export function WorkspaceRightRailSection({
+  isResponding,
   activeSurface,
   handleOpenArtifact,
   onActiveSurfaceChange,
@@ -117,6 +118,7 @@ export function WorkspaceRightRailSection({
   const threadRelation: WorkspacePanelThreadRelation = {
     kind: getThreadRelationKind(selectedThread),
     transport: getThreadTransportKind(selectedThread),
+    isResponding,
   };
   const railStyle = {
     "--right-rail-width": `${widthController.widthPx}px`,

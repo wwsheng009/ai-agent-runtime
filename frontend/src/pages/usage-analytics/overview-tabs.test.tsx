@@ -161,6 +161,20 @@ describe("usage overview categories", () => {
     expect(errorsMock).toHaveBeenCalledTimes(1);
   });
 
+  it("scopes the monitor filter to sessions and resets pagination on change", async () => {
+    await mount("/usage?view=sessions&monitor=missing_pairs&offset=50");
+    expect(overviewMock).toHaveBeenLastCalledWith(expect.objectContaining({ monitor: "missing_pairs", offset: 50 }));
+    const select = container.querySelector('button[aria-label="上游会话"]');
+    expect(select?.textContent).toContain("配对数不足");
+    await click(select);
+    const options = [...document.querySelectorAll('[role="option"]')];
+    await click(options.find((item) => item.textContent?.includes("接近或已达上限")) ?? null);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(params().get("monitor")).toBe("near_limit");
+    expect(overviewMock).toHaveBeenLastCalledWith(expect.objectContaining({ monitor: "near_limit", offset: 0 }));
+    expect(summaryMock).not.toHaveBeenCalled();
+  });
+
   it("keeps every filter accessible in the compact grid, including grouped dates and the password field", async () => {
     await mount("/usage?view=models&q=needle&from=2026-09-01&to=2026-09-30&group_by=provider");
     const form = container.querySelector("form");
@@ -274,6 +288,28 @@ describe("usage overview categories", () => {
     expect(errorsMock).toHaveBeenCalledTimes(3);
     expect(patterns()).toBe("current");
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each(["input", "storage"])("clears visible sessions on credential change via %s even if the new read fails", async (source) => {
+    const prior = overviewResult(1);
+    const pending = deferred<unknown>();
+    overviewMock.mockResolvedValueOnce({
+      ...prior, sessions: { ...prior.sessions, sessions: [{ session_id: "private", title: "prior-only" }] },
+    }).mockReturnValueOnce(pending.promise);
+    await mount("/usage?view=sessions");
+    expect(container.textContent).toContain("prior-only");
+    if (source === "input") {
+      await changeInput("next", "password");
+    } else {
+      const key = "runtime.logs.adminToken";
+      window.localStorage.setItem(key, "next");
+      await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    }
+    expect(overviewMock).toHaveBeenLastCalledWith(expect.objectContaining({ adminToken: "next" }));
+    expect(container.textContent).not.toContain("prior-only");
+    await act(async () => { pending.reject(new Error("scope denied")); });
+    expect(container.textContent).toContain("scope denied");
+    expect(container.textContent).not.toContain("prior-only");
   });
 
   it("ignores old token errors and snapshots while the next observability request is pending", async () => {

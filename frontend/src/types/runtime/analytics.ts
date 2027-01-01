@@ -1,4 +1,7 @@
 import type { CacheRequestRecord } from "./cache";
+import type { SessionBudgetSummary, SessionMetrics } from "./session-monitor";
+
+export type * from "./session-monitor";
 
 export type AnalyticsGroupBy =
   | "day"
@@ -37,6 +40,7 @@ export type AnalyticsGlobalTotals = AnalyticsTokenTotals & {
 };
 
 export type AnalyticsSessionRollup = {
+  budget?: SessionBudgetSummary;
   session_id: string;
   runtime_session_id?: string;
   title?: string;
@@ -111,6 +115,7 @@ export type AnalyticsGroupBucket = AnalyticsTokenTotals & {
 };
 
 export type AnalyticsSessionsQuery = {
+  monitor?: string;
   from?: string;
   to?: string;
   provider?: string;
@@ -313,6 +318,7 @@ export type AnalyticsDiagnostic = {
 };
 
 export type AnalyticsSessionUsageDetail = Omit<AnalyticsResponseMeta, "data_window"> & {
+  session_metrics?: SessionMetrics;
   session: AnalyticsSessionRollup;
   steps: AnalyticsStepUsage[];
   step_count: number;

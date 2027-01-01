@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
+import { SessionMonitor } from "@/components/workspace/session-usage-panel-monitor";
 import {
   formatUsageDuration,
   formatUsageNumber,
@@ -44,7 +45,7 @@ export function SessionUsagePanel({
   });
   const summary = resolveSessionUsageSummary(usage);
   const hasData = hasSessionUsageData(summary);
-  const detailHref = sessionUsageHref(sessionId);
+  const detailHref = sessionUsageHref(usage?.session.session_id || sessionId);
   const providerLine = [summary?.provider, summary?.model].filter(Boolean).join(" / ");
 
   const metrics = summary
@@ -147,7 +148,9 @@ export function SessionUsagePanel({
         </div>
       ) : null}
 
-      {!error && !loading && !hasData ? (
+      {usage && <SessionMonitor metrics={usage.session_metrics} />}
+
+      {!error && !loading && !hasData && !usage?.session_metrics ? (
         <div className="rounded-card border border-border bg-surface-softer px-2.5 py-2 text-xs text-muted-foreground">
           <div className="font-medium text-foreground">{t("usagePanel.empty")}</div>
           <p className="mt-1 leading-5">{t("usagePanel.emptyHint")}</p>

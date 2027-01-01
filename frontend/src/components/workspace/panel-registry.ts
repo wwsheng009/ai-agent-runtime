@@ -58,6 +58,7 @@ export type WorkspacePanelWidthClass = "content" | "wide";
 export type WorkspacePanelThreadRelation = {
   kind: WorkspaceThreadRelationKind;
   transport: WorkspaceThreadTransportKind;
+  isResponding?: boolean;
 };
 
 /** 自包含面从 PanelHost 收到的上下文（刻意保持小：不引入面板内部状态）。 */

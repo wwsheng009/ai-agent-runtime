@@ -9,7 +9,7 @@
 //   * 会话尚未在分析库落库（404 API_NOT_FOUND）按「还没有数据」处理，而不是读失败：
 //     新会话在第一次带用量上报的 LLM 请求之前，分析库里必然没有它的行。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { buildSessionUsageReloadKey } from "@/components/workspace/session-usage-panel-shared";
 import { readAdminToken } from "@/lib/admin-token";
@@ -42,9 +42,14 @@ function isSessionUsageMissing(error: unknown): boolean {
   return error instanceof RuntimeApiError && error.status === 404;
 }
 
-/** 用量结果连同「它属于哪个会话」一起存，供渲染期按 sid 过滤。 */
+function subscribeToCredentials(refresh: () => void) {
+  window.addEventListener("storage", refresh);
+  return () => window.removeEventListener("storage", refresh);
+}
+
+/** Tag each result with the particular session and authorization lifetime. */
 type SessionUsageState = {
-  sessionId: string;
+  owner: object | null;
   detail: AnalyticsSessionUsageDetail | null;
   error: string | null;
   /** 会话在分析库中尚不存在（新建会话的正常状态）。 */
@@ -52,11 +57,34 @@ type SessionUsageState = {
 };
 
 const EMPTY_STATE: SessionUsageState = {
-  sessionId: "",
+  owner: null,
   detail: null,
   error: null,
   missing: false,
 };
+
+// Cost and monitor reads are independent. Never carry evidence across a
+// runtime ID change or a response that no longer exposes the monitor.
+function reconcileUsage(previous: AnalyticsSessionUsageDetail | null, raw: AnalyticsSessionUsageDetail) {
+  const detail = {
+    ...raw,
+    partial_reasons: raw.partial_reasons ?? [],
+    steps: raw.steps ?? [],
+    turns: raw.turns ?? [],
+    diagnostics: raw.diagnostics ?? [],
+    error_categories: raw.error_categories ?? {},
+  };
+  const prior = previous?.session_metrics;
+  const next = raw.session_metrics;
+  if (previous && prior && next && prior.archive_id === next.archive_id && next.revision < prior.revision &&
+      previous.session.session_id === raw.session.session_id &&
+      (previous.session.runtime_session_id || previous.session.session_id) ===
+      (raw.session.runtime_session_id || raw.session.session_id)) {
+    detail.session_metrics = prior;
+    detail.session = { ...raw.session, budget: previous.session.budget };
+  }
+  return detail;
+}
 
 export type UseSessionUsageOptions = {
   sessionId: string;
@@ -79,14 +107,15 @@ export function useSessionUsage({
   const [liveRefreshToken, setLiveRefreshToken] = useState(0);
   const requestIdRef = useRef(0);
   const sid = sessionId?.trim() ?? "";
+  const adminToken = useSyncExternalStore(subscribeToCredentials, readAdminToken, readAdminToken);
+  const owner = useMemo(() => ({ sid, adminToken }), [sid, adminToken]);
   const runtimeEventKey = buildSessionUsageReloadKey(
     lastRuntimeEventType,
     runtimeEventCount,
   );
 
-  // 纯派生：state.sessionId 与当前 sid 不一致 = 这份结果属于上一个会话，直接丢弃。
-  // 用 effect 清状态会让旧数据多闪一帧，因此按 sid 过滤而不是清空。
-  const current = state.sessionId === sid;
+  // Render-time invalidation avoids a stale frame on session or role changes.
+  const current = state.owner === owner;
   const usage = current ? state.detail : null;
   const error = current ? state.error : null;
   const sessionMissing = current && state.missing;
@@ -107,6 +136,12 @@ export function useSessionUsage({
   const refresh = useCallback(() => {
     setManualRefreshToken((token) => token + 1);
   }, []);
+
+  useEffect(() => {
+    if (!sid) return;
+    window.addEventListener("online", refresh);
+    return () => window.removeEventListener("online", refresh);
+  }, [refresh, sid]);
 
   useEffect(() => {
     if (!live || !sid) {
@@ -131,15 +166,23 @@ export function useSessionUsage({
 
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
+    const controller = new AbortController();
 
     async function load() {
       setLoading(true);
       try {
-        const detail = await getAnalyticsSessionUsage(sid, {
-          adminToken: readAdminToken(),
-        });
+        const detail = await getAnalyticsSessionUsage(sid, { adminToken: owner.adminToken, signal: controller.signal });
         if (requestIdRef.current === requestId) {
-          setState({ sessionId: sid, detail, error: null, missing: false });
+          if (detail.session.session_id !== sid && detail.session.runtime_session_id !== sid) {
+            setState({ owner, detail: null, error: null, missing: true });
+            return;
+          }
+          setState((previous) => ({
+            owner,
+            detail: reconcileUsage(previous.owner === owner ? previous.detail : null, detail),
+            error: null,
+            missing: false,
+          }));
         }
       } catch (caught) {
         if (requestIdRef.current !== requestId) {
@@ -147,11 +190,11 @@ export function useSessionUsage({
         }
         if (isSessionUsageMissing(caught)) {
           // 会话还没落库：当作「暂无数据」，不把空态渲染成一条报错。
-          setState({ sessionId: sid, detail: null, error: null, missing: true });
+          setState({ owner, detail: null, error: null, missing: true });
           return;
         }
         setState({
-          sessionId: sid,
+          owner,
           detail: null,
           error: caught instanceof Error ? caught.message : String(caught),
           missing: false,
@@ -164,7 +207,11 @@ export function useSessionUsage({
     }
 
     void load();
-  }, [sid, manualRefreshToken, eventRefreshKey, liveRefreshToken]);
+    return () => {
+      requestIdRef.current += 1;
+      controller.abort();
+    };
+  }, [owner, sid, manualRefreshToken, eventRefreshKey, liveRefreshToken]);
 
   return { error, loading, refresh, sessionMissing, usage };
 }

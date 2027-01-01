@@ -19,7 +19,7 @@ import type {
   AnalyticsUsageHealth,
 } from "@/types/runtime";
 import { AlertTriangleIcon, RotateCcwIcon, SearchIcon, ShieldIcon } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -34,6 +34,7 @@ import { LspObservabilityPanel } from "./lsp-observability-panel";
 import { SessionTable } from "./sessions";
 import { resetOverviewFilters, resolveOverviewView, selectOverviewView, type OverviewView } from "./overview-navigation";
 import { OverviewTabs } from "./overview-tabs";
+import { useOverviewRequest } from "./use-overview-request";
 
 const UsageAnalyticsCharts = lazy(() =>
   import("@/pages/usage-analytics-charts").then((module) => ({
@@ -47,35 +48,10 @@ const ProviderModelAnalysis = lazy(() =>
   })),
 );
 
-// 每组请求独立管理。筛选提交时立即使旧请求失效，手动刷新也要取消尚未触发的定时器。
-function useOverviewRequest(load: (signal: AbortSignal) => Promise<void>, delayMs = 0) {
-  const request = useRef<AbortController | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const cancel = useCallback(() => {
-    window.clearTimeout(timer.current);
-    request.current?.abort();
-  }, []);
-
-  const refresh = useCallback(() => {
-    cancel();
-    const controller = new AbortController();
-    request.current = controller;
-    void load(controller.signal);
-  }, [cancel, load]);
-
-  useLayoutEffect(() => {
-    if (delayMs) timer.current = window.setTimeout(refresh, delayMs);
-    else refresh();
-    return cancel;
-  }, [cancel, delayMs, refresh]);
-
-  return refresh;
-}
-
 export function UsageOverview() {
   const { t } = useTranslation("usageAnalytics");
   const [searchParams, setSearchParams] = useSearchParams();
-  const [adminToken, setAdminToken] = useState(readAdminToken);
+  const [adminToken, setCredential] = useState(readAdminToken);
   const [sessions, setSessions] = useState<AnalyticsSessionRollup[]>([]);
   const [groups, setGroups] = useState<AnalyticsGroupBucket[]>([]);
   const [dimensions, setDimensions] = useState(emptyDimensions);
@@ -114,7 +90,8 @@ export function UsageOverview() {
     view === "sessions";
   const groupBy = (searchParams.get("group_by") || "day") as AnalyticsGroupBy;
   const pageOffset = Math.max(0, Number.parseInt(searchParams.get("offset") || "0", 10) || 0);
-  const hasActiveFilters = analyticsFilterKeys.some((key) => searchParams.has(key)) || groupBy !== "day" || pageOffset > 0;
+  const monitor = view === "sessions" ? searchParams.get("monitor") || undefined : undefined;
+  const hasActiveFilters = !!monitor || analyticsFilterKeys.some((key) => searchParams.has(key)) || groupBy !== "day" || pageOffset > 0;
   // view 只控制呈现，不进入请求依赖；切换分类不能重取主分析数据。
   const filterParams = new URLSearchParams();
   for (const key of analyticsFilterKeys) {
@@ -134,9 +111,10 @@ export function UsageOverview() {
     directory: filters.directory,
     project: filters.project,
     status: filters.status,
+    ...(monitor && { monitor }),
     limit: 50,
     offset: pageOffset,
-  }), [filters, pageOffset]);
+  }), [filters, monitor, pageOffset]);
 
   const updateFilter = useCallback((key: string, value: string) => {
     setSearchParams((current) => {
@@ -217,6 +195,9 @@ export function UsageOverview() {
       setPartialReasons(list.partial_reasons ?? overview.summary?.partial_reasons ?? []);
       setMatched(list.total ?? overview.matched ?? 0);
       setScanned(list.scanned ?? 0);
+      // A monitor filter applies only to the sessions view; do not repeat the
+      // scoped budget lookup for two distribution charts that are not mounted.
+      if (query.monitor) return;
       // 批次 7.2：Provider & 模型分布延迟加载（不阻塞首屏）。
       // 这些数据独立渲染，在首屏数据就位后异步获取。
       void Promise.all([
@@ -229,6 +210,8 @@ export function UsageOverview() {
       });
     } catch (caught) {
       if (signal.aborted) return;
+      setSessions([]);
+      setMatched(0);
       const message = caught instanceof Error ? caught.message : String(caught);
       setError(/timeout|signal timed out|database is locked|database table is locked/i.test(message)
         ? t("loadTimeout")
@@ -248,10 +231,44 @@ export function UsageOverview() {
     refreshFailurePatterns();
   }
 
-  useEffect(() => {
-    if (adminToken.trim()) window.localStorage.setItem(adminTokenStorageKey, adminToken.trim());
-    else window.localStorage.removeItem(adminTokenStorageKey);
+  // Drop the previous scope in the same update as the credential, including
+  // the interval before the replacement overview finishes (or fails).
+  const changeCredential = useCallback((value: string) => {
+    if (value === adminToken) return;
+    setCredential(value);
+    setSessions([]);
+    setGroups([]);
+    setProviderGroups([]);
+    setModelGroups([]);
+    setDimensions(emptyDimensions);
+    setTotals(emptyTotals);
+    setCoverage(emptyCoverage);
+    setPartial(false);
+    setPartialReasons([]);
+    setMatched(0);
+    setScanned(0);
+    setSubagentSummary(null);
+    setHealth(null);
+    setToolEfficiency(null);
+    setFailurePatterns([]);
+    setFailureFilter(null);
+    setSubagentError(null);
+    setFailureError(null);
   }, [adminToken]);
+
+  function setAdminToken(value: string) {
+    if (value.trim()) window.localStorage.setItem(adminTokenStorageKey, value.trim());
+    else window.localStorage.removeItem(adminTokenStorageKey);
+    changeCredential(value);
+  }
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (!event.key || event.key === adminTokenStorageKey) changeCredential(readAdminToken());
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [changeCredential]);
 
   const groupOptions = [
     { value: "day", label: t("groupBy.day") },
@@ -331,6 +348,15 @@ export function UsageOverview() {
                   <FilterSelect compact label={t("filters.directory")} value={query.directory ?? ""} options={dimensionOptions(dimensions.directories, query.directory ?? "", t("filters.all"))} onChange={(value) => updateFilter("directory", value)} />
                   <FilterSelect compact label={t("filters.project")} value={query.project ?? ""} options={dimensionOptions(dimensions.projects, query.project ?? "", t("filters.all"))} onChange={(value) => updateFilter("project", value)} />
                   <FilterSelect compact label={t("filters.status")} value={query.status ?? ""} options={dimensionOptions(dimensions.statuses, query.status ?? "", t("filters.all"))} onChange={(value) => updateFilter("status", value)} />
+                  {view === "sessions" && (
+                    <FilterSelect compact label={t("monitor.title")} value={monitor ?? ""} onChange={(value) => updateFilter("monitor", value)} options={[
+                      { value: "", label: t("filters.all") },
+                      { value: "missing_pairs", label: t("monitor.pairs") },
+                      { value: "near_limit", label: t("monitor.handoff") },
+                      { value: "unmet", label: t("monitor.unmet") },
+                      { value: "partial", label: t("monitor.partial") },
+                    ]} />
+                  )}
                   {usesGroupBy ? (
                     <FilterSelect compact label={t("filters.groupBy")} value={groupBy} options={groupOptions} onChange={(value) => updateFilter("group_by", value)} />
                   ) : null}

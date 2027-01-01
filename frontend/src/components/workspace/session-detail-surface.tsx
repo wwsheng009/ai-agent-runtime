@@ -55,6 +55,8 @@ import { type RuntimeSessionRecord } from "@/types/runtime";
 
 export type SessionDetailSurfaceProps = {
   sessionId: string;
+  lastRuntimeEventType?: string;
+  runtimeEventCount?: number;
   workspacePath?: string;
   /** 当前线程 ↔ 运行时会话的关联快照；缺省时不渲染关联状态区块（独立挂载/测试）。 */
   threadRelation?: WorkspacePanelThreadRelation;
@@ -327,6 +329,8 @@ function SessionDetailFieldsCard({
 
 export function SessionDetailSurface({
   sessionId,
+  lastRuntimeEventType,
+  runtimeEventCount,
   threadRelation,
   workspacePath,
 }: SessionDetailSurfaceProps) {
@@ -464,7 +468,12 @@ export function SessionDetailSurface({
       <SessionDetailRoutingSection sessionId={sessionId} />
 
       {/* 「会话用量」子面板：原先挂在 artifact 面板的 usage tab 上，现移入会话详情，标签由面板自身呈现。 */}
-      <SessionUsagePanel sessionId={sessionId} />
+      <SessionUsagePanel
+        sessionId={sessionId}
+        isResponding={threadRelation?.isResponding}
+        lastRuntimeEventType={lastRuntimeEventType}
+        runtimeEventCount={runtimeEventCount}
+      />
     </section>
   );
 }

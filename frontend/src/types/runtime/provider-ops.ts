@@ -82,7 +82,22 @@ export type ProviderInlineReasoningConfig = {
  * 零值出现（`input_modalities: null`、`max_tokens: 0`、`native_tools: {..false}`），
  * 前端合并进草稿时按「非空值才覆盖」处理，避免零值抹平已保存的能力声明。
  */
-export type ProviderModelCapabilitySpec = {
+export type ProviderSessionPolicy = {
+  auto_compact_message_limit?: number;
+  auto_compact_assistant_turn_limit?: number;
+  auto_compact_assistant_turn_reserve?: number;
+  auto_compact_call_limit?: number;
+  auto_compact_call_reserve?: number;
+  session_requirements?: {
+    min_user_interactions?: number;
+    min_history_assistant_messages?: number;
+    require_system_instruction?: boolean;
+    require_valid_tool_definition?: boolean;
+    min_paired_tool_calls?: number;
+  };
+};
+
+export type ProviderModelCapabilitySpec = ProviderSessionPolicy & {
   input_modalities?: string[] | null;
   user_agent_mode?: "inherit" | "codex" | "custom" | string;
   user_agent?: string;

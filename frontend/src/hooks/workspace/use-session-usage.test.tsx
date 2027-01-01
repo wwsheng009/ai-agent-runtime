@@ -154,6 +154,65 @@ describe("useSessionUsage", () => {
     expect(latest?.error).toBeNull();
   });
 
+  it("accepts a replacement ledger with a lower revision under the same session ID", async () => {
+    const result = (archive_id: string, revision: number) => ({
+      ...detail("same", revision),
+      session: { session_id: "same", budget: { revision } },
+      session_metrics: { archive_id, revision },
+    });
+    getAnalyticsSessionUsageMock.mockResolvedValueOnce(result("first", 50))
+      .mockResolvedValueOnce(result("second", 2))
+      .mockResolvedValueOnce(result("second", 1));
+    render("same");
+    await flush();
+    expect(latest?.usage?.session_metrics?.revision).toBe(50);
+    for (let n = 0; n < 2; n++) {
+      await act(async () => { latest?.refresh(); });
+      expect(latest?.usage?.session_metrics).toEqual({ archive_id: "second", revision: 2 });
+      expect(latest?.usage?.session.budget?.revision).toBe(2);
+    }
+  });
+
+  it("keeps newer evidence only for the same visible session and runtime ID", async () => {
+    const snapshot = (revision: number, runtime = "runtime-a") => ({
+      ...detail("a", revision),
+      session: { session_id: "a", runtime_session_id: runtime, budget: { revision } },
+      session_metrics: { revision },
+    });
+    getAnalyticsSessionUsageMock.mockResolvedValueOnce(snapshot(8))
+      .mockResolvedValueOnce(snapshot(6))
+      .mockResolvedValueOnce(snapshot(2, "runtime-b"))
+      .mockResolvedValueOnce(detail("a", 3));
+    render("a");
+    await flush();
+    for (const expected of [8, 2, undefined]) {
+      act(() => { window.dispatchEvent(new Event("online")); });
+      await flush();
+      expect(latest?.usage?.session_metrics?.revision).toBe(expected);
+      expect(latest?.usage?.session.budget?.revision).toBe(expected);
+    }
+  });
+
+  it("discards late responses and invalidates evidence on a credential change", async () => {
+    let late!: (d: AnalyticsSessionUsageDetail) => void;
+    getAnalyticsSessionUsageMock.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }))
+      .mockResolvedValueOnce(detail("b", 9))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render("a");
+    render("b");
+    await flush();
+    late(detail("a", 8));
+    await flush();
+    expect(latest?.usage?.session.session_id).toBe("b");
+    try {
+      window.localStorage.setItem("runtime.logs.adminToken", "different-scope");
+      act(() => { window.dispatchEvent(new Event("storage")); });
+      expect(latest?.usage).toBeNull();
+    } finally {
+      window.localStorage.removeItem("runtime.logs.adminToken");
+    }
+  });
+
   it("切到草稿会话（空 id）不发请求也不残留数据", async () => {
     getAnalyticsSessionUsageMock.mockImplementation(async (sessionId: string) =>
       detail(sessionId, 2_833),

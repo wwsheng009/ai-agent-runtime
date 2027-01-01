@@ -4,12 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { TabSwitcher } from "@/components/ui/tab-switcher";
-import { getAnalyticsSessionUsage } from "@/lib/runtime-api";
+import { BudgetLabel, SessionMonitor } from "@/components/workspace/session-usage-panel-monitor";
+import { useSessionUsage } from "@/hooks/workspace/use-session-usage";
 import { cn } from "@/lib/utils";
 import { CacheAnalyticsPanel } from "@/pages/cache-analytics-page";
 import type { AnalyticsDiagnostic, AnalyticsSessionRollup, AnalyticsSessionUsageDetail, AnalyticsTurnUsage } from "@/types/runtime";
 import { AlertTriangleIcon, CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
@@ -86,6 +86,10 @@ export function SessionTable({ sessions, total, loading, search, offset, pageSiz
                   <dt className="text-xs uppercase tracking-[0.12em] text-muted-foreground">{t("sessions.columns.coverage")}</dt>
                   <dd className="mt-1"><QualityBadge quality={session.usage_quality} coverage={session.usage_coverage} partial={session.partial} /></dd>
                 </div>
+                <div className="col-span-full">
+                  <dt className="text-xs text-muted-foreground">{t("monitor.title")}</dt>
+                  <dd><BudgetLabel budget={session.budget} /></dd>
+                </div>
               </dl>
               <div className="mt-3 flex items-center justify-between border-t border-border pt-2 text-xs text-muted-foreground">
                 <span>{formatTimestamp(session.start_time)}</span>
@@ -111,13 +115,14 @@ export function SessionTable({ sessions, total, loading, search, offset, pageSiz
               <th className="px-3 py-2 font-medium">{t("sessions.columns.turns")}</th>
               <th className="px-3 py-2 font-medium">{t("sessions.columns.errors")}</th>
               <th className="px-3 py-2 font-medium">{t("sessions.columns.coverage")}</th>
+              <th className="px-3 py-2 font-medium">{t("monitor.title")}</th>
               <th className="px-3 py-2 font-medium">{t("sessions.columns.status")}</th>
               <th className="relative w-10 px-2 py-2"><span className="sr-only">{t("sessions.columns.action")}</span></th>
             </tr>
           </thead>
           <tbody>
             {sessions.length === 0 ? (
-              <tr><td colSpan={10} className="px-3 py-10 text-center text-muted-foreground">{loading ? t("loading") : t("sessions.empty")}</td></tr>
+              <tr><td colSpan={11} className="px-3 py-10 text-center text-muted-foreground">{loading ? t("loading") : t("sessions.empty")}</td></tr>
             ) : sessions.map((session) => {
               const href = `/usage/sessions/${encodeURIComponent(session.session_id)}${search ? `?${search}` : ""}`;
               return (
@@ -133,6 +138,7 @@ export function SessionTable({ sessions, total, loading, search, offset, pageSiz
                   <td className="px-3 py-2.5 tabular-nums">{formatNumber(session.turn_count)}</td>
                   <td className="px-3 py-2.5"><span className={cn("tabular-nums", session.failed_turns > 0 && "text-analytics-danger")}>{formatNumber(session.failed_turns)}</span><div className="text-xs text-muted-foreground">{t("sessions.llmErrors", { count: session.llm_errors ?? 0 })}</div></td>
                   <td className="px-3 py-2.5"><QualityBadge quality={session.usage_quality} coverage={session.usage_coverage} partial={session.partial} /></td>
+                  <td className="min-w-40 px-3 py-2.5"><BudgetLabel budget={session.budget} /></td>
                   <td className="px-3 py-2.5"><Badge className={statusTone(session.status)}>{session.status || t("status.unknown")}</Badge></td>
                   <td className="px-2 py-2.5"><Link to={href} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "h-8 w-8 px-0")} aria-label={t("sessions.open", { id: session.session_id })}><ChevronRightIcon size={15} /></Link></td>
                 </tr>
@@ -156,38 +162,12 @@ export function SessionDetail() {
   const { t } = useTranslation("usageAnalytics");
   const { sessionId = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [detail, setDetail] = useState<AnalyticsSessionUsageDetail | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { usage: detail, loading, error, refresh, sessionMissing } = useSessionUsage({ sessionId });
   const adminToken = readAdminToken();
   const tabParam = searchParams.get("tab");
   const tab: SessionTab = isSessionTab(tabParam) ? tabParam : "overview";
   const errorCategory = (searchParams.get("error_category") ?? "").trim();
 
-  const load = useCallback(async () => {
-    if (!sessionId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const raw = await getAnalyticsSessionUsage(sessionId, { adminToken });
-      // 后端（Go）空切片可能序列化为 null，统一归一化为空数组，
-      // 避免 QualityNotice/Diagnostics/TurnTable 取 .length 时崩溃白屏。
-      setDetail({
-        ...raw,
-        partial_reasons: raw.partial_reasons ?? [],
-        steps: raw.steps ?? [],
-        turns: raw.turns ?? [],
-        diagnostics: raw.diagnostics ?? [],
-        error_categories: raw.error_categories ?? {},
-      });
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLoading(false);
-    }
-  }, [adminToken, sessionId]);
-
-  useEffect(() => { void load(); }, [load]);
   const selectTab = (next: SessionTab) => {
     setSearchParams((current) => {
       const params = new URLSearchParams(current);
@@ -213,10 +193,12 @@ export function SessionDetail() {
   return (
     <div className="min-h-screen min-w-0 overflow-x-hidden bg-[var(--workspace-shell-bg)] text-foreground">
       <div className="mx-auto flex min-h-screen w-full max-w-[1480px] flex-col gap-2 px-2.5 py-2.5 sm:px-3">
-        <AnalyticsHeader onRefresh={() => void load()} refreshing={loading} />
+        <AnalyticsHeader onRefresh={refresh} refreshing={loading} />
         <main className="flex min-w-0 flex-1 flex-col gap-2">
           {error ? (
             <div role="alert" className="rounded-panel border border-analytics-danger-border bg-analytics-danger-soft px-3 py-2.5 text-sm text-analytics-danger">{t("loadError")}: {error}</div>
+          ) : sessionMissing ? (
+            <div role="status" className="surface-panel rounded-panel-lg p-6 text-sm text-muted-foreground">{t("monitor.noUsage")}</div>
           ) : !detail ? (
             <div className="surface-panel flex min-h-60 items-center justify-center rounded-panel-lg text-sm text-muted-foreground"><RefreshCwIcon size={16} className={cn("mr-2", loading && "animate-spin")} />{t("loading")}</div>
           ) : (
@@ -301,6 +283,9 @@ function SessionOverview({ detail }: { detail: AnalyticsSessionUsageDetail }) {
         <Metric label={t("metrics.duration")} value={formatDuration(session.total_duration_ms)} detail={t("detail.reconciliation", { status: t(reconciliationKey(session.reconciliation_status)), delta: formatNumber(Math.abs(session.reconciliation_delta)) })} />
         <Metric label={t("metrics.firstToken")} value={formatFirstToken(session.average_first_token_ms) ?? t("metrics.notCollected")} detail={t("metrics.firstTokenDetail", { count: session.first_token_samples ?? 0 })} />
       </section>
+      <div className="surface-panel min-w-0 rounded-panel-lg p-3 sm:p-4">
+        <SessionMonitor sessionId={session.runtime_session_id || session.session_id} metrics={detail.session_metrics} expanded />
+      </div>
       <TurnTable turns={detail.turns} compact viewSessionId={session.session_id} />
     </>
   );
