@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -248,26 +246,8 @@ Skill body for %s.
 
 func isolatedCodexSkillsTestRoot(t *testing.T) string {
 	t.Helper()
-
-	if runtime.GOOS != "windows" {
-		return t.TempDir()
-	}
-
-	drive := filepath.VolumeName(os.TempDir())
-	if drive == "" {
-		drive = "C:"
-	}
-
-	root := filepath.Join(drive+string(filepath.Separator), "codex-skill-test", sanitizeCodexSkillsTestComponent(t.Name()))
-	require.NoError(t, os.RemoveAll(root))
-	require.NoError(t, os.MkdirAll(root, 0o755))
-	t.Cleanup(func() {
-		_ = os.RemoveAll(root)
-	})
+	root := t.TempDir()
+	// Stop discovery before it picks up an enclosing repository's .agents/skills.
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o755))
 	return root
-}
-
-func sanitizeCodexSkillsTestComponent(name string) string {
-	replacer := strings.NewReplacer("\\", "_", "/", "_", ":", "_", " ", "_")
-	return replacer.Replace(name)
 }
