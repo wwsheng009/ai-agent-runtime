@@ -385,6 +385,7 @@ func runStatsSessions(opts statsSessionsOptions) int {
 	if err != nil {
 		return statsFailDeterministic(opts.statsOutput, fmt.Errorf("查询会话列表失败：%w", err))
 	}
+	statsAttachMonitors(opts.dbPath, result.Sessions, nil)
 	if opts.json {
 		return statsWriteJSON(opts.statsOutput, result)
 	}
@@ -409,11 +410,12 @@ func runStatsSessions(opts statsSessionsOptions) int {
 			strconv.Itoa(session.SubagentFailures),
 			statsDashIfEmpty(session.Status),
 			statsFormatTime(session.LastObservedAt),
+			statsBudgetLabel(session.Budget),
 		})
 	}
 	statsWriteTable(opts.out, []string{
 		"SESSION_ID", "TITLE", "MODEL", "REQUESTS", "TOKENS",
-		"TOOL_CALLS", "TOOL_FAIL", "SUBAGENTS", "SUBAGENT_FAIL", "STATUS", "LAST_ACTIVE",
+		"TOOL_CALLS", "TOOL_FAIL", "SUBAGENTS", "SUBAGENT_FAIL", "STATUS", "LAST_ACTIVE", "GEN TURNS CALLS",
 	}, rows)
 	return statsExitOK
 }
@@ -448,6 +450,7 @@ func runStatsSession(opts statsSessionOptions) int {
 		}
 		return statsFailDeterministic(opts.statsOutput, fmt.Errorf("查询会话明细失败：%w", err))
 	}
+	statsAttachMonitors(opts.dbPath, []usageanalytics.SessionRollup{detail.Session}, &detail)
 	if opts.json {
 		return statsWriteJSON(opts.statsOutput, detail)
 	}
@@ -594,6 +597,9 @@ func statsRenderSessionDetail(w io.Writer, detail usageanalytics.SessionUsageDet
 	fmt.Fprintf(w, "工具调用: %d（失败 %d）  子代理: %d（失败 %d）  步骤记录: %d\n",
 		session.ToolCallsObserved, session.ToolFailures,
 		session.SubagentRuns, session.SubagentFailures, detail.StepCount)
+	for _, line := range sessionMonitorLines(detail.SessionMetrics) {
+		fmt.Fprintln(w, line)
+	}
 
 	if len(detail.Turns) > 0 {
 		fmt.Fprintf(w, "\n轮次 (%d):\n", len(detail.Turns))

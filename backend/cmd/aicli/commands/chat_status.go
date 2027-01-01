@@ -144,6 +144,13 @@ func buildChatStatusBoxLines(session *ChatSession, contentWidth int) []string {
 	for _, row := range rows {
 		innerLines = append(innerLines, buildChatStatusKeyValueLines(row.Label, row.Value, contentWidth)...)
 	}
+	for i, line := range sessionMonitorLines(currentSessionMonitor(session, currentRuntimeSessionID(session))) {
+		label := "·"
+		if i == 0 {
+			label = "Upstream"
+		}
+		innerLines = append(innerLines, buildChatStatusKeyValueLines(label, line, contentWidth)...)
+	}
 	if last := lastChatCodexRequest(session); last != nil {
 		innerLines = append(innerLines, "")
 		innerLines = append(innerLines, codexStatusLines(*last, contentWidth)...)

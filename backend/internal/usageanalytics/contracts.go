@@ -11,7 +11,11 @@
 //   - service.go  Attach/Close 生命周期与路径解析
 package usageanalytics
 
-import "time"
+import (
+	"time"
+
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
+)
 
 // SchemaVersion 分析契约版本（与旧 chataloganalytics 保持一致，前端无需感知换库）。
 const SchemaVersion = "runtime.analytics.v1"
@@ -42,43 +46,85 @@ type Query struct {
 	// （schema v9）。默认 false：子会话请求已 rollup 到根会话行，列表只读
 	// 根行以避免全局统计重复计数；置 true 用于诊断/审计视图。
 	IncludeChildSessions bool
+	// Request-scoped: never shared via the aggregate cache.
+	monitor *monitorSelection
+}
+
+// SessionBudgetSummary is scoped to the row itself even when its cost
+// rollup includes children. It is not filtered by the analytics time range.
+type SessionBudgetSummary struct {
+	Revision     int64                   `json:"revision"`
+	Generation   int                     `json:"generation"`
+	Calls        *historyguard.Allowance `json:"calls,omitempty"`
+	Turns        *historyguard.Allowance `json:"turns,omitempty"`
+	Requirements string                  `json:"requirements"`
+	Partial      bool                    `json:"partial"`
+	// MissingPairs means the last input fell short of the configured minimum,
+	// not that a particular execution result was lost.
+	MissingPairs bool `json:"missing_pairs,omitempty"`
+	PendingPairs *int `json:"pending_pairs,omitempty"`
+}
+
+func (r *SessionRollup) AttachMonitor(m *historyguard.SessionMonitor) {
+	r.Budget = nil
+	if m == nil {
+		return
+	}
+	c := m.Current
+	r.Budget = &SessionBudgetSummary{Revision: m.Revision, Generation: c.Generation, Calls: c.Calls, Turns: c.Turns, PendingPairs: c.PendingPairs,
+		Requirements: c.Requirements.Status, Partial: c.Unknown || c.Uncertain > 0 || c.Pending > 0 || c.Requirements.Status == "unknown" || c.Requirements.Status == ""}
+	if c.Unknown {
+		r.Budget.Calls, r.Budget.Turns = nil, nil
+		if r.Budget.Requirements == "met" {
+			r.Budget.Requirements = "unknown"
+		}
+	}
+	for _, check := range c.Requirements.Checks {
+		if check.Status == "unknown" {
+			r.Budget.Partial = true
+		}
+		if check.Name == "paired_tool_calls" && check.Status == "unmet" {
+			r.Budget.MissingPairs = true
+		}
+	}
 }
 
 // SessionRollup is a coarse per-session usage record for list/global views.
 type SessionRollup struct {
-	SessionID            string    `json:"session_id"`
-	RuntimeSessionID     string    `json:"runtime_session_id,omitempty"`
-	Title                string    `json:"title,omitempty"`
-	TitleSource          string    `json:"title_source,omitempty"`
-	Directory            string    `json:"directory"`
-	Project              string    `json:"project,omitempty"`
-	RelPath              string    `json:"-"`
-	StartTime            time.Time `json:"start_time"`
-	EndTime              time.Time `json:"end_time,omitempty"`
-	LastObservedAt       time.Time `json:"last_observed_at,omitempty"`
-	Status               string    `json:"status,omitempty"`
-	Provider             string    `json:"provider,omitempty"`
-	Protocol             string    `json:"protocol,omitempty"`
-	Model                string    `json:"model,omitempty"`
-	BaseURL              string    `json:"-"`
-	Stream               bool      `json:"stream,omitempty"`
-	TotalRequests        int       `json:"total_requests"`
-	TotalResponses       int       `json:"total_responses"`
-	TotalToolCalls       int       `json:"total_tool_calls"`
-	TotalTokens          int       `json:"total_tokens"`
-	PromptTokens         int       `json:"prompt_tokens,omitempty"`
-	CompletionTokens     int       `json:"completion_tokens,omitempty"`
-	CachedTokens         int       `json:"cached_tokens,omitempty"`
-	ReasoningTokens      int       `json:"reasoning_tokens,omitempty"`
-	LLMRequests          int       `json:"llm_requests,omitempty"`
-	LLMRequestsWithUsage int       `json:"llm_requests_with_usage,omitempty"`
-	LLMSuccesses         int       `json:"llm_successes,omitempty"`
-	LLMErrors            int       `json:"llm_errors,omitempty"`
-	TurnCount            int       `json:"turn_count"`
-	FailedTurns          int       `json:"failed_turns"`
-	RecoveredTurns       int       `json:"recovered_turns"`
-	ToolResultsObserved  int       `json:"tool_results_observed"`
-	ToolErrors           int       `json:"tool_errors"`
+	Budget               *SessionBudgetSummary `json:"budget,omitempty"`
+	SessionID            string                `json:"session_id"`
+	RuntimeSessionID     string                `json:"runtime_session_id,omitempty"`
+	Title                string                `json:"title,omitempty"`
+	TitleSource          string                `json:"title_source,omitempty"`
+	Directory            string                `json:"directory"`
+	Project              string                `json:"project,omitempty"`
+	RelPath              string                `json:"-"`
+	StartTime            time.Time             `json:"start_time"`
+	EndTime              time.Time             `json:"end_time,omitempty"`
+	LastObservedAt       time.Time             `json:"last_observed_at,omitempty"`
+	Status               string                `json:"status,omitempty"`
+	Provider             string                `json:"provider,omitempty"`
+	Protocol             string                `json:"protocol,omitempty"`
+	Model                string                `json:"model,omitempty"`
+	BaseURL              string                `json:"-"`
+	Stream               bool                  `json:"stream,omitempty"`
+	TotalRequests        int                   `json:"total_requests"`
+	TotalResponses       int                   `json:"total_responses"`
+	TotalToolCalls       int                   `json:"total_tool_calls"`
+	TotalTokens          int                   `json:"total_tokens"`
+	PromptTokens         int                   `json:"prompt_tokens,omitempty"`
+	CompletionTokens     int                   `json:"completion_tokens,omitempty"`
+	CachedTokens         int                   `json:"cached_tokens,omitempty"`
+	ReasoningTokens      int                   `json:"reasoning_tokens,omitempty"`
+	LLMRequests          int                   `json:"llm_requests,omitempty"`
+	LLMRequestsWithUsage int                   `json:"llm_requests_with_usage,omitempty"`
+	LLMSuccesses         int                   `json:"llm_successes,omitempty"`
+	LLMErrors            int                   `json:"llm_errors,omitempty"`
+	TurnCount            int                   `json:"turn_count"`
+	FailedTurns          int                   `json:"failed_turns"`
+	RecoveredTurns       int                   `json:"recovered_turns"`
+	ToolResultsObserved  int                   `json:"tool_results_observed"`
+	ToolErrors           int                   `json:"tool_errors"`
 	// schema v2（方案 §4 批次 1.3）：工具/子代理维度增量字段，仅增不改。
 	ToolCallsObserved   int     `json:"tool_calls_observed,omitempty"`
 	ToolFailures        int     `json:"tool_failures,omitempty"`
@@ -313,14 +359,15 @@ type Diagnostic struct {
 
 // SessionUsageDetail is the per-session analytics payload.
 type SessionUsageDetail struct {
-	SchemaVersion   string         `json:"schema_version"`
-	GeneratedAt     time.Time      `json:"generated_at"`
-	Session         SessionRollup  `json:"session"`
-	Steps           []StepUsage    `json:"steps"`
-	StepCount       int            `json:"step_count"`
-	Turns           []TurnUsage    `json:"turns"`
-	Diagnostics     []Diagnostic   `json:"diagnostics"`
-	ErrorCategories map[string]int `json:"error_categories"`
+	SessionMetrics  *historyguard.SessionMonitor `json:"session_metrics,omitempty"`
+	SchemaVersion   string                       `json:"schema_version"`
+	GeneratedAt     time.Time                    `json:"generated_at"`
+	Session         SessionRollup                `json:"session"`
+	Steps           []StepUsage                  `json:"steps"`
+	StepCount       int                          `json:"step_count"`
+	Turns           []TurnUsage                  `json:"turns"`
+	Diagnostics     []Diagnostic                 `json:"diagnostics"`
+	ErrorCategories map[string]int               `json:"error_categories"`
 	// schema v2：工具/子代理明细与失败模式 Top-N（增量字段）。
 	Tools          []ToolStat     `json:"tools"`
 	Subagents      []SubagentStat `json:"subagents"`

@@ -113,8 +113,9 @@ type inflightRequest struct {
 
 // collector 订阅 runtime EventBus 并实时 UPSERT 分析库。
 type collector struct {
-	store  *Store
-	lookup SessionMetaLookup
+	store   *Store
+	lookup  SessionMetaLookup
+	archive *monitorWriter
 	// lineage 宿主父链来源（可为 nil）；learned 是 subagent.started/completed
 	// 事件学习到的 child→父链映射（mu 保护），作为第三优先级兜底。
 	lineage SessionLineageLookup
@@ -152,6 +153,9 @@ func newCollector(store *Store, lookup SessionMetaLookup, now func() time.Time, 
 func (c *collector) subscribe(bus *runtimeevents.Bus) {
 	if c == nil || bus == nil {
 		return
+	}
+	if lookup, ok := c.lookup.(monitorLookup); ok && !c.store.ReadOnly() {
+		c.archive = c.startMonitorWriter(lookup)
 	}
 	for _, eventType := range []string{
 		EventLLMRequestStarted, EventLLMRequestFinished,
@@ -193,6 +197,7 @@ func (c *collector) close() {
 		}
 	}
 	c.unsubs = nil
+	c.archive.close()
 	c.mu.Lock()
 	c.inflight = make(map[string]*inflightRequest)
 	c.turnToolStats = make(map[string]*turnToolStats)
@@ -211,6 +216,7 @@ func (c *collector) handleEvent(event runtimeevents.Event) {
 		c.onSessionStart(event)
 	case EventSessionEnd, EventSessionInterrupted:
 		c.onSessionTerminal(event)
+		c.archive.enqueue(event.SessionID)
 	case EventToolRequested:
 		c.onToolRequested(event)
 	case EventToolCompleted:
@@ -318,6 +324,7 @@ func (c *collector) onRequestFinished(event runtimeevents.Event) {
 	if inflight.sessionID == "" {
 		inflight.sessionID = sessionID
 	}
+	c.archive.enqueue(inflight.sessionID)
 	if inflight.traceID == "" {
 		inflight.traceID = event.TraceID
 		if inflight.traceID == "" {

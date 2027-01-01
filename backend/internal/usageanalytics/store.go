@@ -355,6 +355,25 @@ func (s *Store) migrate(busyTimeout time.Duration) error {
 		fmt.Sprintf("PRAGMA journal_size_limit=%d", defaultWALSizeLimit),
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA foreign_keys=ON",
+		`CREATE TABLE IF NOT EXISTS usage_monitor_attempts (
+  session_id TEXT NOT NULL, archive_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+  provider TEXT NOT NULL, generation INTEGER NOT NULL, window_id INTEGER NOT NULL,
+  started_at_unix_nano INTEGER NOT NULL, payload_bytes INTEGER NOT NULL,
+  eligible INTEGER NOT NULL, reported_input INTEGER, cache_read INTEGER,
+  request_json TEXT NOT NULL, tools_json TEXT NOT NULL, tool_count INTEGER NOT NULL,
+  PRIMARY KEY(session_id, archive_id, attempt)
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_usage_monitor_time ON usage_monitor_attempts(started_at_unix_nano)`,
+		`CREATE INDEX IF NOT EXISTS idx_usage_monitor_thread ON usage_monitor_attempts(session_id, archive_id, provider, generation, attempt, tool_count)`,
+		`CREATE INDEX IF NOT EXISTS idx_usage_monitor_window ON usage_monitor_attempts(session_id, archive_id, provider, generation, window_id, attempt)`,
+		`CREATE INDEX IF NOT EXISTS idx_usage_monitor_turn ON usage_monitor_attempts(session_id, archive_id, provider, generation, ` + monitorTurnRefSQL + `, attempt)`,
+		`CREATE TABLE IF NOT EXISTS usage_monitor_heads (
+  session_id TEXT NOT NULL, archive_id TEXT NOT NULL, through_attempt INTEGER NOT NULL,
+  PRIMARY KEY(session_id, archive_id)
+)`,
+		`CREATE TABLE IF NOT EXISTS usage_monitor_retention (
+  id INTEGER PRIMARY KEY CHECK(id=1), cutoff_ns INTEGER NOT NULL
+)`,
 		`CREATE TABLE IF NOT EXISTS usage_requests (
   llm_request_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,

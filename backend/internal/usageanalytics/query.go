@@ -79,6 +79,10 @@ func buildWhere(q Query, sessionStart, childFilter string) whereClause {
 		sessionStart = sessionStartExpr
 	}
 	clause := whereClause{sql: "1=1"}
+	if q.monitor != nil {
+		clause.sql += " AND s.session_id IN (SELECT value FROM json_each(?))"
+		clause.args = append(clause.args, q.monitor.ids)
+	}
 	if !q.IncludeChildSessions && strings.TrimSpace(childFilter) != "" {
 		clause.sql += " AND " + childFilter
 	}
@@ -514,6 +518,11 @@ func (s *Store) ListSessions(q Query) (ListResult, error) {
 		rollups, err = scanSessionRows(pageRows)
 		if err != nil {
 			return ListResult{}, fmt.Errorf("scan analytics sessions: %w", err)
+		}
+	}
+	if q.monitor != nil {
+		for i := range rollups {
+			rollups[i].Budget = q.monitor.summaries[rollups[i].SessionID]
 		}
 	}
 	result.Sessions = rollups

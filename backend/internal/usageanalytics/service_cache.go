@@ -93,7 +93,7 @@ func (c *analyticsQueryCache) put(key analyticsCacheKey, generation uint64, valu
 
 // lookup 缓存读；未命中/过期/代数变化返回 ok=false。
 func (s *Service) cacheLookup(op string, q Query) (interface{}, bool) {
-	if s == nil || s.cache == nil || s.store == nil {
+	if s == nil || s.cache == nil || s.store == nil || q.monitor != nil {
 		return nil, false
 	}
 	return s.cache.get(analyticsCacheKey{op: op, q: q}, s.store.statsGen.Load())
@@ -101,7 +101,7 @@ func (s *Service) cacheLookup(op string, q Query) (interface{}, bool) {
 
 // cachePut 缓存写。
 func (s *Service) cachePut(op string, q Query, value interface{}) {
-	if s == nil || s.cache == nil || s.store == nil {
+	if s == nil || s.cache == nil || s.store == nil || q.monitor != nil {
 		return
 	}
 	s.cache.put(analyticsCacheKey{op: op, q: q}, s.store.statsGen.Load(), value)

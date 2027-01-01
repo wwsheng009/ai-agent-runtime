@@ -17,10 +17,37 @@ import (
 // ============================================================================
 // 用量分析端点（runtime.analytics.v1）——DB-only。
 //
-// 数据源唯一：usageanalytics.Service（~/.aicli/sessions/runtime/usage_analytics.sqlite，
+// 统计数据：usageanalytics.Service（~/.aicli/sessions/runtime/usage_analytics.sqlite，
 // 由 runtime EventBus 事件实时写入）。不再扫描 chat-logs 目录。
+// 上游额度单独只读查询本地会话账本，不能由聚合统计反推。
 // 认证与错误码保持原行为（authorizeUsageAdmin，Bearer admin token）。
 // ============================================================================
+
+func (h *Handler) analyticsSessionQuery(w http.ResponseWriter, r *http.Request) (*usageanalytics.Service, usageanalytics.Query) {
+	query, err := parseAnalyticsQuery(r)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return nil, query
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("monitor"))
+	switch filter {
+	case "", "missing_pairs", "near_limit", "unmet", "partial":
+	default:
+		h.writeError(w, http.StatusBadRequest, errors.New(errors.ErrValidationFailed, "invalid monitor filter"))
+		return nil, query
+	}
+	service := h.ensureUsageAnalyticsService(w)
+	if service != nil && filter != "" {
+		err = service.FilterMonitors(r.Context(), &query, filter, func(rows []usageanalytics.SessionRollup) error {
+			return h.attachSessionMonitors(r, rows, nil)
+		})
+		if err != nil {
+			h.writeError(w, http.StatusInternalServerError, err)
+			return nil, query
+		}
+	}
+	return service, query
+}
 
 // ListAnalyticsSessions returns per-session usage rollups from the analytics DB.
 func (h *Handler) ListAnalyticsSessions(w http.ResponseWriter, r *http.Request) {
@@ -28,12 +55,7 @@ func (h *Handler) ListAnalyticsSessions(w http.ResponseWriter, r *http.Request) 
 		h.writeError(w, http.StatusForbidden, err)
 		return
 	}
-	query, err := parseAnalyticsQuery(r)
-	if err != nil {
-		h.writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	service := h.ensureUsageAnalyticsService(w)
+	service, query := h.analyticsSessionQuery(w, r)
 	if service == nil {
 		return
 	}
@@ -41,6 +63,9 @@ func (h *Handler) ListAnalyticsSessions(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	if !query.MonitorFiltered() {
+		h.attachSessionMonitors(r, result.Sessions, nil)
 	}
 	h.writeJSON(w, http.StatusOK, result)
 }
@@ -51,12 +76,7 @@ func (h *Handler) GetAnalyticsSummary(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusForbidden, err)
 		return
 	}
-	query, err := parseAnalyticsQuery(r)
-	if err != nil {
-		h.writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	service := h.ensureUsageAnalyticsService(w)
+	service, query := h.analyticsSessionQuery(w, r)
 	if service == nil {
 		return
 	}
@@ -78,12 +98,7 @@ func (h *Handler) GetAnalyticsOverview(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusForbidden, err)
 		return
 	}
-	query, err := parseAnalyticsQuery(r)
-	if err != nil {
-		h.writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	service := h.ensureUsageAnalyticsService(w)
+	service, query := h.analyticsSessionQuery(w, r)
 	if service == nil {
 		return
 	}
@@ -125,6 +140,9 @@ func (h *Handler) GetAnalyticsOverview(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusInternalServerError, dimensionsErr)
 		return
 	}
+	if !query.MonitorFiltered() {
+		h.attachSessionMonitors(r, sessions.Sessions, nil)
+	}
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
 		"schema_version": usageanalytics.SchemaVersion,
 		"generated_at":   time.Now().UTC(),
@@ -141,12 +159,7 @@ func (h *Handler) GetAnalyticsDimensions(w http.ResponseWriter, r *http.Request)
 		h.writeError(w, http.StatusForbidden, err)
 		return
 	}
-	query, err := parseAnalyticsQuery(r)
-	if err != nil {
-		h.writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	service := h.ensureUsageAnalyticsService(w)
+	service, query := h.analyticsSessionQuery(w, r)
 	if service == nil {
 		return
 	}
@@ -182,7 +195,72 @@ func (h *Handler) GetAnalyticsSessionUsage(w http.ResponseWriter, r *http.Reques
 		h.writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	h.attachSessionMonitors(r, []usageanalytics.SessionRollup{result.Session}, &result)
 	h.writeJSON(w, http.StatusOK, result)
+}
+
+// Only enrich results already returned by the authorized analytics query.
+// Query filters may narrow a credential's scope, never override it.
+func (h *Handler) attachSessionMonitors(r *http.Request, rows []usageanalytics.SessionRollup, detail *usageanalytics.SessionUsageDetail) error {
+	if h.sessionManager == nil || len(rows) == 0 {
+		return nil
+	}
+	reader, ok := h.sessionManager.GetStorage().(chat.MonitorReader)
+	if !ok {
+		return nil
+	}
+	// Unlike billing scopes, a partial filter must not synthesize
+	// "default/default/anonymous" constraints for omitted dimensions.
+	cfg := h.getScopeResolverConfig()
+	api, jwt := h.resolveScopeFromAPIKey(r), h.resolveScopeFromJWTClaims(r)
+	query := r.URL.Query()
+	match := func(key string, headers []string, credentials ...string) func(string) bool {
+		values := append(credentials, query[key]...)
+		if cfg.Enabled {
+			for _, header := range headers {
+				values = append(values, r.Header.Values(header)...)
+			}
+		}
+		return func(actual string) bool {
+			for _, value := range values {
+				if v := strings.TrimSpace(value); v != "" && v != actual {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	tenant := match("tenant_id", cfg.TenantHeaders, api.TenantID, jwt.TenantID)
+	project := match("project_id", cfg.ProjectHeaders, api.ProjectID, jwt.ProjectID)
+	user := match("user_id", cfg.UserHeaders, api.UserID, jwt.UserID)
+	workspace := match("workspace_id", cfg.WorkspaceHeaders, api.WorkspaceID, jwt.WorkspaceID)
+	visible := func(s *chat.Session) bool {
+		actual := h.usageScopeForSession(s)
+		return tenant(actual.TenantID) && project(actual.ProjectID) && user(actual.UserID) && workspace(actual.WorkspaceID)
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = firstNonEmptyString(row.RuntimeSessionID, row.SessionID)
+	}
+	ctx, cancel := sessionStoreQueryContext(r)
+	defer cancel()
+	snapshots, err := reader.ReadSessionMonitors(ctx, ids, detail != nil, visible)
+	if err != nil {
+		if detail != nil {
+			detail.Partial = true
+			detail.PartialReasons = append(detail.PartialReasons, "session_monitor_unavailable")
+		}
+		return err
+	}
+	for i, id := range ids {
+		m := snapshots[id]
+		rows[i].AttachMonitor(m)
+		if detail != nil {
+			detail.SessionMetrics = m
+			detail.Session.Budget = rows[i].Budget
+		}
+	}
+	return nil
 }
 
 // ListAnalyticsSessionTurns returns the bounded turn facts for one session.

@@ -7,14 +7,12 @@
 // aicli micro web client 前端模块(无构建步骤,由 app.js 入口聚合)。
 
 import { esc } from "./util.js";
-import { getCurrentSessionID } from "./sessions.js";
 
 var analysisBase = "/web/api/analysis";
 
 var analysisLoaded = false;
-// 会话感知（与 cache.js/skills.js 同约定）：数据属于「当前会话」，切换会话后旧
-// 快照不再代表当前会话，需按会话 id 判定过期。
-var analysisLoadedSessionID = "";
+// 由 sessions.js 同步；null 表示首份会话列表尚未到达。
+var analysisSessionID = null;
 // 统计范围：session（缺省，后端注入当前会话）| all（?scope=all，全局）。
 var analysisScope = "session";
 // 详情弹层/计分卡使用的最近一次响应快照（null = 本次刷新尚未返回）。
@@ -52,12 +50,6 @@ function analysisAPI(path) {
       return { status: res.status, body: null };
     });
   });
-}
-
-// 当前会话 id：由 sessions.js 随会话列表响应同步并导出（唯一来源），
-// 本模块不再从 DOM 反查，避免两处状态各说各话。
-function analysisCurrentSessionID() {
-  return getCurrentSessionID();
 }
 
 // analysisQuery 拼装查询串：范围开关 + 额外过滤（均由后端归一/校验）。
@@ -175,19 +167,30 @@ function analysisCountMapChips(counts) {
 
 // ---- 页签生命周期 ----
 
+// 会话身份变化时先撤下旧快照并使在途响应失效。后台页签等下次进入再拉取。
+export function syncAnalysisSession(sessionID) {
+  if (analysisSessionID === sessionID) { return; }
+  analysisSessionID = sessionID;
+  if (!analysisLoaded || analysisScope === "all") { return; }
+  analysisSeq++;
+  analysisLoaded = false;
+  closeAnalysisDetail();
+  renderAnalysisMonitor(null);
+  refreshAnalysisIfActive();
+}
+
 // loadAnalysis 页签激活入口：首次进入、或已渲染数据属于其它会话才拉取。
 // 同一会话内重复切页签不重复发请求（页内更新由刷新按钮 / 自动刷新兜底）。
 export function loadAnalysis() {
-  if (analysisLoaded && analysisLoadedSessionID === analysisCurrentSessionID()) { return; }
-  analysisLoaded = true;
-  refreshAnalysis();
+  if (!analysisLoaded) { refreshAnalysis(); }
 }
 
 // refreshAnalysis 重拉全部区块（状态 + 工具 + 子代理 + 失败模式）。
 export function refreshAnalysis() {
   if (!analysisEl("analysis-tools") && !analysisEl("analysis-subagents") && !analysisEl("analysis-errors") && !analysisEl("analysis-routing")) { return; }
   var seq = ++analysisSeq;
-  analysisLoadedSessionID = analysisCurrentSessionID();
+  analysisLoaded = true;
+  if (analysisScope === "all") { renderAnalysisMonitor(null); }
   analysisToolsData = null;
   analysisToolsRows = [];
   analysisToolsAvailabilityKnown = false;
@@ -418,12 +421,35 @@ function analysisStatusLabel(body) {
   return "范围：" + scope + " · " + state + " · 已入库 " + total + " · 最近写入 " + last;
 }
 
+function renderAnalysisMonitor(body) {
+  var monitor = analysisEl("analysis-monitor");
+  var lines = analysisEl("analysis-monitor-lines");
+  if (!monitor || !lines) { return; }
+  monitor.hidden = analysisScope === "all" || !body?.session_id ||
+    (analysisSessionID !== null && body.session_id !== analysisSessionID);
+  var metrics = body?.session_metrics;
+  if (monitor.hidden || !metrics || !Array.isArray(body.monitor_lines) || !body.monitor_lines.length) {
+    monitor.monitorRevision = 0;
+    lines.textContent = monitor.hidden ? "" :
+      "暂无上游会话快照。请在模型编辑器中打开「配置策略」，检查「压缩条件」下的上游会话限额或「最低要求」。";
+    return;
+  }
+  // 修订号只在同一份账本内可比，切换或重建账本后允许从较小的值开始。
+  if (monitor.monitorSession === body.session_id && monitor.monitorArchive === metrics.archive_id &&
+      monitor.monitorRevision > metrics.revision) { return; }
+  monitor.monitorSession = body.session_id;
+  monitor.monitorArchive = metrics.archive_id;
+  monitor.monitorRevision = metrics.revision;
+  lines.textContent = body.monitor_lines.join("\n");
+}
+
 // renderAnalysisHealth 渲染采集健康（§9.1 降级：attached=false → 顶部健康条）。
 // 服务缺失（analytics_disabled）不是页面错误：健康条 + 各区块「不可用」文案。
 function renderAnalysisHealth(result) {
   var statusEl = analysisEl("analysis-status");
   var healthEl = analysisEl("analysis-health");
   var body = result && result.body ? result.body : null;
+  renderAnalysisMonitor(result?.status === 200 ? body : null);
   if (!result || result.status !== 200 || !body) {
     var code = body && body.error && body.error.code ? body.error.code : (result ? "http_" + result.status : "network_error");
     if (statusEl) {

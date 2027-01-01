@@ -24,7 +24,9 @@ func (h *Handler) usageScopeForSession(session *chat.Session) UsageScope {
 	if session == nil {
 		return UsageScope{}
 	}
-	return usageScopeFromSessionContext(runtimehost.ExtractSessionContext(session))
+	scope := usageScopeFromSessionContext(runtimehost.ExtractSessionContext(session))
+	scope.WorkspaceID = sessionmeta.String(session.Metadata.Context, sessionmeta.UsageWorkspaceID)
+	return scope
 }
 
 // stampSessionUsageScope persists the request's tenant/project identity on the
@@ -40,12 +42,18 @@ func (h *Handler) stampSessionUsageScope(ctx context.Context, session *chat.Sess
 	}
 	tenantID := strings.TrimSpace(scope.TenantID)
 	projectID := strings.TrimSpace(scope.ProjectID)
-	if tenantID == "" && projectID == "" {
+	workspaceID := strings.TrimSpace(scope.WorkspaceID)
+	if tenantID == "" && projectID == "" && workspaceID == "" {
 		return
 	}
 	currentTenant := sessionmeta.String(session.Metadata.Context, sessionmeta.UsageTenantID)
 	currentProject := sessionmeta.String(session.Metadata.Context, sessionmeta.UsageProjectID)
-	if currentTenant == tenantID && currentProject == projectID {
+	currentWorkspace := sessionmeta.String(session.Metadata.Context, sessionmeta.UsageWorkspaceID)
+	// Resuming without a workspace filter must not remove the durable binding.
+	if currentWorkspace != "" {
+		workspaceID = currentWorkspace
+	}
+	if currentTenant == tenantID && currentProject == projectID && currentWorkspace == workspaceID {
 		return
 	}
 	if session.Metadata.Context == nil {
@@ -53,6 +61,7 @@ func (h *Handler) stampSessionUsageScope(ctx context.Context, session *chat.Sess
 	}
 	sessionmeta.Set(session.Metadata.Context, sessionmeta.UsageTenantID, tenantID)
 	sessionmeta.Set(session.Metadata.Context, sessionmeta.UsageProjectID, projectID)
+	sessionmeta.Set(session.Metadata.Context, sessionmeta.UsageWorkspaceID, workspaceID)
 	if err := h.sessionManager.Update(ctx, session); err != nil {
 		logger.Warnf("agent chat: persist session usage scope %s: %v", session.ID, err)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	cacheanalytics "github.com/wwsheng009/ai-agent-runtime/internal/cacheanalytics"
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/sessionmeta"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 	"github.com/wwsheng009/ai-agent-runtime/internal/usageanalytics"
@@ -227,6 +228,13 @@ func chatLocalCacheService() *cacheanalytics.Service {
 // usageanalytics.SessionMetaLookup（best-effort 补齐 title/项目/模型）。
 type localSessionMetaLookup struct {
 	store runtimechat.SessionStorage
+}
+
+func (l *localSessionMetaLookup) ReadUsageMonitor(ctx context.Context, id string) (*historyguard.SessionMonitor, error) {
+	if l == nil {
+		return nil, nil
+	}
+	return runtimechat.ReadLocalMonitor(ctx, l.store, id)
 }
 
 // SessionMeta 返回会话元数据；ok=false 表示未知（保留库中已有值）。

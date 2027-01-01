@@ -179,10 +179,11 @@ func chatWebAnalysisSubPath(path string) string {
 // usage_analytics 块一致（attached/db_path/ingested_total/conflict_total/
 // last_ingest_at/table_counts/degraded）；attached=false 时字段仍然齐全。
 func chatWebAnalysisStatusPayload(session *ChatSession, service *usageanalytics.Service) map[string]interface{} {
+	id := currentRuntimeSessionID(session)
 	payload := map[string]interface{}{
 		"schema_version": usageanalytics.SchemaVersion,
 		"generated_at":   time.Now().UTC(),
-		"session_id":     currentRuntimeSessionID(session),
+		"session_id":     id,
 		"scope":          "session",
 		"attached":       false,
 		"degraded":       true,
@@ -191,6 +192,10 @@ func chatWebAnalysisStatusPayload(session *ChatSession, service *usageanalytics.
 		"conflict_total": int64(0),
 		"last_ingest_at": nil,
 		"table_counts":   usageanalytics.HealthTableCounts{},
+	}
+	if m := currentSessionMonitor(session, id); m != nil {
+		payload["session_metrics"] = m
+		payload["monitor_lines"] = sessionMonitorLines(m)
 	}
 	health := usageanalytics.AnalyticsHealth{Degraded: true}
 	if service != nil {

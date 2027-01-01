@@ -2,6 +2,7 @@ package usageanalytics
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,9 +35,10 @@ type Options struct {
 //   - /usage 分析查询（ListSessions/Summarize/Dimensions/SessionUsage）；
 //   - /sessions/{id}/cache 缓存端点（cacheanalytics.Source 实现）。
 type Service struct {
-	store     *Store
-	collector *collector
-	source    cacheanalytics.Source
+	store          *Store
+	collector      *collector
+	monitorEnabled bool
+	source         cacheanalytics.Source
 	// cache 服务端短 TTL 查询缓存（§8.2）；只读降级路径不经过缓存。
 	cache *analyticsQueryCache
 
@@ -63,6 +65,7 @@ func Attach(bus *runtimeevents.Bus, opts Options) (*Service, error) {
 	if bus != nil {
 		service.collector = newCollector(store, opts.Lookup, opts.Now, opts.Lineage)
 		service.collector.subscribe(bus)
+		service.monitorEnabled = service.collector.archive != nil
 	}
 	service.source = NewCacheSource(store, opts.History, opts.SupportsSSE)
 	service.startRetentionWorker(opts.Retention)
@@ -129,13 +132,17 @@ func (s *Service) Query() *Store {
 func (s *Service) ListSessions(q Query) (ListResult, error) {
 	if store := s.Query(); store != nil {
 		if cached, ok := s.cacheLookup("sessions", q); ok {
-			return cached.(ListResult), nil
+			result := cached.(ListResult)
+			result.Sessions = slices.Clone(result.Sessions)
+			return result, nil
 		}
 		result, err := store.ListSessions(q)
 		if err != nil {
 			return ListResult{}, err
 		}
 		s.cachePut("sessions", q, result)
+		// Callers enrich rows with permission-scoped monitoring data.
+		result.Sessions = slices.Clone(result.Sessions)
 		return result, nil
 	}
 	return emptyListResult(q.Limit, q.Offset), nil

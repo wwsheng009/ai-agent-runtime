@@ -3,6 +3,7 @@
 
 import { autoGrow, clearPendingPrompts, dropPendingUserPrompt, getUiState, promptEl, refreshScreen, sendStatusEl, setUI, updateTitle } from "./chat.js";
 import { refreshCacheAnalyticsIfActive, syncCacheSession } from "./cache.js";
+import { syncAnalysisSession } from "./analysis.js";
 import { syncSkillsSession } from "./skills.js";
 import { syncMemorySession } from "./memory.js";
 import { syncFilesSession } from "./files.js";
@@ -23,7 +24,7 @@ var headerSessionTitleEl = document.getElementById("header-session-title");
 // 会话 ID 不在顶栏显示：写入「关于」页签的值元素（复制按钮交互在 ui.js）。
 var aboutSessionIDEl = document.getElementById("about-session-id");
 // 当前会话 id（/web/api/sessions 的 current_session_id）：会话身份的唯一来源，
-// 分析页签等模块经 getCurrentSessionID() 读取，不再从 DOM 反查。
+// 各页签经同步通知或 getCurrentSessionID() 读取，不再从 DOM 反查。
 var currentSessionID = "";
 var sessionSwitchOverlay = document.getElementById("session-switch-overlay");
 var sessionSwitchTextEl = document.getElementById("session-switch-text");
@@ -853,6 +854,7 @@ export function currentSessionLabel() {
 // 与侧栏列表同一数据时机；长标题由 CSS 截断，悬停（title）看全值。
 function updateSessionIdentity(currentId) {
   currentSessionID = currentId || "";
+  syncAnalysisSession(currentSessionID);
   var label = currentSessionLabel();
   if (headerSessionTitleEl) {
     if (!label) {
@@ -1387,7 +1389,7 @@ function createNewSession() {
 
 // ---- 跨模块状态访问接口(拆分引入:输入历史供对话区快捷键浏览) ----
 export function getInputHistory() { return inputHistory; }
-// 当前会话 id：分析页签等按会话判定快照是否过期（空串 = 尚未拿到会话列表响应）。
+// 当前会话 id：供 LSP 等页签判定快照是否过期。
 export function getCurrentSessionID() { return currentSessionID; }
 // 会话摘要快照（[{id,title}]，loadSessions 缓存的拷贝）：自动化任务等跨会话
 // 表单用它填充「目标会话」下拉，避免第二份会话列表请求。title 归一与

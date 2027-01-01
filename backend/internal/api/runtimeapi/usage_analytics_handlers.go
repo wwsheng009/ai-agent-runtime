@@ -11,6 +11,7 @@ import (
 	runtimechat "github.com/wwsheng009/ai-agent-runtime/internal/chat"
 	runtimecfg "github.com/wwsheng009/ai-agent-runtime/internal/config"
 	runtimeevents "github.com/wwsheng009/ai-agent-runtime/internal/events"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/usageanalytics"
 )
 
@@ -29,6 +30,13 @@ import (
 // usageanalytics.SessionMetaLookup。
 type managerSessionMetaLookup struct {
 	manager *runtimechat.SessionManager
+}
+
+func (l *managerSessionMetaLookup) ReadUsageMonitor(ctx context.Context, id string) (*historyguard.SessionMonitor, error) {
+	if l == nil || l.manager == nil {
+		return nil, nil
+	}
+	return runtimechat.ReadLocalMonitor(ctx, l.manager.GetStorage(), id)
 }
 
 // SessionMeta 返回会话元数据；ok=false 表示未知（保留库里已有值）。

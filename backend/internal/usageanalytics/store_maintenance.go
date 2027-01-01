@@ -19,6 +19,7 @@ type PruneOptions struct {
 // PruneStats reports raw detail rows removed by one retention sweep.
 type PruneStats struct {
 	Requests         int64 `json:"requests"`
+	MonitorAttempts  int64 `json:"monitor_attempts"`
 	ToolCalls        int64 `json:"tool_calls"`
 	Turns            int64 `json:"turns"`
 	Subagents        int64 `json:"subagents"`
@@ -30,7 +31,7 @@ type PruneStats struct {
 
 func (s PruneStats) Total() int64 {
 	return s.Requests + s.ToolCalls + s.Turns + s.Subagents + s.Routes +
-		s.LSPRequests + s.RenderFenceDrops
+		s.LSPRequests + s.RenderFenceDrops + s.MonitorAttempts
 }
 
 // PruneBefore removes request detail before cutoff and rebuilds rollups.
@@ -69,6 +70,7 @@ func (s *Store) PruneDetailBefore(ctx context.Context, opts PruneOptions) (Prune
 		target   *int64
 	}{
 		{"usage_requests", "idx_usage_requests_started", "started_at_unix_nano", &stats.Requests},
+		{"usage_monitor_attempts", "idx_usage_monitor_time", "started_at_unix_nano", &stats.MonitorAttempts},
 		{"usage_tool_calls", "idx_usage_tool_calls_started", "started_at_unix_nano", &stats.ToolCalls},
 		{"usage_turns", "idx_usage_turns_started", "started_at_unix_nano", &stats.Turns},
 		{"usage_subagents", "idx_usage_subagents_started", "started_at_unix_nano", &stats.Subagents},
@@ -115,6 +117,14 @@ func (s *Store) pruneRowsBefore(
 		}
 		var affected int64
 		if err := s.withWriteTx(func(tx *sql.Tx) error {
+			// Fence late snapshots (including attempts above a pending gap)
+			// in the same transaction as the first monitor deletion.
+			if table == "usage_monitor_attempts" && total == 0 {
+				if _, err := tx.Exec(`INSERT INTO usage_monitor_retention(id,cutoff_ns) VALUES(1,?)
+ON CONFLICT(id) DO UPDATE SET cutoff_ns=MAX(cutoff_ns,excluded.cutoff_ns)`, cutoff); err != nil {
+					return err
+				}
+			}
 			result, err := tx.Exec(query, cutoff, batchSize)
 			if err != nil {
 				return fmt.Errorf("prune %s: %w", table, err)

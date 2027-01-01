@@ -1142,6 +1142,7 @@ func (h *Handler) RegisterRoutes(router *mux.Router) *mux.Router {
 	runtimeRouter.HandleFunc("/analytics/requests", h.GetAnalyticsRequests).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/analytics/sessions/{id}", h.GetAnalyticsSessionUsage).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/analytics/sessions/{id}/usage", h.GetAnalyticsSessionUsage).Methods(http.MethodGet)
+	runtimeRouter.HandleFunc("/analytics/sessions/{id}/monitor-history", h.GetAnalyticsMonitorHistory).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/analytics/sessions/{id}/turns", h.ListAnalyticsSessionTurns).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/analytics/tools", h.ListAnalyticsToolStats).Methods(http.MethodGet)
 	runtimeRouter.HandleFunc("/analytics/tools/{tool}", h.GetAnalyticsToolStatsDetail).Methods(http.MethodGet)
