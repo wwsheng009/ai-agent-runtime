@@ -4565,7 +4565,10 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 			result, execErr = runSessionExecutionSafely(func() (*agent.Result, error) {
 				return a.runLoop(runCtx, prompt, session, routeOverride)
 			})
-			if preflightErr, ok := agent.AsPromptPreflightError(execErr); ok && preflightErr != nil {
+			// Only the loop knows the boundary of an unsent job recovery.
+			// A second, unprotected compaction here could discard the entire
+			// tool batch and restart the turn with just its summary.
+			if _, ok := agent.AsPromptPreflightError(execErr); ok && !errors.Is(execErr, agentcoord.ErrRequiredJobOutputUnread) {
 				compactResult, _, compactErr := runManualCompactSafely(a, runCtx, session)
 				if compactErr == nil && compactResult != nil {
 					result, execErr = runSessionExecutionSafely(func() (*agent.Result, error) {
@@ -4639,6 +4642,7 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 		publishTerminal := false
 		var captureReceipt *TurnCaptureReceipt
 		var historyFailure string
+		unreadJobOutput := errors.Is(execErr, agentcoord.ErrRequiredJobOutputUnread)
 		logicalTurnPhase := ParentTurnPhaseFinalizing
 		logicalEpisodeID := strings.TrimSpace(run.episodeID)
 		if a.sessionRunOwned(run) {
@@ -4661,7 +4665,8 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				// Once the state is non-busy, a successor is allowed to load and
 				// append to this durable snapshot.
 				_, canCapture := a.sessionStore.(SessionStorageTurnCaptureCommitter)
-				if !approvalDetached && (result == nil || !result.WaitingForMailbox) && a.turnDigestSink != nil && canCapture && sessionContainsTurn(session, turnID) {
+				if !approvalDetached && !unreadJobOutput && (result == nil || !result.WaitingForMailbox) &&
+					a.turnDigestSink != nil && canCapture && sessionContainsTurn(session, turnID) {
 					usageJSON := "{}"
 					if result != nil && result.Usage != nil {
 						if encoded, marshalErr := json.Marshal(result.Usage); marshalErr == nil {
@@ -4711,6 +4716,11 @@ func (a *SessionActor) startSessionRun(ctx context.Context, session *Session, pr
 				}
 				if errors.Is(execErr, errMailboxTranscriptCommit) && status == SessionIdle {
 					historyFailure = historyFailureReason(execErr)
+				} else if unreadJobOutput && status == SessionIdle {
+					// A mailbox recheck sees the ACK, not the missing output. There
+					// is no new notification to wait for, so retain the turn for attention.
+					historyFailure = "required_job_output_unread"
+					status = SessionStopped
 				} else if a.agent != nil && (!approvalDetached || terminalApproval) &&
 					!interrupted && status == SessionIdle {
 					decision, gateErr := a.agent.ParentTurnDecision(finalizeCtx, a.id, turnID)

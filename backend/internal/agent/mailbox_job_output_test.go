@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -11,9 +12,14 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailboxadapter"
 	"github.com/wwsheng009/ai-agent-runtime/internal/background"
+	"github.com/wwsheng009/ai-agent-runtime/internal/historyguard"
 	"github.com/wwsheng009/ai-agent-runtime/internal/output"
 	"github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
+
+func jobTranscriptView(report agentmailbox.Message, history, prompt []types.Message) agentcoord.JobView {
+	return jobViewFromReceipt(report, historyguard.JobOutputReceipt{}, history, prompt)
+}
 
 func TestJobReceiptsUseSameIdentityForHistoryAndLiveEvents(t *testing.T) {
 	for _, tc := range []struct {
@@ -108,7 +114,7 @@ func TestMailboxPromotedShellAndOutputPagesCoverOneContiguousResult(t *testing.T
 	require.False(t, jobTranscriptView(report, empty, empty).Delivered)
 
 	// An interactive exchange can supply all bytes, but only job_output
-	// confirms the settled exit. Never count the exchange after compaction.
+	// confirms the settled exit. A hidden exchange alone proves nothing.
 	call := types.ToolCall{ID: "input", Name: "job_input"}
 	payload := toolResultsToPayloads([]toolExecutionResult{{
 		Call: call, Envelope: &output.Envelope{ToolName: call.Name},
@@ -125,6 +131,29 @@ func TestMailboxPromotedShellAndOutputPagesCoverOneContiguousResult(t *testing.T
 	require.False(t, exchange.Delivered)
 	require.False(t, jobTranscriptView(report, interactive, interactive[1:]).Delivered)
 	require.True(t, jobTranscriptView(report, interactive, interactive).Delivered)
+
+	t.Run("confirmed_exchange_then_empty_eof_across_compactions", func(t *testing.T) {
+		loop := &ReActLoop{turnID: "turn-1", requestProgress: historyguard.RequestProgress{SessionID: "parent"}}
+		commitAndCompact := func(msg types.Message) historyguard.JobOutputReceipt {
+			msg.Metadata.Set(types.MetadataKeyTurnID, loop.turnID)
+			sent := []types.Message{msg}
+			binding := loop.requestProgress.BindRequest("p", "m", sent)
+			binding.JobOutputs = loop.bindJobOutputs(sent, sent)
+			loop.requestProgress = loop.requestProgress.CommitRequest(binding).Compacted(nil)
+			return loop.requestProgress.JobOutputs.Jobs[report.TaskID]
+		}
+		prefix := commitAndCompact(input)
+		require.EqualValues(t, len(report.ResultBody), prefix.Offset)
+		require.Empty(t, prefix.TerminalStatus)
+		require.Nil(t, prefix.ExitCode)
+		require.False(t, jobViewFromReceipt(report, prefix, nil, nil).Delivered)
+
+		// EOF adds no bytes, but its zero exit must upgrade the saved cursor.
+		terminal := commitAndCompact(interactive[1])
+		require.Equal(t, prefix.Offset, terminal.Offset)
+		require.Equal(t, new(0), terminal.ExitCode)
+		require.True(t, jobViewFromReceipt(report, terminal, nil, nil).Delivered)
+	})
 }
 
 func TestInjectMailboxJobOutputDelivery(t *testing.T) {
@@ -221,4 +250,47 @@ func TestInjectMailboxJobOutputDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMailboxJobBindOnlyVisibleContiguousReceipts(t *testing.T) {
+	loop := &ReActLoop{turnID: "turn", requestProgress: historyguard.RequestProgress{SessionID: "parent"}}
+	report := agentmailbox.Message{ParentSessionID: "parent", OriginTurnID: "turn", TaskID: "job_real",
+		Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted, ResultRef: "background_job:job_real"}
+	page := func(start int, text, status string, exit *int) types.Message {
+		body, err := json.Marshal(background.TaskOutputResult{JobID: "job_ref_1", Status: status, Output: text,
+			ExitCode: exit, NextOffset: int64(start + len(text)), TotalOutputBytes: 6})
+		require.NoError(t, err)
+		return types.Message{Role: "tool", ToolCallID: "read", Content: string(body), Metadata: types.Metadata{
+			types.MetadataKeyTurnID: "turn", "job_output_id": report.TaskID, "job_output_start": start,
+		}}
+	}
+	bind := func(msg, visible types.Message) historyguard.JobOutputReceipt {
+		delta := loop.bindJobOutputs([]types.Message{msg}, []types.Message{visible})
+		require.NotContains(t, delta.Jobs, "job_ref_1")
+		return delta.Jobs[report.TaskID]
+	}
+	full := page(0, "abcdef", "completed", new(7))
+	other := full
+	other.ToolCallID = "other"
+	require.Empty(t, bind(full, other))
+	truncated := full
+	truncated.Content = full.Content[:len(full.Content)-1]
+	require.Empty(t, bind(full, truncated))
+	gap := page(3, "def", "completed", new(7))
+	require.Empty(t, bind(gap, gap))
+	for _, msg := range []types.Message{page(0, "abcdef", "completed", nil), page(0, "abcdef", "running", new(0))} {
+		receipt := bind(msg, msg)
+		require.EqualValues(t, 6, receipt.Offset)
+		require.False(t, jobViewFromReceipt(report, receipt, nil, nil).Delivered)
+	}
+	first := page(0, "abc", "completed", new(7))
+	receipt := bind(first, first)
+	require.Empty(t, receipt.TerminalStatus)
+	require.True(t, jobViewFromReceipt(report, receipt, []types.Message{gap}, []types.Message{gap}).Delivered)
+	withAdvisory := full
+	withAdvisory.Content += "\n\nadvisory"
+	confirmed := bind(full, withAdvisory)
+	require.True(t, jobViewFromReceipt(report, confirmed, nil, nil).Delivered)
+	report.Status = agentmailbox.StatusFailed
+	require.False(t, jobViewFromReceipt(report, confirmed, nil, nil).Delivered)
 }

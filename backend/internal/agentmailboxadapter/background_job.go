@@ -177,12 +177,24 @@ func requiredJobs(ctx context.Context, manager *background.Manager, parentSessio
 	return out, nil
 }
 
-func JobOutputCoversReport(output background.TaskOutputResult, report agentmailbox.Message) bool {
+// JobOutputAtEnd can be checked before the terminal report arrives. A
+// legacy page without byte counts needs the actual body for comparison
+// and cannot be reduced to a durable cursor.
+func JobOutputAtEnd(output background.TaskOutputResult) bool {
+	_, _, ok := jobOutputTerminal(output)
+	return ok && output.NextOffset == output.TotalOutputBytes &&
+		(output.TotalOutputBytes > 0 || output.TotalOutputBytes == 0 && output.Output == "")
+}
+
+func jobOutputTerminal(output background.TaskOutputResult) (agentmailbox.Kind, agentmailbox.Status, bool) {
 	kind, status, terminal := backgroundJobMessageStatus(background.JobStatus(output.Status))
+	return kind, status, terminal && output.JobID != "" &&
+		(status != agentmailbox.StatusCompleted || output.ExitCode != nil)
+}
+
+func JobOutputCoversReport(output background.TaskOutputResult, report agentmailbox.Message) bool {
+	kind, status, terminal := jobOutputTerminal(output)
 	if !terminal || report.Kind != kind || report.Status != status || report.ResultRef != "background_job:"+report.TaskID {
-		return false
-	}
-	if output.JobID == "" || (status == agentmailbox.StatusCompleted && output.ExitCode == nil) {
 		return false
 	}
 	if output.TotalOutputBytes > 0 {

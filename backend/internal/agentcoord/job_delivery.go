@@ -2,14 +2,15 @@ package agentcoord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
 )
 
-// JobView is derived from visible tool receipts, never from a mutable manager
-// snapshot. Offset covers a contiguous prefix, not the last requested page.
+// JobView is derived from current and previously delivered tool receipts,
+// never from a mutable manager snapshot. Offset covers a contiguous prefix.
 type JobView struct {
 	Handle      string
 	Offset      int64
@@ -58,26 +59,74 @@ func (v JobView) render(m agentmailbox.Message) string {
 	return state + " Read with " + v.readAction(m) + "; check exit_code and follow next_offset."
 }
 
-// RequiredOutputPrompt returns an empty prompt only when all required results
-// are visible. A disabled reader on resume cannot substitute for a receipt.
-func (d Decision) RequiredOutputPrompt(view func(agentmailbox.Message) JobView) (string, error) {
+// ErrRequiredJobOutputUnread vetoes finalization even when the terminal
+// notification itself has already been acknowledged.
+var ErrRequiredJobOutputUnread = errors.New("required background job output was not consumed")
+
+// JobOutputRecovery tracks what was missing at the last reminder. Compare
+// real IDs and byte positions, not aliases, report order or prompt clipping.
+type JobOutputRecovery struct {
+	unread map[string]int64
+}
+
+// Awaiting matches the manager ID in a tool receipt, not its display alias.
+func (r JobOutputRecovery) Awaiting(jobID string) bool {
+	_, ok := r.unread[jobID]
+	return ok
+}
+
+// RequiredOutputPrompt allows another reminder only if an outstanding job
+// was delivered or its contiguous prefix advanced since the last reminder.
+func (d Decision) RequiredOutputPrompt(view func(agentmailbox.Message) JobView, recovery *JobOutputRecovery, canRetry bool) (string, error) {
+	if !canRetry {
+		return "", d.CheckRequiredOutput(view, "step limit reached")
+	}
+	return d.requiredOutputPrompt(view, recovery, "")
+}
+
+// CheckRequiredOutput applies the same gate on exits where the model cannot
+// receive another reminder. Do not arm a recovery attempt on this path.
+func (d Decision) CheckRequiredOutput(view func(agentmailbox.Message) JobView, reason string) error {
+	_, err := d.requiredOutputPrompt(view, &JobOutputRecovery{}, reason)
+	return err
+}
+
+func (d Decision) requiredOutputPrompt(view func(agentmailbox.Message) JobView, recovery *JobOutputRecovery, stopReason string) (string, error) {
 	var actions strings.Builder
+	var first string
+	advanced := len(recovery.unread) == 0
+	unread := make(map[string]int64)
 	for _, report := range d.jobReports {
 		state := view(report)
+		id := report.TaskID
+		if offset, asked := recovery.unread[id]; asked && (state.Delivered || state.Offset > offset) {
+			advanced = true
+		}
 		if state.Delivered {
 			continue
 		}
 		if state.Unavailable {
-			return "", fmt.Errorf("required background job output was not consumed: job_output unavailable")
+			return "", fmt.Errorf("%w: job_output unavailable job_id=%s offset=%d", ErrRequiredJobOutputUnread, id, state.Offset)
 		}
-		actions.WriteString("\n" + state.readAction(report))
-		if actions.Len() >= maxParentMailboxPromptBytes {
-			break
+		if first == "" {
+			first = id
+		}
+		unread[id] = state.Offset
+		if stopReason == "" && actions.Len() < maxParentMailboxPromptBytes {
+			actions.WriteString("\n" + state.readAction(report))
 		}
 	}
-	if actions.Len() == 0 {
+	if len(unread) == 0 {
+		recovery.unread = nil
 		return "", nil
 	}
+	if stopReason == "" && !advanced {
+		stopReason = "no read progress"
+	}
+	if stopReason != "" {
+		return "", fmt.Errorf("%w: %s; job_id=%s offset=%d (%d unread)", ErrRequiredJobOutputUnread, stopReason, first, unread[first], len(unread))
+	}
+	recovery.unread = unread
 	return "Required background results are unread. Before finalizing, check exit_code and follow next_offset to the end. Do not restart the commands:" + actions.String(), nil
 }
 

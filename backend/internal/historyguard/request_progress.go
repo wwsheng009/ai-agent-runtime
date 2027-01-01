@@ -17,12 +17,13 @@ func CountsRequests(mode string) bool {
 // for the two names: provider and model IDs can themselves contain slashes.
 // Snapshots stored in session context are immutable, even across shallow clones.
 type RequestProgress struct {
-	SessionID     string           `json:"session_id"`
-	WindowID      int              `json:"window_id"`
-	Revision      int              `json:"revision"`
-	RetainedTurns int              `json:"retained_turns,omitempty"`
-	Models        []RequestCount   `json:"models"`
-	Inputs        InputConsumption `json:"input_consumption,omitempty"`
+	SessionID     string            `json:"session_id"`
+	WindowID      int               `json:"window_id"`
+	Revision      int               `json:"revision"`
+	RetainedTurns int               `json:"retained_turns,omitempty"`
+	Models        []RequestCount    `json:"models"`
+	Inputs        InputConsumption  `json:"input_consumption,omitempty"`
+	JobOutputs    JobOutputProgress `json:"job_outputs,omitzero"`
 }
 
 // Generation mirrors WindowID on the wire, including for an unseen model.
@@ -86,6 +87,14 @@ func (p RequestProgress) Replaced(history []types.Message) RequestProgress {
 	next := p.NextWindow()
 	next.RetainedTurns = IndexWindow(history).dialogueTurns()
 	next.Inputs = p.Inputs.retained(history)
+	return next
+}
+
+// Compacted changes the prompt window, not the logical turn. Other history
+// replacements (rewinds, restores and clears) must drop delivery evidence.
+func (p RequestProgress) Compacted(history []types.Message) RequestProgress {
+	next := p.Replaced(history)
+	next.JobOutputs = p.JobOutputs
 	return next
 }
 
@@ -188,6 +197,7 @@ func (p RequestProgress) Merge(other RequestProgress) RequestProgress {
 	}
 	p.RetainedTurns = retained
 	p.Inputs = p.Inputs.merge(other.Inputs)
+	p.JobOutputs = p.JobOutputs.merge(other.JobOutputs)
 	for _, item := range other.Models {
 		if item.Generation == p.WindowID && item.Count > 0 {
 			p = p.With(item)

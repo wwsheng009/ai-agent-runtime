@@ -156,10 +156,11 @@ func sameInputImages(a, b types.Metadata) bool {
 // RequestBinding freezes the semantic IDs present at the send boundary. A
 // later admission cannot change the source of an already running request.
 type RequestBinding struct {
-	session string
-	base    RequestCount
-	inputs  []string
-	Sent    SentWindow
+	session    string
+	base       RequestCount
+	inputs     []string
+	Sent       SentWindow
+	JobOutputs JobOutputProgress
 }
 
 func (p RequestProgress) BindRequest(provider, model string, sent []types.Message) RequestBinding {
@@ -198,5 +199,6 @@ func (p RequestProgress) CommitRequest(b RequestBinding) RequestProgress {
 	}
 	next := b.base.Next(b.Source())
 	next.Sent = b.Sent
+	p.JobOutputs = p.JobOutputs.merge(b.JobOutputs)
 	return p.With(next)
 }

@@ -3256,7 +3256,7 @@ func TestReActLoop_ThinkPreservesOlderHistoryWithCapabilityBuildBudget(t *testin
 		*types.NewUserMessage("继续"),
 	}
 
-	_, _, _, err := loop.think(context.Background(), "trace-capability-build", "session-capability-build", 1, "继续", history, nil, nil, 0, 0)
+	_, _, _, err := loop.think(context.Background(), "trace-capability-build", "session-capability-build", 1, "继续", history, history, nil, nil, 0, 0)
 	require.NoError(t, err)
 	require.Len(t, provider.requests, 1)
 	foundObjective := false

@@ -57,7 +57,7 @@ func (loop *ReActLoop) commitCompaction(ctx context.Context, session HistorySess
 	if err := loop.requestProgress.Inputs.ValidateReplacement(before, history); err != nil {
 		return err
 	}
-	progress := loop.requestProgress.Replaced(history)
+	progress := loop.requestProgress.Compacted(history)
 	if commit := loop.config.CommitCompaction; commit != nil {
 		if err := commit(ctx, CompactionCheckpoint{
 			Before: before, History: history, Epoch: epoch,

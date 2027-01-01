@@ -109,9 +109,14 @@ func (b *MessageBuilder) Add(message types.Message) {
 
 // AppendAssistantAction 追加 assistant 消息，并修复缺失的 tool ids。
 func (b *MessageBuilder) AppendAssistantAction(content string, toolCalls []types.ToolCall, reasoning *types.ReasoningBlock, metadata types.Metadata) []types.ToolCall {
-	normalizedCalls := normalizeToolCalls(toolCalls)
+	return b.appendAssistantMessage(content, toolCalls, reasoning, metadata).ToolCalls
+}
+
+// 返回已授予身份的同一行，供请求视图通过 Add 克隆。重新构造会让本轮
+// 续请求缺失 message_id，直到下轮重载持久历史才能识别这条助手消息。
+func (b *MessageBuilder) appendAssistantMessage(content string, toolCalls []types.ToolCall, reasoning *types.ReasoningBlock, metadata types.Metadata) types.Message {
 	assistant := types.NewAssistantMessage(content)
-	assistant.ToolCalls = normalizedCalls
+	assistant.ToolCalls = normalizeToolCalls(toolCalls)
 	if len(metadata) > 0 {
 		assistant.Metadata = metadata.Clone()
 	}
@@ -121,7 +126,7 @@ func (b *MessageBuilder) AppendAssistantAction(content string, toolCalls []types
 	// P1 INV-1：创建时授予身份（identity 为 nil 时保持历史行为）。
 	b.identity.GrantMessage(assistant)
 	b.history = append(b.history, *assistant)
-	return normalizedCalls
+	return *assistant
 }
 
 // AppendToolResults 追加一组 tool_result，并自动补齐缺失结果。

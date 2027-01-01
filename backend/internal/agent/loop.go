@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
+	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	runtimecheckpoint "github.com/wwsheng009/ai-agent-runtime/internal/checkpoint"
 	"github.com/wwsheng009/ai-agent-runtime/internal/compactruntime"
 	"github.com/wwsheng009/ai-agent-runtime/internal/contextledger"
@@ -189,6 +190,7 @@ type LoopReActConfig struct {
 // ReActLoop ReAct 循环（Reasoning + Acting）
 type ReActLoop struct {
 	requestProgress   historyguard.RequestProgress
+	pendingJobTailID  string // unsent recovery reminder or assistant starting its tool batch
 	progressWriter    historySessionContextWriter
 	requestTarget     historyguard.RequestCount
 	roundLimit        int
@@ -861,7 +863,7 @@ func (loop *ReActLoop) initRequestProgress(session HistorySession) {
 		}
 	}
 	loop.progressWriter, _ = session.(historySessionContextWriter)
-	loop.requestProgress = historyguard.DecodeRequestProgress(sessionID, raw)
+	loop.requestProgress = historyguard.DecodeRequestProgress(sessionID, raw).ForTurn(loop.turnID)
 	budget := resolveContextBuildPromptBudget(loop.llmRuntime, loop.agent, loop.config)
 	loop.requestTarget = loop.requestProgress.Get(budget.ResolvedProvider, budget.ResolvedModel)
 	loop.roundLimit = budget.ModelCapabilityAutoCompactRoundLimit
@@ -910,6 +912,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	loop.stopHookContinued = false
 	loop.stopHookContinues = 0
 	loop.pendingHookContexts = nil
+	loop.pendingJobTailID = ""
 	// Fork 前缀审计（P2-1'）：同样按 run 重置，重试不自带上一 attempt 的结果。
 	loop.forkAudit = options.ForkAudit
 	loop.forkAuditDone = false
@@ -1233,6 +1236,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 	maxCompletionRecoveryTurns := normalizeCompletionRecoveryTurns(loop.config.MaxCompletionRecoveryTurns, completionRequirement)
 	completionRecoveryUsed := 0
 	turnGateRecoveryUsed := 0
+	var jobRecovery agentcoord.JobOutputRecovery
 	completionSatisfied := true
 	if RequiresCompleteTask(completionRequirement) {
 		completionSatisfied = false
@@ -1252,6 +1256,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 			Durable: false,
 		}))
 	}
+
+	defer func() {
+		runErr = loop.guardFailedJobOutput(currentCtx, sessionID, result, runErr)
+	}()
 
 	// Ordinary compaction failures are best-effort. When the provider has
 	// rejected the history, stop before another model step or tool execution.
@@ -1411,7 +1419,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 
 		// 1. Think: LLM 推理决定下一步行动
-		thought, action, usage, err := loop.think(codexTurn.WithContext(currentCtx), traceID, sessionID, step, prompt, promptBuilder.Messages(), observations[observationStart:], options.ToolWhitelist, remainingBudget, promptCacheEpoch)
+		thought, action, usage, err := loop.think(codexTurn.WithContext(currentCtx), traceID, sessionID, step, prompt, promptBuilder.Messages(), builder.history, observations[observationStart:], options.ToolWhitelist, remainingBudget, promptCacheEpoch)
 		if nextEpoch, ok := promptCacheEpochFromAction(action); ok && nextEpoch > promptCacheEpoch {
 			promptCacheEpoch = nextEpoch
 			persistPromptCacheEpoch(promptCacheEpoch)
@@ -1543,8 +1551,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					completionSatisfied = true
 				} else if completionRecoveryUsed < maxCompletionRecoveryTurns && hasRemainingStepBudget(loop.config.MaxSteps, step) {
 					completionRecoveryUsed++
-					builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
-					promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+					promptBuilder.Add(builder.appendAssistantMessage(action.Content, nil, action.Reasoning, action.MessageMetadata))
 					reminderMsg := newCompletionRequirementReminderMessage(completionRequirement, completionRecoveryUsed, maxCompletionRecoveryTurns)
 					if reminderMsg != nil {
 						builder.Add(*reminderMsg)
@@ -1604,23 +1611,21 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					return result, gateErr
 				}
 				if decision.Finalize && loop.config.PassiveMailbox {
-					body, readErr := decision.RequiredOutputPrompt(loop.mailboxJobView(currentCtx, builder, promptBuilder))
-					if body != "" && (turnGateRecoveryUsed > 0 || !hasRemainingStepBudget(loop.config.MaxSteps, step)) {
-						readErr = stderrors.New("required background job output was not consumed")
-					}
+					body, readErr := decision.RequiredOutputPrompt(loop.mailboxJobView(currentCtx, builder.history, promptBuilder.history),
+						&jobRecovery, hasRemainingStepBudget(loop.config.MaxSteps, step))
 					if readErr != nil {
+						blocked := fmt.Errorf("turn gate blocked finalization: %w", readErr)
 						result.Success = false
-						result.Error = "turn gate blocked finalization: " + readErr.Error()
+						result.Error = blocked.Error()
 						result.Steps = step
 						result.Usage = totalUsage.Clone()
-						return result, stderrors.New(result.Error)
+						return result, blocked
 					}
 					if body != "" {
-						turnGateRecoveryUsed++
 						reminder := newJobInstruction(body)
 						identity.GrantMessage(reminder)
-						builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
-						promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						loop.pendingJobTailID = types.MessageID(*reminder)
+						promptBuilder.Add(builder.appendAssistantMessage(action.Content, nil, action.Reasoning, action.MessageMetadata))
 						builder.Add(*reminder)
 						promptBuilder.Add(*reminder)
 						if err := persistBuilderHistory(builder, options.PersistHistory); err != nil {
@@ -1639,8 +1644,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 					}
 					if turnGateRecoveryUsed < 1 {
 						turnGateRecoveryUsed++
-						builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
-						promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+						promptBuilder.Add(builder.appendAssistantMessage(action.Content, nil, action.Reasoning, action.MessageMetadata))
 						reminder := newTurnGateReminderMessage(decision)
 						if reminder != nil {
 							builder.Add(*reminder)
@@ -1670,7 +1674,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				}
 			}
 
-			builder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+			assistantRow := builder.appendAssistantMessage(action.Content, nil, action.Reasoning, action.MessageMetadata)
 			if len(loop.pendingMailboxAcks) > 0 {
 				if err := loop.flushPendingMailboxAcks(currentCtx, builder, options.PersistHistory, sessionID); err != nil {
 					return result, fmt.Errorf("ack parent mailbox: %w", err)
@@ -1721,7 +1725,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				} else if continueRun {
 					// Durable history already has the assistant text (above);
 					// mirror it into the prompt view and inject a recovery cue.
-					promptBuilder.AppendAssistantAction(action.Content, nil, action.Reasoning, action.MessageMetadata)
+					promptBuilder.Add(assistantRow)
 					reminderMsg := newStopHookReminderMessage(stopMsg)
 					if reminderMsg != nil {
 						builder.Add(*reminderMsg)
@@ -1925,8 +1929,10 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 				"collision_scope": repair.Scope,
 			})
 		}
-		normalizedCalls := builder.AppendAssistantAction(action.Content, action.ToolCalls, action.Reasoning, action.MessageMetadata)
-		promptBuilder.AppendAssistantAction(action.Content, normalizedCalls, action.Reasoning, action.MessageMetadata)
+		batchStart, promptBatchStart := len(builder.history), len(promptBuilder.history)
+		assistantRow := builder.appendAssistantMessage(action.Content, action.ToolCalls, action.Reasoning, action.MessageMetadata)
+		promptBuilder.Add(assistantRow)
+		normalizedCalls := assistantRow.ToolCalls
 		// 交互工具会立即持久化 pending 调用。先把模型原消息同步到 live session，
 		// 避免 actor 为同一 call_id 合成另一条消息。会话路径已在同步后通知 A5。
 		if options.PersistHistory == nil {
@@ -2113,6 +2119,7 @@ func (loop *ReActLoop) run(ctx context.Context, prompt string, options loopRunOp
 		}
 		builder.AppendToolResults(normalizedCalls, durablePayloads)
 		promptBuilder.AppendToolResults(normalizedCalls, toolPayloads)
+		loop.pendingJobTailID = jobRecoveryBatchID(jobRecovery, builder.history[batchStart:], promptBuilder.history[promptBatchStart:])
 		// Sync results before the next request can fail. A subagent_wait result
 		// is also the mailbox delivery boundary. Commit the
 		// parent transcript that now contains it before advancing the durable
@@ -2378,8 +2385,9 @@ func (loop *ReActLoop) tryRecoverMalformedToolCall(ctx context.Context, traceID,
 		reasons = append(reasons, "tool call arguments were not valid JSON")
 	}
 
-	normalized := builder.AppendAssistantAction("", toolCalls, nil, nil)
-	promptBuilder.AppendAssistantAction("", toolCalls, nil, nil)
+	assistantRow := builder.appendAssistantMessage("", toolCalls, nil, nil)
+	promptBuilder.Add(assistantRow)
+	normalized := assistantRow.ToolCalls
 	payloads := make([]ToolResultPayload, 0, len(normalized))
 	for i, call := range normalized {
 		content := "Tool call was not executed: its arguments were not valid JSON."
@@ -2817,7 +2825,7 @@ func repeatedToolLimitReachedMessage(maxCalls int) string {
 }
 
 // think 思考阶段：让 LLM 决定下一步行动
-func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, step int, goal string, history []types.Message, observations []types.Observation, toolWhitelist []string, remainingBudget, promptCacheEpoch int) (thought string, action *AgentAction, usage *types.TokenUsage, err error) {
+func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, step int, goal string, history, transcript []types.Message, observations []types.Observation, toolWhitelist []string, remainingBudget, promptCacheEpoch int) (thought string, action *AgentAction, usage *types.TokenUsage, err error) {
 	action = &AgentAction{}
 	managedHistory := history
 	requestSession := llm.HandoffSession(loop.requestSession.AtEpoch(promptCacheEpoch), sessionID, history)
@@ -2866,11 +2874,9 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			PromptBudget:             loop.agent.config.UserContext.HistoryBudget(contextBudget.PromptBudget, countTokens),
 			PromptBudgetSource:       contextBudget.BudgetSource,
 			PromptBudgetSourceDetail: contextBudget.BudgetSourceDetail,
-			// Allow Build-time keepRecent/trim/summary only under prompt pressure.
-			// contextmgr.Build budget-gates hot keepRecent so long history is
-			// preserved while estimated tokens remain under the prompt budget.
-			// Preflight / session auto-compact remain the primary overflow paths.
-			EnablePromptCompaction: true,
+			// Build pins the latest user turn, which may start after an unsent
+			// job recovery. Only session compaction knows both boundaries.
+			EnablePromptCompaction: loop.pendingJobTailID == "",
 			// W6：写场景的复用按 ≥0.90 + 强制验证读取（只读策略恒为读语义）。
 			KnowledgeWrite: loop.knowledgeWriteIntent(goal),
 		})
@@ -3445,9 +3451,15 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 			}
 		}
 	}
+	if err := validateJobRecoveryTail(loop.pendingJobTailID, history, req.Messages); err != nil {
+		return "", nil, nil, err
+	}
 	// Both count modes show the current request in the TUI. Its ordinal is
 	// provisional: only a successful response advances the durable counter.
 	binding := loop.requestProgress.BindRequest(loop.requestTarget.Provider, loop.requestTarget.Model, req.Messages)
+	if loop.config.PassiveMailbox && loop.turnID != "" && sessionID == loop.requestProgress.SessionID {
+		binding.JobOutputs = loop.bindJobOutputs(transcript, req.Messages)
+	}
 	if loop.roundLimit > 0 {
 		requestPayload["compact_request_number"] = loop.requestTarget.Count + 1
 		requestPayload["compact_request_source"] = string(binding.Source())
@@ -3868,6 +3880,7 @@ func (loop *ReActLoop) think(ctx context.Context, traceID, sessionID string, ste
 	loop.agent.commitRequestPrefix(previousPrefix, llmRequestID, prefixAttempt.Snapshot(), recallAnchor)
 	binding.Sent.Codex = prefixAttempt.Snapshot().Codex
 	loop.publishRequestProgress(loop.requestProgress.CommitRequest(binding))
+	loop.pendingJobTailID = ""
 	if loop.roundLimit > 0 || binding.Sent.Codex.Items > 0 {
 		loop.requestProgress.AddEventSnapshot(finishedPayload, loop.requestTarget.Provider, loop.requestTarget.Model)
 		binding.Sent.AddEventSnapshot(finishedPayload)
@@ -7798,14 +7811,23 @@ func (loop *ReActLoop) enforcePromptPreflightWithTools(traceID, sessionID string
 	addImageContentPartMetadata(startedPayload, messages)
 	addContextProjectionMetadata(startedPayload, projection)
 	addRemainingBudgetMetadata(startedPayload, remainingBudget)
-	startedPayload["active_turn_replay"] = true
+	startedPayload["active_turn_replay"] = loop.pendingJobTailID == ""
 	loop.emitRuntimeEvent("context.preflight.started", sessionID, "", startedPayload)
 
 	messageBudget := inputBudget - toolSchemaTokens
+	var failureCode string
 	if messageBudget <= 0 {
+		failureCode = "tool_schema_exceeds_budget"
+	} else if loop.pendingJobTailID != "" {
+		// Replay reduction may shorten even the newest tool result. Return
+		// the original over-budget decision so recovery compacts the prefix
+		// with PendingTailID, or fails without sending a partial receipt.
+		failureCode = "pending_job_recovery_over_budget"
+	}
+	if failureCode != "" {
 		preflightMetadata["active_turn_compacted"] = false
 		failure := buildPromptPreflightFailure(
-			"tool_schema_exceeds_budget",
+			failureCode,
 			messages,
 			promptTokensBefore,
 			inputBudget,
@@ -8001,6 +8023,7 @@ func (loop *ReActLoop) trySessionCompactionRecovery(ctx context.Context, session
 		SummaryContext:        CompactSummaryContext(ctx, loop.agent.config.UserContext),
 		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
 		Inputs:                loop.requestProgress.Inputs,
+		PendingTailID:         loop.pendingJobTailID,
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
 		TriggerReason:         "prompt_preflight_recovery",
 		SessionID:             sessionID,
@@ -8198,6 +8221,7 @@ func (loop *ReActLoop) tryActiveTurnSemanticCompaction(ctx context.Context, sess
 		SummaryContext:        CompactSummaryContext(ctx, loop.agent.config.UserContext),
 		Session:               loop.requestSession.AtEpoch(promptCacheEpoch),
 		Inputs:                loop.requestProgress.Inputs,
+		PendingTailID:         loop.pendingJobTailID,
 		PromptCacheKey:        llm.PromptCacheKeyForEpoch(sessionID, promptCacheEpoch),
 		TriggerReason:         reason,
 		SessionID:             sessionID,
@@ -8383,6 +8407,10 @@ func buildPromptPreflightFailure(code string, messages []types.Message, promptTo
 		failure.Reason = "tool definitions exceed the prompt budget"
 		failure.Detail = fmt.Sprintf("messages plus tool definitions require %d tokens, exceeding prompt budget %d before the provider request is sent", promptTokens, promptBudget)
 		failure.SuggestedAction = "请缩小工具白名单、精简工具 Schema，或提高 prompt 预算。"
+	case "pending_job_recovery_over_budget":
+		failure.Reason = "prompt exceeds budget with pending job recovery"
+		failure.Detail = fmt.Sprintf("prompt tokens %d exceed budget %d; the pending job reminder or tool batch cannot be shortened", promptTokens, promptBudget)
+		failure.SuggestedAction = "请压缩更早的历史、提高 prompt 预算，或用更小的分页读取任务输出。"
 	case "active_turn_not_compactable":
 		failure.Reason = "active-turn replay cannot be compacted further"
 		failure.Detail = fmt.Sprintf("prompt tokens %d exceed budget %d, and no earlier replay block remains available for compaction", promptTokens, promptBudget)

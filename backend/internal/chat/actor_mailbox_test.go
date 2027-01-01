@@ -3,6 +3,9 @@ package chat
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcontrol"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentcoord"
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentmailbox"
+	"github.com/wwsheng009/ai-agent-runtime/internal/background"
 	"github.com/wwsheng009/ai-agent-runtime/internal/llm"
 	"github.com/wwsheng009/ai-agent-runtime/internal/team"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
@@ -19,9 +23,13 @@ import (
 
 func newMailboxTestActor(t *testing.T, storage SessionStorage) (*SessionActor, *agentmailbox.MemoryStore, *InMemoryRuntimeStore) {
 	t.Helper()
+	return newMailboxActorWithProvider(t, storage, &runMetaSequenceProvider{name: "mailbox-test"})
+}
+
+func newMailboxActorWithProvider(t *testing.T, storage SessionStorage, provider llm.Provider) (*SessionActor, *agentmailbox.MemoryStore, *InMemoryRuntimeStore) {
+	t.Helper()
 	session := NewSession("mailbox-test")
 	require.NoError(t, storage.Save(t.Context(), session))
-	provider := &runMetaSequenceProvider{name: "mailbox-test"}
 	runtime := llm.NewLLMRuntime(&llm.RuntimeConfig{DefaultModel: provider.Name()})
 	require.NoError(t, runtime.RegisterProvider(provider.Name(), provider))
 	parent := agent.NewAgentWithLLM(&agent.Config{Name: "parent", Model: provider.Name(), MaxSteps: 3}, nil, runtime)
@@ -160,6 +168,147 @@ func TestMailboxCommitFailureDoesNotFinalize(t *testing.T) {
 	for _, event := range events {
 		require.NotEqual(t, "parent.turn.finalized", event.Type)
 	}
+}
+
+type rejectedJobReminderProvider struct{ *runMetaSequenceProvider }
+
+func (p *rejectedJobReminderProvider) Call(ctx context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
+	if p.callCount > 0 {
+		return nil, fmt.Errorf("HTTP 400: rejected job reminder")
+	}
+	return p.runMetaSequenceProvider.Call(ctx, req)
+}
+
+func TestMailboxAcknowledgedJobWithoutOutputDoesNotFinalize(t *testing.T) {
+	t.Run("no_progress", func(t *testing.T) {
+		checkUnreadMailboxJob(t, &runMetaSequenceProvider{name: "mailbox-test"}, "no read progress; job_id=job_review offset=0", nil)
+	})
+	t.Run("failed_request", func(t *testing.T) {
+		provider := &rejectedJobReminderProvider{&runMetaSequenceProvider{
+			name: "mailbox-test", responses: []*llm.LLMResponse{{Content: "unchecked"}},
+		}}
+		checkUnreadMailboxJob(t, provider, "rejected job reminder", nil)
+	})
+	t.Run("turn_budget", func(t *testing.T) {
+		provider := &runMetaSequenceProvider{name: "mailbox-test", responses: []*llm.LLMResponse{
+			{Content: "unchecked", Usage: &types.TokenUsage{TotalTokens: 20000}},
+		}}
+		checkUnreadMailboxJob(t, provider, "turn_budget; job_id=job_review offset=0", func(actor *SessionActor) {
+			actor.loopConfig.TurnBudgetTokens = 20000
+		})
+	})
+	t.Run("tool_budget", func(t *testing.T) {
+		provider := &runMetaSequenceProvider{name: "mailbox-test", responses: []*llm.LLMResponse{
+			{Content: "unchecked"},
+			{ToolCalls: []types.ToolCall{
+				{ID: "list", Name: "job_list", Args: map[string]any{}},
+				{ID: "read", Name: "job_output", Args: map[string]any{"job_id": "job_review"}},
+			}},
+		}}
+		checkUnreadMailboxJob(t, provider, "tool_calls; job_id=job_review offset=0", func(actor *SessionActor) {
+			actor.loopConfig.MaxToolCalls = 1
+		})
+	})
+	t.Run("recovery_page_over_budget", func(t *testing.T) {
+		output := strings.Repeat("job output line\n", 1536)
+		provider := &runMetaSequenceProvider{name: "mailbox-test", responses: []*llm.LLMResponse{
+			{Content: "unchecked"},
+			{ToolCalls: []types.ToolCall{{ID: "read", Name: "job_output", Args: map[string]any{
+				"job_id": "job_review", "limit": len(output),
+			}}}},
+			{Content: "should never be sent"},
+		}}
+		err := checkUnreadMailboxJob(t, provider, "job_id=job_review offset=0", func(actor *SessionActor) {
+			dir := t.TempDir()
+			db := filepath.Join(dir, "jobs.db")
+			store, err := background.NewSQLiteStore(&background.StoreConfig{Path: db})
+			require.NoError(t, err)
+			now := time.Now().UTC()
+			job := background.Job{
+				ID: "job_review", SessionID: actor.id, Command: "test", Kind: "shell",
+				Status: background.StatusCompleted, CreatedAt: now, FinishedAt: &now, ExitCode: new(7),
+				LogPath: filepath.Join(dir, "job_review.log"),
+			}
+			require.NoError(t, os.WriteFile(job.LogPath, []byte(output), 0600))
+			require.NoError(t, store.SaveJob(t.Context(), job))
+			require.NoError(t, store.Close())
+			manager := background.NewManager(background.Config{StorePath: db, LogDir: dir})
+			t.Cleanup(func() { manager.Close() })
+			actor.agent.GetToolBroker().Background = manager
+			cfg := actor.agent.GetConfig()
+			cfg.DefaultMaxTokens = 256
+			cfg.Options = map[string]any{"context_max_prompt_tokens": 4000}
+		})
+		var preflight *agent.PromptPreflightError
+		require.ErrorAs(t, err, &preflight)
+		require.Equal(t, "pending_job_recovery_over_budget", preflight.Code)
+		require.Equal(t, 2, provider.callCount)
+	})
+}
+
+func checkUnreadMailboxJob(t *testing.T, provider llm.Provider, wantErr string, configure func(*SessionActor)) error {
+	t.Helper()
+	storage := newTestSQLiteSessionStorage(t, nil)
+	actor, box, events := newMailboxActorWithProvider(t, storage, provider)
+	if configure != nil {
+		configure(actor)
+	}
+	ctx := t.Context()
+	var turn string
+	actor.agent.ParentCoordinator().RequiredJobs = func(_ context.Context, parent, turnID string) ([]agentcoord.RequiredJob, error) {
+		if turnID != turn || parent != actor.id {
+			return nil, nil
+		}
+		return []agentcoord.RequiredJob{{ID: "job_review", Status: "completed"}}, nil
+	}
+	var appendErr error
+	opt := SubmitPromptOption{TurnIDSelected: func(selected string) {
+		turn = selected
+		_, _, appendErr = box.Append(ctx, agentmailbox.Message{
+			ParentSessionID: actor.id, OriginTurnID: turn, TaskID: "job_review",
+			MessageID: "terminal-job-review", Kind: agentmailbox.KindTerminal, Status: agentmailbox.StatusCompleted,
+			Summary: "completed", ResultRef: "background_job:job_review", ResultBody: "unread", CreatedAt: time.Now().UTC(),
+		})
+	}}
+	_, runErr := actor.SubmitPrompt(ctx, "check required output", nil, opt)
+	require.NoError(t, appendErr)
+	require.ErrorIs(t, runErr, agentcoord.ErrRequiredJobOutputUnread)
+	require.ErrorContains(t, runErr, wantErr)
+	cursor, err := box.Cursor(ctx, actor.id, agentmailbox.ConsumerParent)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, cursor)
+	saved, err := storage.Load(ctx, actor.id)
+	require.NoError(t, err)
+	require.Empty(t, saved.RequestProgress().JobOutputs.Jobs)
+	if _, ok := agent.AsPromptPreflightError(runErr); ok {
+		last := saved.LastMessage()
+		require.NotNil(t, last)
+		require.Equal(t, "read", last.ToolCallID)
+		require.Equal(t, "job_review", last.Metadata.GetString("job_output_id", ""))
+	}
+
+	state := actor.State()
+	require.Equal(t, ParentTurnPhaseAttention, state.TurnPhase)
+	require.Equal(t, SessionStopped, state.Status)
+	require.Equal(t, turn, state.CurrentTurnID)
+	require.NotEqual(t, turn, state.FinalizedTurnID)
+	require.Equal(t, "required_job_output_unread", state.LastRunTerminalReason)
+	require.False(t, state.WatchingMailbox(), "an ACKed job cannot wake the parent again")
+
+	rows, err := events.ListEvents(ctx, actor.id, 0, 64)
+	require.NoError(t, err)
+	var tail []string
+	for _, row := range rows {
+		require.NotEqual(t, "parent.turn.finalized", row.Type)
+		switch row.Type {
+		case "parent.turn.attention_required", EventAssistantMessage, EventSessionEnd:
+			tail = append(tail, row.Type)
+			require.Equal(t, false, row.Payload["final"])
+			require.Equal(t, string(ParentTurnPhaseAttention), row.Payload["turn_phase"])
+		}
+	}
+	require.Equal(t, []string{"parent.turn.attention_required", EventAssistantMessage, EventSessionEnd}, tail)
+	return runErr
 }
 
 func TestCommitDurableTranscriptRestoresSessionAfterUpdateFailure(t *testing.T) {

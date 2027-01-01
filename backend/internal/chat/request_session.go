@@ -58,9 +58,13 @@ func (s *Session) CompactionSnapshot(checkpoint agent.CompactionCheckpoint) *Ses
 }
 
 func (s *Session) advanceWindow(messages []types.Message) {
+	s.installWindow(s.RequestProgress().Replaced(messages))
+}
+
+func (s *Session) installWindow(progress historyguard.RequestProgress) {
 	epoch := contextIntValue(s.Metadata.Context, agent.PromptCacheEpochSessionContextKey)
 	s.SetContext(agent.PromptCacheEpochSessionContextKey, epoch+1)
-	s.SetContext(historyguard.RequestProgressKey, s.RequestProgress().Replaced(messages))
+	s.SetContext(historyguard.RequestProgressKey, progress)
 }
 
 // ApplyCompactHistory stages the entire transition. Callers must use the
@@ -99,7 +103,7 @@ func (s *Session) ApplyCompactHistoryWithRefresh(messages []types.Message, inten
 	s.compactionTranscript = append([]types.Message{}, s.visibleHistory()...)
 	s.HeadOffset = 0
 	s.ReplaceHistory(messages)
-	s.advanceWindow(s.visibleHistory())
+	s.installWindow(s.RequestProgress().Compacted(s.visibleHistory()))
 	s.MarkHistoryReplaced()
 	return func() {
 		s.History, s.HeadOffset, s.CanonicalMessageCount = history, offset, count

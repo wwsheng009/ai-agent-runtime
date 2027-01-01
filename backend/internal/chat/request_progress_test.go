@@ -16,6 +16,9 @@ func TestRequestProgressSQLiteResumeRollbackAndClear(t *testing.T) {
 	s.ReplaceHistory([]types.Message{*types.NewUserMessage("one prompt")})
 	progress := s.RequestProgress().Record("a/b", "c")
 	progress = progress.With(progress.Get("a", "b/c").Next(historyguard.RequestFromUser).Next(historyguard.RequestFromAssistant))
+	progress.JobOutputs = historyguard.JobOutputProgress{TurnID: "turn", Jobs: map[string]historyguard.JobOutputReceipt{
+		"job_1": {Offset: 14, TerminalStatus: "completed", ExitCode: new(7)},
+	}}
 	s.SetContext(historyguard.RequestProgressKey, progress)
 	require.NoError(t, store.Save(ctx, s))
 	loaded, err := store.Load(ctx, s.ID)
@@ -33,6 +36,7 @@ func TestRequestProgressSQLiteResumeRollbackAndClear(t *testing.T) {
 	require.NoError(t, store.Update(ctx, loaded))
 	resumed, err := store.Load(ctx, s.ID)
 	require.NoError(t, err)
+	require.Equal(t, progress.JobOutputs, resumed.RequestProgress().JobOutputs)
 	require.Equal(t, 1, resumed.RequestProgress().Get("a", "b/c").Generation)
 	require.Zero(t, resumed.RequestProgress().Get("a", "b/c").Count)
 	item := resumed.RequestProgress().Get("a", "b/c")
@@ -43,8 +47,10 @@ func TestRequestProgressSQLiteResumeRollbackAndClear(t *testing.T) {
 	fork := resumed.CloneWithoutHistory()
 	fork.ID = "child"
 	require.Empty(t, fork.RequestProgress().Models)
+	require.Empty(t, fork.RequestProgress().JobOutputs)
 	resumed.ClearHistory()
 	require.Empty(t, resumed.RequestProgress().Models)
+	require.Empty(t, resumed.RequestProgress().JobOutputs)
 	require.Equal(t, 2, resumed.RequestProgress().WindowID)
 }
 
