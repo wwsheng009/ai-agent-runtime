@@ -27,8 +27,10 @@ import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 import { summarizeProviderModelDraft } from "./model-capability-summary";
 import { ProviderModelDetailPanel } from "./provider-model-detail-panel";
 import { ModelListRow } from "./provider-model-list-row";
+import type { PolicyTarget } from "./session-policy-panel";
 
 type ProviderModelEditorProps = {
+  onEditPolicy: (target: PolicyTarget) => void;
   codex?: boolean;
   defaultModel?: string;
   disabled?: boolean;
@@ -48,6 +50,7 @@ type RemovedModelRecord = {
 };
 
 export function ProviderModelEditor({
+  onEditPolicy,
   codex = false,
   defaultModel = "",
   disabled = false,
@@ -176,7 +179,8 @@ export function ProviderModelEditor({
       return;
     }
     const nextModels = [...orderedModels, ...added];
-    commit(nextModels, drafts);
+    commit(nextModels, added.includes("*") && !drafts["*"]
+      ? { ...drafts, "*": emptyProviderModelDraft() } : drafts);
     setAddText("");
     setSelectedModel(added[0] ?? null);
     setLastRemoved(null);
@@ -363,6 +367,7 @@ export function ProviderModelEditor({
                 model={model}
                 summary={summarizeProviderModelDraft(
                   drafts[model] ?? emptyProviderModelDraft(),
+                  model === "*" ? undefined : drafts["*"],
                 )}
                 tabIndex={model === tabbableModel ? 0 : -1}
                 onFocus={() => setRovingModel(model)}
@@ -379,8 +384,10 @@ export function ProviderModelEditor({
         <div>
           {activeModel ? (
             <ProviderModelDetailPanel
+              onEditPolicy={onEditPolicy}
+              disabled={disabled}
               codex={codex}
-              wildcard={activeModel === "*" ? undefined : drafts["*"]?.compactSessionStrategy}
+              wildcard={activeModel === "*" ? undefined : drafts["*"]}
               draft={activeDraft ?? emptyProviderModelDraft()}
               model={activeModel}
               onChange={(draft) => handleDraftChange(activeModel, draft)}
@@ -423,6 +430,7 @@ function hasConfiguredCapability(draft: ProviderModelDraft): boolean {
     draft.autoCompactRoundMode !== "" ||
     draft.autoCompactMode.trim() !== "" ||
     Boolean(draft.compactSessionStrategy) ||
+    Object.values(draft.policy).some(Boolean) ||
     draft.autoCompactPrompt.trim() !== "" ||
     draft.autoCompactResumePrompt.trim() !== ""
   );

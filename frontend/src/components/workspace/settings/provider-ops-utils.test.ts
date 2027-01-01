@@ -22,7 +22,11 @@ import {
   summarizeProbeResults,
 } from "./provider-ops-utils";
 import { createProviderDraftInput } from "./runtime-provider-domain-editor/draft-utils";
-import { emptyProviderModelDraft } from "./runtime-provider-domain-editor/model-capability-draft";
+import {
+  emptyProviderModelDraft,
+  providerModelDraftsFromRecord,
+} from "./runtime-provider-domain-editor/model-capability-draft";
+import { buildProviderRecordFromDraft } from "./runtime-provider-domain-form-utils";
 
 function draftWith(overrides: Partial<ReturnType<typeof createProviderDraftInput>>) {
   return { ...createProviderDraftInput(null, "openai"), ...overrides };
@@ -137,6 +141,53 @@ describe("normalizeProviderModelIDs", () => {
 
   it("tolerates undefined", () => {
     expect(normalizeProviderModelIDs(undefined)).toEqual([]);
+  });
+});
+
+describe("local model patterns and policy overrides", () => {
+  it.each(["fetch", "import"])("keeps local rules through %s and save", (action) => {
+    const local = {
+      "*": { compact_session_strategy: "new_session", auto_compact_call_limit: 95 },
+      real: { auto_compact_call_limit: 0, session_requirements: { require_system_instruction: false } },
+    };
+    const drafts = providerModelDraftsFromRecord(local);
+    const ids = [" * ", "remote-*", " real ", "real"];
+    const metadata = {
+      "*": { max_tokens: 2048 }, "remote-*": { max_tokens: 4096 },
+      real: { max_tokens: 512, auto_compact_call_limit: 40, session_requirements: { require_system_instruction: true } },
+    };
+    const previous = "old\nlocal-*";
+    const patch = action === "fetch"
+      ? providerModelsPatch({ model_ids: ids, metadata } as unknown as ProviderModelsResult, drafts, previous)
+      : providerAutoImportPatch({
+          supported_models: ids, default_model: "*", model_capabilities: metadata,
+        } as unknown as ProviderAutoImportResult, { modelCapabilityDrafts: drafts, previousModels: previous });
+    expect(patch?.defaultModel).toBeUndefined();
+    const saved = buildProviderRecordFromDraft(draftWith({
+      protocol: "codex", supportedModelsText: previous, modelCapabilityDrafts: drafts, ...patch,
+    }));
+    expect(saved.error).toBeNull();
+    expect(saved.record?.supported_models).toEqual(["real", "local-*"]);
+    expect(saved.record?.model_capabilities).toEqual({
+      ...local, real: { ...local.real, max_tokens: 512 },
+    });
+  });
+
+  it("does not overwrite the inventory with patterns or drop an existing catch-all", () => {
+    const ids = ["*", "remote-*"];
+    expect(providerModelsPatch({ model_ids: ids } as ProviderModelsResult, {}, "old\n*")).toBeNull();
+    expect(providerAutoImportPatch({
+      supported_models: ids, default_model: "remote-*", model_capabilities: { "*": { max_tokens: 12 } },
+    } as unknown as ProviderAutoImportResult, { previousModels: "old\n*" })).toEqual({});
+    expect(providerModelsPatch({ model_ids: ["real"] } as ProviderModelsResult, {}, "old\n*"))
+      .toEqual({ supportedModelsText: "real\n*" });
+  });
+
+  it("probes only concrete candidates, falling back to concrete local IDs", () => {
+    const draft = draftWith({ supportedModelsText: "local-*, *, local" });
+    expect(resolveProbeModels(["*", "remote-*", "remote"], draft)).toEqual(["remote"]);
+    expect(resolveProbeModels(["*"], draft)).toEqual(["local"]);
+    expect(resolveProbeModels([], draftWith({ supportedModelsText: "*, local-*" }))).toEqual([]);
   });
 });
 

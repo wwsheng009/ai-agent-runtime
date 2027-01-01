@@ -1,4 +1,5 @@
 import { i18n } from "@/i18n";
+import { sessionPolicyState } from "./runtime-provider-domain-editor/session-policy";
 import type { ProviderAccountCache } from "@/types/runtime";
 import { serializePrivacyRules, type PrivacyDraft } from "./runtime-provider-domain-editor/privacy-draft";
 
@@ -97,10 +98,12 @@ export function buildProviderRecordFromDraft(
     draft.modelCapabilityDrafts,
   )) {
     const model = rawModel.trim();
-    const strategy = modelDraft.compactSessionStrategy || draft.modelCapabilityDrafts["*"]?.compactSessionStrategy;
-    if (strategy === "new_session" && modelDraft.autoCompactMode === "native") {
+    const { error } = sessionPolicyState(modelDraft, model === "*" ? undefined : draft.modelCapabilityDrafts["*"],
+      draft.protocol.trim().toLowerCase() === "codex");
+    if (error) {
+      const key = error === "native" ? "compactSessionInvalid" : `policy.${error}` as const;
       return {
-        error: `${model}: ${i18n.t("runtimeConfig:editor.providers.models.editor.fields.compactSessionInvalid")}`,
+        error: `${model}: ${i18n.t(`runtimeConfig:editor.providers.models.editor.fields.${key}`)}`,
         record: null,
       };
     }

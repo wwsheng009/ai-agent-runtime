@@ -7,17 +7,21 @@ import {
   effectiveProviderModelUserAgentMode,
   parseAutoCompactRoundLimit,
   parseReasoningEffortsText,
+  providerModelDraftIsEmpty,
   type ProviderModelDraft,
 } from "./model-capability-draft";
 import type { ProviderAutoCompactMode } from "@/types/runtime";
+import { sessionPolicyState, windowCounts } from "./session-policy";
 import { effectiveInlineReasoningMode } from "./model-inline-reasoning";
 
 /** 列表行摘要（组件据此渲染 chip 文案）。 */
 export type ProviderModelDraftSummary = {
   autoCompactRoundLimit: number;
+  messageLimit: number;
   autoCompactRoundMode: "turn" | "request";
   autoCompactMode: ProviderAutoCompactMode | "";
   compactSessionStrategy: ProviderModelDraft["compactSessionStrategy"];
+  thresholds: ReturnType<typeof sessionPolicyState>["thresholds"];
   autoCompactRatio: number;
   autoCompactTokenLimit: number;
   compactReasoningEffort: string;
@@ -36,9 +40,16 @@ export type ProviderModelDraftSummary = {
   userAgentMode: "inherit" | "codex" | "custom";
 };
 
+// The wildcard supplies the whole card only if no exact card would be saved.
+export function effectivePolicyCard(draft: ProviderModelDraft, wildcard?: ProviderModelDraft) {
+  return wildcard && providerModelDraftIsEmpty(draft) ? wildcard : draft;
+}
+
 export function summarizeProviderModelDraft(
   draft: ProviderModelDraft,
+  wildcard?: ProviderModelDraft,
 ): ProviderModelDraftSummary {
+  const card = effectivePolicyCard(draft, wildcard);
   return {
     userAgentMode: effectiveProviderModelUserAgentMode(draft),
     reasoningModel: draft.reasoningModel,
@@ -48,13 +59,15 @@ export function summarizeProviderModelDraft(
     compactReasoningEffort: draft.compactReasoningEffort.trim(),
     maxContextTokens: Number(draft.maxContextTokensText) || 0,
     maxTokens: Number(draft.maxTokensText) || 0,
-    autoCompactRatio: Number(draft.autoCompactRatioText) || 0,
-    autoCompactTokenLimit: Number(draft.autoCompactTokenLimitText) || 0,
-    autoCompactRoundLimit: parseAutoCompactRoundLimit(draft.autoCompactRoundLimitText) ?? 0,
-    autoCompactRoundMode: draft.autoCompactRoundMode || "turn",
-    autoCompactMode: draft.autoCompactMode,
-    compactSessionStrategy: draft.compactSessionStrategy,
-    supportsRemoteCompact: draft.supportsRemoteCompact,
+    autoCompactRatio: Number(card.autoCompactRatioText) || 0,
+    autoCompactTokenLimit: Number(card.autoCompactTokenLimitText) || 0,
+    messageLimit: parseAutoCompactRoundLimit(windowCounts(card, wildcard).messages) ?? 0,
+    autoCompactRoundLimit: parseAutoCompactRoundLimit(card.autoCompactRoundLimitText) ?? 0,
+    autoCompactRoundMode: card.autoCompactRoundMode || "turn",
+    autoCompactMode: card.autoCompactMode,
+    compactSessionStrategy: card.compactSessionStrategy || wildcard?.compactSessionStrategy || "",
+    thresholds: sessionPolicyState(card, wildcard, true).thresholds,
+    supportsRemoteCompact: card.supportsRemoteCompact,
     privacyEnabled: draft.privacyEnabled,
     replayReasoningContent: draft.replayReasoningContent,
     inlineReasoningMode: effectiveInlineReasoningMode(draft),

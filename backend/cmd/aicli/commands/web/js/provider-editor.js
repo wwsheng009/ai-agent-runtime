@@ -5,12 +5,15 @@ import { configData, loadConfigAdmin, providerByName, setCfgStatus } from "./con
 import { configEl, esc, showToast } from "./util.js";
 import { loadSearchMode, searchPolicies } from "./web-search.js";
 import { openPrivacyEditor, readPrivacyEditor } from "./provider-privacy.js";
+import { compactModeOption, mountPolicyPanel, policyPatch, policyState, policySummary, readPolicy } from "./provider-session-policy.js";
 import { openCodexEditor, readCodexEditor, refreshCodexEditor } from "./provider-websocket.js";
 
 // cfgModelDraft: model -> 完整 model_capabilities 草稿（面板内所有可编辑字段）。
 // 草稿是「未保存」的唯一真相：模型列表文本域改动、fetch-models 覆盖、面板编辑
 // 都只改这里，保存时按当前模型列表整体提交。
 var cfgModelDraft = {};
+let policyTarget = null;
+let wildcardSupported = false;
 var cfgModelSelected = "";    // 模型编辑器当前打开的模型
 var cfgModelFilter = "";      // 模型列表过滤词（小写）
 let cfgSearchMode;
@@ -123,6 +126,7 @@ function headersFromText(text) {
 }
 
 export function openProviderEditor(name) {
+  if (policyTarget) closePolicy();
   var p = name ? providerByName(name) : null;
   openPrivacyEditor(p?.privacy);
   var titleEnabled = configEl("cfg-title-enabled");
@@ -138,6 +142,8 @@ export function openProviderEditor(name) {
     }));
   };
   cfgModelDraft = {};
+  wildcardSupported = !!p?.supported_models?.includes("*");
+  if (p?.wildcard_model) cfgModelDraft["*"] = providerModelDraft(p, "*");
   cfgModelSelected = "";
   cfgModelFilter = "";
   cfgSearchMode = undefined;
@@ -337,7 +343,10 @@ function positionConfigEditor() {
   var vw = window.innerWidth || document.documentElement.clientWidth;
   var vh = window.innerHeight || document.documentElement.clientHeight;
   var w, h;
-  if (cfgEditorSize) {
+  if (policyTarget) {
+    w = Math.min(980, vw - 24);
+    h = Math.min(700, vh - 24);
+  } else if (cfgEditorSize) {
     w = cfgEditorSize.w;
     h = cfgEditorSize.h;
   } else {
@@ -423,6 +432,7 @@ function updateModelSearchField() {
 // 转换为“显式清空”语义（0 / false / 空数组），即从 config.yaml 移除该字段。
 function emptyModelDraft() {
   return {
+    policy: {},
     user_agent_mode: "",
     user_agent: "",
     codex_version: "",
@@ -574,15 +584,6 @@ function refreshModalityNote(panel, picked) {
   noteEl.innerHTML = modalityNote(list, !!(gen && gen.checked));
 }
 
-const compactModeOptions = [
-  { value: "", label: "继承 / 清空" },
-  { value: "auto", label: "自动选择" },
-  { value: "summary", label: "模型摘要压缩" },
-  { value: "native", label: "原生协议压缩" },
-  { value: "deterministic", label: "本地规则摘要" },
-  { value: "custom", label: "自定义文件交接" }
-];
-
 function usesFileHandoff(mode) {
   return mode === "custom";
 }
@@ -597,18 +598,45 @@ function refreshCompactSessionEditor() {
   renderModelEditorPanel();
 }
 
-function inheritedCompactSession(draft) {
-  if (draft !== cfgModelDraft["*"] && cfgModelDraft["*"]) return cfgModelDraft["*"].compact_session_strategy;
-  return draft.compact_session_source === "wildcard" ? draft.effective_compact_session_strategy : "";
+function policyFor(draft) {
+  const wildcard = draft === cfgModelDraft["*"] ? null : cfgModelDraft["*"];
+  return policyState(wildcard && modelDraftIsEmpty(draft) ? wildcard : draft, wildcard, isCompactSessionProvider());
 }
 
-function compactSessionLabel(value) {
-  return value === "new_session" ? "新建上游会话" : "沿用会话（Codex）";
+function openPolicy(model, focusField) {
+  if (policyTarget || !cfgModelDraft[model]) return;
+  const title = configEl("config-editor-title");
+  const panel = configEl("cfg-policy-panel");
+  policyTarget = { model, title: title.textContent, style: configEl("config-editor-modal").style.cssText,
+    width: window.innerWidth, height: window.innerHeight };
+  title.textContent = "自动压缩与会话策略";
+  configEl("config-editor-modal-body").hidden = true;
+  configEl("config-editor-resize").hidden = true;
+  panel.hidden = false;
+  positionConfigEditor();
+  mountPolicyPanel(panel, {
+    model, original: cfgModelDraft[model], wildcard: model === "*" ? null : cfgModelDraft["*"],
+    codex: isCompactSessionProvider(), isEmpty: modelDraftIsEmpty, close: closePolicy, focusField,
+  });
 }
 
-function compactModeOption(value) {
-  var mode = String(value || "").trim().toLowerCase();
-  return compactModeOptions.find(function (option) { return option.value === mode; }) || compactModeOptions[0];
+function closePolicy(next) {
+  const { model, title, style, width, height } = policyTarget;
+  policyTarget = null;
+  const panel = configEl("cfg-policy-panel");
+  panel.hidden = true;
+  panel.replaceChildren();
+  configEl("config-editor-title").textContent = title;
+  configEl("config-editor-modal-body").hidden = false;
+  configEl("config-editor-resize").hidden = false;
+  if (width === window.innerWidth && height === window.innerHeight) configEl("config-editor-modal").style.cssText = style;
+  else positionConfigEditor();
+  if (next && cfgModelDraft[model]) {
+    cfgModelDraft[model] = next;
+    renderModelList(currentModels());
+    renderModelEditorPanel();
+  }
+  configEl("cfg-model-editor").querySelector("[data-policy-open]")?.focus();
 }
 
 function normalizeCompactRoundMode(value) {
@@ -616,20 +644,16 @@ function normalizeCompactRoundMode(value) {
   return mode === "turn" || mode === "request" ? mode : "";
 }
 
-function compactRoundHint(mode) {
-  var counting = mode === "request"
-    ? "只统计本会话中该提供商和模型的成功对话请求，包括工具返回后发给模型的请求。不计工具调用本身、失败请求或摘要请求。此计数不代表上游配额。"
-    : "统计当前请求中的 user 消息和已提交的助手消息。以 user 发送的上下文也计入，工具结果不计。";
-  return counting + "达到阈值后，在下一次请求前压缩。压缩成功后按新窗口重新计算消息数，请求次数归零，不影响上游配额。";
-}
-
 // 已保存 provider 快照中该模型的完整 capability → 草稿（未保存过返回 null）。
 function providerModelDraft(provider, model) {
   if (!provider) { return null; }
   var found = null;
-  (provider.models || []).forEach(function (m) {
+  const cards = model === "*" && provider.wildcard_model ? [provider.wildcard_model] : provider.models || [];
+  cards.forEach(function (m) {
     if (m && m.name === model) {
       var draft = emptyModelDraft();
+      draft.policy = readPolicy(m);
+      draft.originalPolicy = { ...draft.policy };
       readModelUserAgent(draft, m);
       draft.privacy_enabled = m.privacy_enabled ?? null;
       draft.prefer_websockets = (m.prefer_websockets === true || m.prefer_websockets === false)
@@ -835,6 +859,7 @@ function uniqueModels(models) {
 // `model_capabilities: {model: {}}` 噪音节点。
 function modelDraftIsEmpty(d) {
   if (!d) { return true; }
+  if (Object.values(d.policy).some(Boolean)) return false;
   if (d.privacy_enabled != null) { return false; }
   if (d.user_agent_mode || d.prefer_websockets === true || d.prefer_websockets === false) { return false; }
   if (d.reasoning_model || d.supports_remote_compact != null || d.web_search || d.image_generation || d.images_generations_api) { return false; }
@@ -865,16 +890,9 @@ function modelSummaryChips(model, d) {
   if (d.reasoning_model) { add("reasoning", "reasoning"); }
   if ((d.reasoning_efforts || []).length) { add((d.reasoning_efforts || []).length + " 档", "efforts"); }
   if (d.default_reasoning_effort) { add("默认 " + d.default_reasoning_effort); }
-  if (d.auto_compact_token_limit > 0) { add("压缩 " + formatTokenCount(d.auto_compact_token_limit), "compact"); }
-  if (Number.isSafeInteger(d.auto_compact_round_limit) && d.auto_compact_round_limit > 0) {
-    add("每 " + d.auto_compact_round_limit + (d.auto_compact_round_mode === "request" ? " 次请求压缩" : " 轮压缩"), "compact");
-  } else if (d.auto_compact_round_mode) {
-    add("按计数压缩已关闭", "compact");
-  }
-  if (d.auto_compact_mode) { add(compactModeOption(d.auto_compact_mode).label, "compact"); }
-  if (d.compact_session_strategy) { add(compactSessionLabel(d.compact_session_strategy), "compact"); }
-  if (d.supports_remote_compact) { add("支持原生协议压缩", "compact"); }
-  else if (d.supports_remote_compact === false) { add("已关闭原生压缩", "compact"); }
+  const card = modelDraftIsEmpty(d) && cfgModelDraft["*"] || d;
+  if (card.auto_compact_token_limit > 0) add("压缩 " + formatTokenCount(card.auto_compact_token_limit), "compact");
+  for (const chip of policyFor(d).chips) add(chip, "compact");
   if (d.replay_reasoning_content === true) { add("回传 reasoning", "contract"); }
   if (d.replay_reasoning_content === false) { add("禁注入 reasoning", "contract"); }
   if (effectiveInlineReasoningMode(d)) { add("内联思考", "reasoning"); }
@@ -919,6 +937,7 @@ function formatTokenCount(n) {
 function rebuildModelEditors(models, provider, metadata, metadataAuthoritative) {
   collectModelDrafts();
   var unique = uniqueModels(models);
+  if (cfgModelDraft["*"] && !unique.includes("*")) unique.push("*");
   // 面板正在编辑的模型已从列表移除时关闭面板，避免编辑一个不会提交的模型。
   if (cfgModelSelected && unique.indexOf(cfgModelSelected) < 0) {
     cfgModelSelected = "";
@@ -942,6 +961,7 @@ function rebuildModelEditors(models, provider, metadata, metadataAuthoritative) 
 
 // 左侧模型列表：可点击行 + 摘要 chip + 过滤。
 function renderModelList(models) {
+  if (cfgModelDraft["*"] && !models.includes("*")) models = [...models, "*"];
   var listEl = configEl("cfg-model-list");
   if (!listEl) { return; }
   var visible = models.filter(function (m) {
@@ -970,8 +990,8 @@ function renderModelList(models) {
       '<span class="cfg-model-name">' + esc(model) + "</span>" +
       '<span class="cfg-model-chips">' + modelSummaryChips(model, d) + "</span>" +
       "</button>" +
-      '<button type="button" class="cfg-model-remove" data-remove-model="' + esc(model) + '"' +
-      ' title="从支持模型列表移除 ' + esc(model) + '" aria-label="移除 ' + esc(model) + '">×</button>' +
+      (model === "*" ? "" : '<button type="button" class="cfg-model-remove" data-remove-model="' + esc(model) + '"' +
+      ' title="从支持模型列表移除 ' + esc(model) + '" aria-label="移除 ' + esc(model) + '">×</button>') +
       "</div>";
   });
   listEl.innerHTML = html;
@@ -1092,8 +1112,7 @@ function currentModels() {
 //   · 4 个分组取代原来的 6 个 fieldset 盒子——盒子边框 + legend + 整段说明
 //     文案合计占掉约 1/4 的面板高度，内容却被挤到滚动区外（旧版 915px 内容
 //     塞进 320px 视口，要滚 3 屏）。现在用「小标题 + 细分隔线」分区。
-//   · `auto_compact_ratio` 归入「自动压缩」与 auto_compact_* 同组（旧版把它
-//     和上下文窗口放一起，割裂了同一组三个字段）。
+//   · 压缩与会话策略仅展示摘要，在独立子面板编辑。
 //   · 布尔字段不进数值栅格，单独渲染成一行开关 chip（否则一个孤零零的
 //     checkbox 占据 190px 栅格格，看起来像坏掉的空输入框）。
 //   · 每个字段统一「中文名 + 灰色 config key」，对照 config.yaml 自解释。
@@ -1201,16 +1220,19 @@ function renderModelEditorPanel() {
     '<span class="cfg-model-editor-sub">' + (configured ? "已配置 " + configured + " 项" : "未配置") + "</span>" +
     "</div>" +
     '<div class="cfg-model-editor-actions">' +
-    (isDefault
+    (model === "*" ? '<span class="cfg-model-chip">通配符默认值</span>' : (isDefault
       ? '<span class="cfg-model-chip default">默认模型</span>'
       : '<button type="button" class="cfg-btn" data-action="set-default-model">设为默认</button>') +
-    '<button type="button" class="cfg-btn" data-action="remove-model">移除</button>' +
+    '<button type="button" class="cfg-btn" data-action="remove-model">移除</button>') +
     "</div></div>";
 
   // 每个分区自带它的开关与宽字段：开关紧跟分区标题（先说「这一组是什么」，
   // 再说「是/否」），而不是掉到下一段里去——否则 reasoning 的开关会看起来
   // 属于它下面的预算文本域。
   var body =
+    '<section class="cfg-policy-card"><div><strong>自动压缩与会话策略</strong>' +
+      '<button type="button" class="cfg-btn" data-policy-open data-action="edit-policy">配置策略</button></div>' +
+      policySummary(policyFor(d), isCompactSessionProvider()) + '</section>' +
     section("请求传输",
       grid(
         selectField("user_agent_mode", "User-Agent 模式", d.user_agent_mode || "inherit", [
@@ -1275,43 +1297,6 @@ function renderModelEditorPanel() {
       ) +
       note("开启后仅识别消息开头的控制标签；无标签正文不做猜测。")
     ) +
-    section("自动压缩", grid(
-      numField("auto_compact_ratio", "压缩比例", d.auto_compact_ratio, "如 0.85",
-        "auto_compact_ratio：达到上下文窗口该比例时触发压缩（0 = 不按比例）") +
-      numField("auto_compact_token_limit", "Token 阈值", d.auto_compact_token_limit, "如 150000",
-        "auto_compact_token_limit：超过该 token 数触发压缩（0 = 不限制）") +
-      selectField("auto_compact_mode", "自动压缩模式", d.auto_compact_mode, compactModeOptions, "auto_compact_mode") +
-      (isCompactSessionProvider() ? selectField("compact_session_strategy", "压缩后会话", d.compact_session_strategy, [
-        { value: "", label: "继承：" + compactSessionLabel(inheritedCompactSession(d)) + (inheritedCompactSession(d) ? "（*）" : "（默认）") },
-        { value: "codex", label: compactSessionLabel("codex") },
-        { value: "new_session", label: compactSessionLabel("new_session") }
-      ], "compact_session_strategy") + '<small>' + (d.compact_session_source === "legacy_custom" ? "兼容旧版文件交接。" : "") +
-        '默认沿用 Codex 会话，在预算内保留原始问题。新建上游会话不重放已处理的问答和工具记录，只带摘要或文件续接提示及未处理输入。两种策略都保留本地记录，下次成功压缩后生效。</small>' : "") +
-      selectField("supports_remote_compact", "原生压缩接口", d.supports_remote_compact == null ? "" : String(d.supports_remote_compact), [
-        { value: "", label: "继承 / 清空" },
-        { value: "true", label: "启用" },
-        { value: "false", label: "关闭" }
-      ], "supports_remote_compact")
-    ) +
-      note("此项控制模型是否支持原生压缩，关闭后自动和手动压缩都不会使用原生协议。Codex 的 V1 / V2 在供应商的「Codex 原生压缩协议」中选择。模型摘要使用普通模型接口；本地规则摘要不请求模型。") +
-      '<div id="cfg-custom-handoff"' + (usesFileHandoff(d.auto_compact_mode) ? "" : " hidden") + '>' +
-      note("模型调用 write 写入交接文档。{{file}} 只替换为文件名 HANDOFF-*.md，不指定目录。请在两段提示词中使用同一路径，例如 ./tmp/{{file}} 或 notes/next.md。") +
-      '<label class="cfg-item cfg-item-wide">' + labelOf("交接提示词", "auto_compact_prompt") +
-      '<textarea rows="4" data-field="auto_compact_prompt" placeholder="请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。">' + esc(d.auto_compact_prompt) + '</textarea></label>' +
-      '<label class="cfg-item cfg-item-wide">' + labelOf("续接提示词", "auto_compact_resume_prompt") +
-      '<textarea rows="3" data-field="auto_compact_resume_prompt" placeholder="阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。">' + esc(d.auto_compact_resume_prompt) + '</textarea></label></div>'
-    ) +
-    section("按计数自动压缩", grid(
-      selectField("auto_compact_round_mode", "压缩计数方式", d.auto_compact_round_mode || "turn", [
-        { value: "turn", label: "消息数（turn，默认）" },
-        { value: "request", label: "模型请求次数" }
-      ]) +
-      numField("auto_compact_round_limit", "计数阈值（0 关闭）", d.auto_compact_round_limit, "0",
-        "auto_compact_round_limit：填 0 或留空仅关闭按计数触发的压缩。", "1")
-    ) +
-      '<p class="cfg-model-note" id="cfg-compact-round-note" aria-live="polite">' +
-      compactRoundHint(d.auto_compact_round_mode) + "</p>"
-    ) +
     section("能力与契约", grid(
       modalitiesField(d.input_modalities, d.image_generation) +
       '<div class="cfg-item-wide">' +
@@ -1344,7 +1329,7 @@ function renderModelEditorPanel() {
 // 面板头显示的「已配置 N 项」：统计非空字段，让用户一眼看出该模型配了多少。
 function modelConfiguredCount(d) {
   if (!d) { return 0; }
-  var n = 0;
+  var n = Object.values(d.policy).filter(Boolean).length;
   if (d.user_agent_mode) { n++; }
   if (d.prefer_websockets === true || d.prefer_websockets === false) { n++; }
   if (d.privacy_enabled != null) { n++; }
@@ -1385,8 +1370,6 @@ function collectModelDrafts() {
     var field = el.getAttribute("data-field");
     // 仅浏览未配置的模型时不写入 inherit，以免屏蔽模型卡的默认值。
     if (field === "user_agent_mode" && !d.user_agent_mode && el.value === "inherit") { continue; }
-    // 只回显默认值不写入 turn；从 request 切回时则显式提交 turn。
-    if (field === "auto_compact_round_mode" && !d.auto_compact_round_mode && el.value === "turn") { continue; }
     if (el.type === "checkbox") { d[field] = el.checked; }
     else if (field === "web_search") {
       if (el.disabled) continue; // A policy lock must not rewrite the model preference.
@@ -1397,7 +1380,7 @@ function collectModelDrafts() {
         if (d.web_search.enabled) d.web_search.supported = true;
       }
     }
-    else if (field === "privacy_enabled" || field === "replay_reasoning_content" || field === "prefer_websockets" || field === "supports_remote_compact") {
+    else if (field === "privacy_enabled" || field === "replay_reasoning_content" || field === "prefer_websockets") {
       d[field] = el.value === "" ? null : el.value === "true";
     } else if (field === "reasoning_efforts" || field === "input_modalities") {
       d[field] = listFromText(el.value);
@@ -1406,10 +1389,6 @@ function collectModelDrafts() {
     } else if (field === "reasoning_effort_budgets") {
       var budgets = budgetsFromText(el.value);
       if (budgets !== null) { d[field] = budgets; }
-    } else if (field === "auto_compact_round_limit") {
-      d[field] = Number(el.value);
-    } else if (field === "auto_compact_prompt" || field === "auto_compact_resume_prompt") {
-      d[field] = el.value;
     } else if (el.type === "number") {
       var n = parseFloat(el.value);
       d[field] = Number.isFinite(n) && n >= 0 ? n : 0;
@@ -1428,6 +1407,7 @@ function handleModelEditorAction(action) {
   collectModelDrafts();
   var model = cfgModelSelected;
   if (!model) { return; }
+  if (action === "edit-policy") return openPolicy(model);
   if (action === "set-default-model") {
     var defEl = configEl("cfg-provider-default-model");
     if (defEl) { defEl.value = model; }
@@ -1443,12 +1423,14 @@ function handleModelEditorAction(action) {
 
 function saveProvider(ev) {
   ev.preventDefault();
+  if (policyTarget) return;
   var statusEl = configEl("cfg-provider-status");
   var nameEl = configEl("cfg-provider-name");
   var name = (nameEl && nameEl.value ? nameEl.value : "").trim();
   if (!name) { setCfgStatus(statusEl, "名称不能为空", "err"); return; }
   collectModelDrafts();
   var models = uniqueModels((configEl("cfg-provider-models").value || "").split(/\r?\n/));
+  if (cfgModelDraft["*"] && !models.includes("*")) models.push("*");
   // 模型编辑器写回：面板内所有字段都是**显式值**（0 / false / 空数组 = 清空
   // 该字段），所以这里提交完整条目而不是部分字段。空草稿也必须提交——用户把
   // 某个已配置模型清空时，草稿变空正是“删除该 model_capabilities 条目”的
@@ -1459,23 +1441,11 @@ function saveProvider(ev) {
     if (!draft) { continue; }
     var field = draft.user_agent_mode === "codex" ? "codex_version" : "user_agent";
     var error = modelUserAgentError(draft.user_agent_mode, draft[field]);
-    if (!error && (!Number.isSafeInteger(draft.auto_compact_round_limit) || draft.auto_compact_round_limit < 0)) {
-      field = "auto_compact_round_limit";
-      error = "压缩计数阈值必须是非负整数。";
-    }
-    if (!error && isCompactSessionProvider() && (draft.compact_session_strategy || inheritedCompactSession(draft)) === "new_session" &&
-        draft.auto_compact_mode === "native") {
-      field = "compact_session_strategy";
-      error = "原生压缩不能新建上游会话。";
-    }
-    if (!error && usesFileHandoff(draft.auto_compact_mode)) {
-      if (!draft.auto_compact_prompt.trim()) {
-        field = "auto_compact_prompt";
-        error = "请填写交接提示词。";
-      } else if (!draft.auto_compact_resume_prompt.trim()) {
-        field = "auto_compact_resume_prompt";
-        error = "请填写续接提示词。";
-      }
+    const state = policyFor(draft);
+    if (!error && state.error) {
+      if (cfgModelSelected !== models[i]) toggleModelEditor(models[i]);
+      openPolicy(models[i], state.field);
+      return;
     }
     if (error) {
       if (cfgModelSelected !== models[i]) { toggleModelEditor(models[i]); }
@@ -1488,6 +1458,7 @@ function saveProvider(ev) {
     var d = cfgModelDraft[model];
     if (!d) { return; }
     capabilities[model] = {
+      ...policyPatch(d),
       privacy_enabled: d.privacy_enabled,
       user_agent_mode: d.user_agent_mode,
       user_agent: d.user_agent_mode === "custom" ? d.user_agent : undefined,
@@ -1531,7 +1502,7 @@ function saveProvider(ev) {
     api_path: (configEl("cfg-provider-api-path").value || "").trim(),
     forward_url: (configEl("cfg-provider-forward-url").value || "").trim(),
     default_model: (configEl("cfg-provider-default-model").value || "").trim(),
-    supported_models: models,
+    supported_models: models.filter((model) => model !== "*" || wildcardSupported),
     enabled: configEl("cfg-provider-enabled").checked,
     privacy: readPrivacyEditor(),
     session_title: {
@@ -1721,6 +1692,7 @@ function replaceFetchedModels(fetched, metadata, metadataAuthoritative) {
   const previous = cfgModelDraft;
   cfgModelSelected = "";
   cfgModelDraft = {};
+  if (previous["*"]) cfgModelDraft["*"] = previous["*"];
   fetchedModelMetadata = metadata || {};
   var orig = (configEl("cfg-provider-original-name").value || "").trim();
   rebuildModelEditors(models, orig ? providerByName(orig) : null, fetchedModelMetadata, !!metadataAuthoritative);
@@ -1730,8 +1702,13 @@ function replaceFetchedModels(fetched, metadata, metadataAuthoritative) {
     const local = previous[model] || providerModelDraft(provider, model);
     if (local) cfgModelDraft[model].privacy_enabled = local.privacy_enabled;
     if (local) {
-      for (const key of ["compact_session_strategy", "compact_session_source", "effective_compact_session_strategy"]) {
+      for (const key of ["compact_session_strategy", "compact_session_source", "effective_compact_session_strategy", "policy", "originalPolicy"]) {
         cfgModelDraft[model][key] = local[key];
+      }
+      if (local.auto_compact_mode) cfgModelDraft[model].auto_compact_mode = local.auto_compact_mode;
+      if (local.auto_compact_round_limit || local.auto_compact_round_mode) {
+        cfgModelDraft[model].auto_compact_round_limit = local.auto_compact_round_limit;
+        cfgModelDraft[model].auto_compact_round_mode = local.auto_compact_round_mode;
       }
     }
     if (local && usesFileHandoff(local.auto_compact_mode)) {
@@ -1922,6 +1899,7 @@ export function initGlobalProtocolPopupDismiss() {
 }
 
 export function initProviderEditor() {
+  const dismiss = () => policyTarget ? closePolicy() : showConfigEditor(false);
   // 协议 popup 同样点击外部关闭（wrap 内含 ▼ 与 popup，均为输入框的兄弟节点）。
   document.addEventListener("click", function (e) {
     var popup = configEl("cfg-provider-protocol-popup");
@@ -1934,9 +1912,9 @@ export function initProviderEditor() {
     var addBtn = configEl("config-add-provider-btn");
     if (addBtn) { addBtn.addEventListener("click", function () { openProviderEditor(null); }); }
     var cancelBtn = configEl("cfg-provider-cancel-btn");
-    if (cancelBtn) { cancelBtn.addEventListener("click", function () { showConfigEditor(false); }); }
+    if (cancelBtn) cancelBtn.addEventListener("click", dismiss);
     var closeBtn = configEl("cfg-provider-close-btn");
-    if (closeBtn) { closeBtn.addEventListener("click", function () { showConfigEditor(false); }); }
+    if (closeBtn) closeBtn.addEventListener("click", dismiss);
     // 协议字段 ▼ + 自定义 popup（见 renderProtocolPopup 注释）。
     var protoToggle = configEl("cfg-provider-protocol-toggle");
     var protoInput = configEl("cfg-provider-protocol");
@@ -1974,7 +1952,22 @@ export function initProviderEditor() {
     var editorOverlay = configEl("config-editor-overlay");
     if (editorOverlay) {
       editorOverlay.addEventListener("click", function (e) {
-        if (e.target === editorOverlay) { showConfigEditor(false); }
+        if (e.target === editorOverlay) dismiss();
+      });
+      editorOverlay.addEventListener("keydown", function (e) {
+        if (!policyTarget || e.isComposing) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          closePolicy();
+        } else if (e.key === "Tab") {
+          const last = configEl("cfg-policy-panel").querySelector("[data-policy-apply]:enabled, [data-policy-cancel]:last-child")
+            || configEl("cfg-policy-panel").querySelector("[data-policy-cancel]");
+          if (e.shiftKey ? e.target === closeBtn : e.target === last) {
+            e.preventDefault();
+            (e.shiftKey ? last : closeBtn).focus();
+          }
+        }
       });
       // 挂到 <body> 下：避免受 .tab-panel 的定位/层叠上下文影响，
       // 保证固定定位与 z-index 层级全局一致（见 style.css 层级约定）。
@@ -2058,9 +2051,10 @@ export function initProviderEditor() {
     }
     if (editorHeader) { editorHeader.addEventListener("mousedown", editorDragStart); }
     if (editorResize) { editorResize.addEventListener("mousedown", editorResizeStart); }
-    // 窗口尺寸变化时把弹窗拉回可视范围。
+    // 缩放窗口时需容纳整个弹窗，不能像拖动时那样只保留一段标题栏。
     window.addEventListener("resize", function () {
       if (!editorOverlay || !editorModal || !editorOverlay.classList.contains("active")) { return; }
+      if (policyTarget) return positionConfigEditor();
       var vw = window.innerWidth || document.documentElement.clientWidth;
       var vh = window.innerHeight || document.documentElement.clientHeight;
       var w = editorModal.offsetWidth, h = editorModal.offsetHeight;
@@ -2068,8 +2062,8 @@ export function initProviderEditor() {
       if (h > vh - 24) { h = vh - 24; editorModal.style.height = h + "px"; }
       var left = parseInt(editorModal.style.left, 10) || 0;
       var top = parseInt(editorModal.style.top, 10) || 0;
-      editorModal.style.left = Math.max(8 - (w - 80), Math.min(left, vw - 40)) + "px";
-      editorModal.style.top = Math.max(0, Math.min(top, vh - 40)) + "px";
+      editorModal.style.left = Math.max(8, Math.min(left, vw - w - 8)) + "px";
+      editorModal.style.top = Math.max(8, Math.min(top, vh - h - 8)) + "px";
     });
     var form = configEl("config-provider-form");
     if (form) { form.addEventListener("submit", saveProvider); }
@@ -2194,24 +2188,10 @@ export function initProviderEditor() {
       // 文本+图像同时具备）。change 先于切换模型/保存触发，所以隐藏输入
       // 在 collectModelDrafts 读到的一定是最新值。
       modelPanel.addEventListener("change", function (e) {
-        if (e.target.dataset.field === "compact_session_strategy") {
-          collectModelDrafts();
-          renderModelList(currentModels());
-        }
-        if (e.target.matches('[data-field="web_search"], [data-field="auto_compact_mode"], [data-field="supports_remote_compact"], [data-field="auto_compact_round_mode"], [data-field="auto_compact_round_limit"]')) {
-          if (e.target.dataset.field === "auto_compact_mode" && usesFileHandoff(e.target.value)) {
-            var prompt = modelPanel.querySelector('[data-field="auto_compact_prompt"]');
-            var resume = modelPanel.querySelector('[data-field="auto_compact_resume_prompt"]');
-            if (!prompt.value && !resume.value) {
-              prompt.value = prompt.placeholder;
-              resume.value = resume.placeholder;
-            }
-          }
+        if (e.target.dataset.field === "web_search") {
           collectModelDrafts();
           var draft = cfgModelDraft[cfgModelSelected];
-          configEl("cfg-custom-handoff").hidden = !usesFileHandoff(draft.auto_compact_mode);
-          if (e.target.dataset.field === "web_search") updateModelSearchField();
-          else configEl("cfg-compact-round-note").textContent = compactRoundHint(draft.auto_compact_round_mode);
+          updateModelSearchField();
           var count = modelConfiguredCount(draft);
           modelPanel.querySelector(".cfg-model-editor-sub").textContent = count ? "已配置 " + count + " 项" : "未配置";
           renderModelList(currentModels());

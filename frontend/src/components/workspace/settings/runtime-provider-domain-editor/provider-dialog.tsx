@@ -10,7 +10,9 @@ import { SettingsNoticeCard } from "../settings-notice-card";
 import { SettingsTabBar, type SettingsTabItem } from "../settings-tab-bar";
 
 import { type AccountAction } from "./draft-utils";
+import { SessionPolicyPanel, type PolicyTarget } from "./session-policy-panel";
 import {
+  emptyProviderModelDraft,
   normalizeProviderModelIDs,
   parseProviderModelIDsText,
 } from "./model-capability-draft";
@@ -85,6 +87,11 @@ export function ProviderDialog({
 }: ProviderDialogProps) {
   const { t } = useTranslation("runtimeConfig");
   const [activeTab, setActiveTab] = useState<ProviderDialogTab>("basic");
+  const [policy, editPolicy] = useState<PolicyTarget | null>(null);
+  function closePolicy() {
+    editPolicy(null);
+    requestAnimationFrame(() => policy?.trigger.focus());
+  }
 
   useEffect(() => {
     if (!open) {
@@ -96,6 +103,7 @@ export function ProviderDialog({
     queueMicrotask(() => {
       if (!cancelled) {
         setActiveTab("basic");
+        editPolicy(null);
       }
     });
     return () => {
@@ -127,15 +135,15 @@ export function ProviderDialog({
   return (
       <ConfigDomainDialog
         open={open}
-        onClose={onClose}
+        onClose={policy ? closePolicy : onClose}
         title={
-          editingProviderName
+          policy ? t("editor.providers.models.editor.fields.policy.title") : editingProviderName
             ? t("editor.providers.editTitle", { name: editingProviderName })
             : t("editor.providers.createTitle")
         }
         bodyClassName="p-0 sm:p-0"
         widthClassName="max-w-6xl"
-        footer={
+        footer={!policy &&
           <SettingsDialogFooter
             buttonSize="sm"
             confirmLabel={t("editor.providers.saveButton")}
@@ -144,7 +152,21 @@ export function ProviderDialog({
           />
         }
       >
-        <div className="sticky top-0 z-20 border-b border-border/60 px-3 pb-2 pt-3 [background:var(--dialog-bg)] sm:px-4">
+        {policy && <SessionPolicyPanel
+          model={policy.model}
+          codex={draft.protocol.trim().toLowerCase() === "codex"}
+          draft={draft.modelCapabilityDrafts[policy.model] ?? emptyProviderModelDraft()}
+          wildcard={policy.model === "*" ? undefined : draft.modelCapabilityDrafts["*"]}
+          onCancel={closePolicy}
+          onApply={next => {
+            setDraft(current => ({
+              ...current,
+              modelCapabilityDrafts: { ...current.modelCapabilityDrafts, [policy.model]: next },
+            }));
+            closePolicy();
+          }}
+        />}
+        <div hidden={!!policy} className="sticky top-0 z-20 border-b border-border/60 px-3 pb-2 pt-3 [background:var(--dialog-bg)] sm:px-4">
           <SettingsTabBar
             ariaLabel={t("editor.providers.dialogTabs.aria")}
             items={tabs}
@@ -153,7 +175,7 @@ export function ProviderDialog({
           />
         </div>
 
-        <div className="space-y-3 px-3 py-3 sm:px-4">
+        <div hidden={!!policy} className="space-y-3 px-3 py-3 sm:px-4">
           {dialogError ? (
             <SettingsNoticeCard tone="warning-soft">
               {dialogError}
@@ -218,6 +240,7 @@ export function ProviderDialog({
           {activeTab === "models" ? (
             <div role="tabpanel" className="space-y-3">
               <ProviderModelsSection
+                onEditPolicy={editPolicy}
                 assumedModelIDs={assumedModelIDs}
                 busy={modelsBusy}
                 draft={draft}

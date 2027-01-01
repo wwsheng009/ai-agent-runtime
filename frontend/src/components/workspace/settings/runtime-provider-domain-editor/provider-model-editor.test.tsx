@@ -3,13 +3,12 @@
 // 模型能力编辑器交互回归：手动增删模型、撤销、逐模型详情编辑与摘要 chip。
 // 交互走真实受控回流（Harness 把 onChange 写回 state），覆盖组件与调用方契约。
 
-import { act, useState } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { i18n } from "@/i18n";
 
-import type { ProviderModelDraft } from "./model-capability-draft";
 import {
   buildProviderModelCapabilitiesRecord,
   emptyProviderModelDraft,
@@ -17,38 +16,12 @@ import {
   providerModelDraftsFromRecord,
 } from "./model-capability-draft";
 import { ProviderModelEditor } from "./provider-model-editor";
+import { Harness } from "./provider-model-editor-harness";
 
 const t = i18n.getFixedT(null, "runtimeConfig") as unknown as (
   key: string,
   options?: Record<string, unknown>,
 ) => string;
-
-function Harness({
-  codex,
-  defaultModel = "",
-  drafts: initialDrafts = {},
-  models: initialModels,
-}: {
-  codex?: boolean;
-  defaultModel?: string;
-  drafts?: Record<string, ProviderModelDraft>;
-  models: string[];
-}) {
-  const [models, setModels] = useState(initialModels);
-  const [drafts, setDrafts] = useState(initialDrafts);
-  return (
-    <ProviderModelEditor
-      codex={codex}
-      defaultModel={defaultModel}
-      drafts={drafts}
-      models={models}
-      onChange={(next) => {
-        setModels(next.models);
-        setDrafts(next.drafts);
-      }}
-    />
-  );
-}
 
 function findButton(container: HTMLElement, label: string) {
   return Array.from(container.querySelectorAll("button")).find((button) =>
@@ -80,6 +53,8 @@ function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: str
 describe("ProviderModelEditor", () => {
   let container: HTMLDivElement;
   let root: Root | null;
+  const click = (selector: string) => act(() => container.querySelector<HTMLButtonElement>(selector)!.click());
+  const section = (name: string) => click(`[data-policy-section="${name}"]`);
 
   beforeEach(() => {
     vi.stubGlobal("fetch", async () => Response.json({ nativeMode: "off" }));
@@ -103,6 +78,11 @@ describe("ProviderModelEditor", () => {
     const selector = () => findButtonByAriaLabel(container, t(`${fields}.compactSession`));
     act(() => root?.render(<Harness models={["sample"]} drafts={drafts} />));
     await act(async () => { findModelRow(container, "sample")!.click(); });
+    click("[data-policy-open]");
+    expect(container.querySelector('[name="auto_compact_message_limit"]')).not.toBeNull();
+    expect(container.querySelector('[name="auto_compact_call_limit"], [name="auto_compact_assistant_turn_limit"]')).toBeNull();
+    expect(container.textContent).not.toContain(t(`${fields}.policy.preset`));
+    section("method");
     expect(selector()).toBeUndefined();
     act(() => root?.render(<Harness codex models={["sample"]} drafts={drafts} />));
     expect(selector()?.textContent).toContain("*");
@@ -111,6 +91,7 @@ describe("ProviderModelEditor", () => {
       .find((item) => item.textContent?.startsWith(t(`${fields}.compactSessionNew`)));
     act(() => option!.click());
     expect(container.textContent).toContain(t(`${fields}.compactSessionInvalid`));
+    expect(container.querySelector<HTMLButtonElement>("[data-policy-apply]")!.disabled).toBe(true);
     expect(findButtonByAriaLabel(container, t(`${fields}.autoCompactMode`))?.textContent).toContain(t(`${fields}.autoCompactModeNative`));
   });
 
@@ -337,6 +318,7 @@ describe("ProviderModelEditor", () => {
       act(() => root?.render(
         <ProviderModelEditor
           key={key}
+          onEditPolicy={vi.fn()}
           defaultModel=""
           models={["sample"]}
           drafts={providerModelDraftsFromRecord(saved)}
@@ -363,7 +345,7 @@ describe("ProviderModelEditor", () => {
     }
   });
 
-  it("edits the count unit independently and shows the matching hint and summary", async () => {
+  it("applies independent request/message triggers and preserves custom prompts across sections", async () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     const key = "editor.providers.models.editor";
     const fields = `${key}.fields`;
@@ -373,18 +355,8 @@ describe("ProviderModelEditor", () => {
       auto_compact_mode: "native",
     });
     act(() => root?.render(<Harness models={["o3", "legacy"]} drafts={{ o3: draft }} />));
-    const mode = () => findButtonByAriaLabel(container, t(`${fields}.autoCompactRoundMode`))!;
-    const limit = () => Array.from(container.querySelectorAll("label")).find(
-      (label) => label.textContent === t(`${fields}.autoCompactRoundLimit`),
-    )!.control as HTMLInputElement;
-    function choose(option: string) {
-      act(() => mode().click());
-      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-        .find((el) => el.textContent === option)!;
-      act(() => item.click());
-    }
-    const turn = t(`${fields}.autoCompactRoundTurn`);
-    const request = t(`${fields}.autoCompactRoundRequest`);
+    const limit = () => container.querySelector<HTMLInputElement>('[name="auto_compact_round_limit"]')!;
+    const messages = () => container.querySelector<HTMLInputElement>('[name="auto_compact_message_limit"]')!;
     const compactMode = () =>
       findButtonByAriaLabel(container, t(`${fields}.autoCompactMode`))!;
     const nativeMode = t(`${fields}.autoCompactModeNative`);
@@ -396,11 +368,16 @@ describe("ProviderModelEditor", () => {
       act(() => item.click());
     }
     await act(async () => { findModelRow(container, "legacy")!.click(); });
-    expect(mode().textContent).toBe(turn);
+    expect(limit()).toBeNull();
+    click("[data-policy-open]");
     expect(limit().value).toBe("");
+    click("[data-policy-cancel]");
     act(() => findModelRow(container, "o3")!.click());
-    expect(mode().textContent).toBe(request);
+    click("[data-policy-open]");
     expect(limit().value).toBe("8");
+    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundRequestHint`));
+    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundTurnHint`));
+    section("method");
     expect(compactMode().textContent).toBe(nativeMode);
     expect(container.textContent).toContain(
       t(`${fields}.autoCompactModeNativeDescription`),
@@ -413,30 +390,33 @@ describe("ProviderModelEditor", () => {
     act(() => off.click());
     expect(container.textContent).toContain(t(`${fields}.nativeDisabledHint`));
     expect(compactMode().textContent).toBe(nativeMode);
-    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundRequestHint`));
+    section("conditions");
     expect(findModelRow(container, "o3")?.textContent).toContain(
       t(`${key}.chipCompactRequests`, { rounds: "8" }),
     );
-    choose(turn);
-    expect(limit().value).toBe("8");
-    expect(container.textContent).toContain(t(`${fields}.autoCompactRoundTurnHint`));
-    expect(findModelRow(container, "o3")?.textContent).toContain(
-      t(`${key}.chipCompactRounds`, { rounds: "8" }),
-    );
+    act(() => setInputValue(messages(), "8"));
     act(() => setInputValue(limit(), "2.5"));
     expect(limit().getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector<HTMLButtonElement>("[data-policy-apply]")!.disabled).toBe(true);
     act(() => setInputValue(limit(), "12"));
-    choose(request);
     const chip = t(`${key}.chipCompactRequests`, { rounds: "12" });
+    expect(findModelRow(container, "o3")?.textContent).not.toContain(chip);
+    click("[data-policy-apply]");
+    expect(findModelRow(container, "o3")?.textContent).toContain(t(`${key}.chipCompactRounds`, { rounds: "8" }));
     expect(findModelRow(container, "o3")?.textContent).toContain(chip);
+    click("[data-policy-open]");
     act(() => setInputValue(limit(), "0"));
+    click("[data-policy-apply]");
     expect(findModelRow(container, "o3")?.textContent).not.toContain(chip);
     expect(findModelRow(container, "o3")?.textContent).toContain(
       t(`${key}.chipCompactModeNative`),
     );
+    click("[data-policy-open]");
+    section("method");
     chooseCompactMode(t(`${fields}.autoCompactModeCustom`));
+    section("prompts");
     expect(container.textContent).toContain(t(`${fields}.autoCompactPrompt`));
-    expect(container.textContent).toContain("{{file}}");
+    expect(container.textContent).toContain("./.tmp/{{file}}");
     const prompts = () => ["autoCompactPromptExample", "autoCompactResumeExample"].map(
       (key) => container.querySelector<HTMLTextAreaElement>(`textarea[placeholder="${t(`${fields}.${key}`)}"]`)!,
     );
@@ -444,21 +424,26 @@ describe("ProviderModelEditor", () => {
       t(`${fields}.autoCompactPromptExample`),
       t(`${fields}.autoCompactResumeExample`),
     ]);
-    expect(prompts()[0].value).toContain("write");
-    expect(prompts()[0].value).toContain("{{file}}");
-    expect(prompts()[1].value).toContain("{{file}}");
+    expect(prompts()[0].value).not.toMatch(/\bwrite\b/i);
+    expect(prompts()[0].value).toContain("./.tmp/{{file}}");
+    expect(prompts()[1].value).toContain("./.tmp/{{file}}");
     act(() => setInputValue(prompts()[0], "Write notes/next.md"));
     act(() => setInputValue(prompts()[1], "Read notes/next.md"));
+    section("method");
     chooseCompactMode(inheritMode);
     chooseCompactMode(t(`${fields}.autoCompactModeCustom`));
+    section("prompts");
     expect(prompts().map((field) => field.value)).toEqual(["Write notes/next.md", "Read notes/next.md"]);
+    section("method");
     chooseCompactMode(inheritMode);
-    expect(container.textContent).not.toContain(t(`${fields}.autoCompactPrompt`));
     expect(compactMode().textContent).toBe(inheritMode);
+    section("prompts");
+    expect(prompts()[0]).toBeNull();
+    click("[data-policy-apply]");
     expect(findModelRow(container, "o3")?.textContent).not.toContain(
       t(`${key}.chipCompactModeNative`),
     );
-    expect(mode().textContent).toBe(request);
+    expect(findModelRow(container, "o3")?.textContent).toContain(t(`${key}.chipCompactRounds`, { rounds: "8" }));
   });
 
   it("toggles a modality chip on the detail panel", async () => {

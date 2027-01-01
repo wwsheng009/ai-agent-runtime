@@ -335,6 +335,46 @@ model_capabilities:
 
 例如，Codex 请求将 `AGENTS.md` 和环境信息合成一条 `role: user` 消息，用户提问是另一条。若该请求还携带 12 条助手消息，上限为 80，状态栏显示 `[2+12] 14/80 turn`。本次新生成的回复在下次作为输入发送前不计入，工具续请求再次携带相同上下文也不重复累加。详见[按计数触发](../compact/README.md#按计数触发)。
 
+### 模型级上游预算和最低要求
+
+| 界面 | 配置模型 | 查看当前会话 |
+| --- | --- | --- |
+| React 工作台 | 设置 → Provider 配置 → 编辑 → 模型配置 → 选择模型 → 配置策略。应用后点「保存 provider」，再点「保存到文件」。 | 会话详情 → 会话用量；点「完整用量」查看近期发送和归档。 |
+| aicli Micro Web | 配置 → 编辑 Provider → 点击模型名 → 配置策略。应用后在 Provider 表单点「保存」。 | 分析 → 范围：当前会话 → 展开「上游会话预算与最低要求」。全局范围不显示单会话预算。 |
+
+「暂无上游会话快照」表示没有可展示的快照，不代表用量为零。保存模型策略不会补造历史用量。
+
+模型详情中的「自动压缩与会话策略」展示生效摘要。点击「配置策略」在原 Provider 弹窗内切换到策略面板，修改时可查看预览。组合无效时会显示原因并禁用「应用配置」。
+
+- **压缩条件**：各项条件按「或」判断，先满足的条件触发同一套压缩流程。
+  - **Token 用量**：正数 Token 阈值优先于比例。
+  - **消息与请求次数**：当前窗口的成功业务请求次数和消息数可分别设置。旧 `turn` 卡新增正请求阈值时，只有仍生效的旧消息阈值才会转存到 `auto_compact_message_limit`，不会覆盖已有或继承的值（含 `0`）。
+  - **上游会话限额（Codex）**：同一上游会话的助手轮数或实际发送次数达到「上限 − 预留」时交接。**80 轮、95 次、各预留 5 是可选模板，不是默认值。**
+- **压缩方式**：选择压缩模式和原生压缩接口开关。Codex 还可选择压缩后沿用会话或新建上游会话。启用任一上游硬上限时，必须选择或继承「新建上游会话」。即使窗口条件更早触发，压缩成功后也会更换上游会话，保留本地聊天。
+- **最低要求**：可填入五项验收模板。最低要求不触发也不推迟压缩。
+- **交接提示词**：选择自定义文件交接后，可编辑交接和续接两段提示词。两段应指向同一路径，默认是工作区下的 `./.tmp/{{file}}`。
+
+**「应用配置」只更新当前模型的草稿**，仍需按上表保存。「恢复继承」清空当前模型各分区的策略设置，需应用并保存才会写入文件。在策略面板点「取消」、右上角关闭或按 Esc，都会丢弃本次未应用的修改并返回模型详情。
+
+参见[可加载的 Codex 配置示例](../../backend/docs/config/examples/codex-session-budget.yaml)。只合并需要的模型卡字段。
+
+| `model_capabilities.<model>` 下的字段 | 含义 |
+| --- | --- |
+| `auto_compact_message_limit` | 当前窗口 `user + assistant` 消息阈值。设置后替代旧 `turn` 阈值（包括显式 `0`），不替代旧 `request` 成功请求阈值。 |
+| `auto_compact_assistant_turn_limit`、`auto_compact_assistant_turn_reserve` | 当前上游线程的助手轮上限和交接预留。一次回复含多个工具调用仍是一轮。 |
+| `auto_compact_call_limit`、`auto_compact_call_reserve` | 同线程的实际发送上限和交接预留。工具执行本身不扣次数，合并回传算一次，重发另算。 |
+| `session_requirements` | 同一上游线程的最低要求。模板为 `min_user_interactions: 2`、`min_history_assistant_messages: 15`、`require_system_instruction: true`、`require_valid_tool_definition: true`、`min_paired_tool_calls: 1`。仅作验收，不自动补发。 |
+
+**继承和保存**：以上字段及 `session_requirements` 的各子项按具体模型 → `*` 逐项解析。留空或删除覆盖项恢复继承；`0` 关闭对应计数限制、最低要求或预留，`false` 关闭对应布尔要求。刷新、探测和导入模型时保留本地策略。`model_capabilities["*"]` 是默认卡，`supported_models` 中的通配项是支持规则，均不是可选择或探测的模型 ID。
+
+**校验继承后的组合**（[代码](../../backend/internal/agentconfig/session_policy.go)）：
+
+- 数值均为非负整数。启用任一上游硬上限时必须使用 Codex 协议和 `compact_session_strategy: new_session`，不能搭配 `auto_compact_mode: native`。可选择 `deterministic` 在本地生成检查点。
+- 各启用维度都要求 `0 ≤ 预留 < 上限`；上限为 0 时相应预留不生效。普通请求达到任一 `上限 − 预留` 即准备交接，示例为 **75 轮或 90 次**。
+- `min_history_assistant_messages` 必须严格小于每个启用维度的交接线；若要求至少一组配对，此项校验按至少 1 条历史计算。原因是新回复要到下一次请求才成为输入历史。例如最低历史 15、上限 20、预留 5 会被拒绝。通过校验不保证任务自然达标。
+
+更多计数、换代和证据边界见[上游预算与验收](../compact/README.md#上游预算与验收)。
+
 ### Codex 请求明细与回放
 
 输入 `/status` 查看当前窗口、供应商和模型的**最近一次成功请求**。`Logical history` 是投影前的角色数和模型输出数，`Full input` 是本次完整的 Responses 输入项数，`Assistant text` 只计带非空 `output_text` 的助手消息。纯工具调用不会多算一条正文。`WebSocket frame` 单列实际帧的项数和字节数，增量帧不代表完整历史。相同数据可从 `/debug/chat/status` 的 `last_codex_request` 读取。

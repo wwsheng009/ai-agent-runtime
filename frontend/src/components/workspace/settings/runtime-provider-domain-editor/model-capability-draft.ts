@@ -13,6 +13,7 @@
  *     提供的（非空）字段，空值不抹平已有声明。
  */
 
+import { concreteModelID } from "@/lib/runtime-model-id";
 import type { ProviderModelCapabilitySpec, ProviderModelMetadata } from "@/types/runtime";
 
 import { isConfigRecord } from "../runtime-provider-config-utils";
@@ -31,6 +32,7 @@ import {
   providerModelDraftFromCapabilityFields,
   type ProviderModelDraft,
 } from "./model-capability-fields";
+import { serializePolicy } from "./session-policy";
 
 export * from "./model-capability-fields";
 
@@ -91,6 +93,7 @@ export function mergeProviderModelDraft(
       base.autoCompactRoundLimitText,
       incoming.autoCompactRoundLimitText,
     ),
+    policy: base.policy,
     autoCompactRoundMode: incoming.autoCompactRoundMode || base.autoCompactRoundMode,
     autoCompactMode: base.autoCompactMode || incoming.autoCompactMode,
     compactSessionStrategy: base.compactSessionStrategy,
@@ -151,7 +154,8 @@ function mergeProviderModelDraftsWithEntries(
   let changed = false;
   const next: Record<string, ProviderModelDraft> = { ...current };
   for (const [rawModel, fields] of entries) {
-    const model = rawModel.trim();
+    // Discovery must not change local defaults, even on legacy endpoints.
+    const model = concreteModelID(rawModel);
     if (!model || !isConfigRecord(fields)) {
       continue;
     }
@@ -170,7 +174,7 @@ function mergeProviderModelDraftsWithEntries(
 
 /** 草稿是否为空：空草稿不写入配置，避免留下 `model_capabilities: {model: {}}` 噪音。 */
 export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
-  if (Object.keys(draft.extraFields).length > 0) {
+  if (Object.keys(draft.extraFields).length > 0 || Object.values(draft.policy).some(Boolean)) {
     return false;
   }
   if (
@@ -207,7 +211,7 @@ export function providerModelDraftIsEmpty(draft: ProviderModelDraft): boolean {
     draft.maxContextTokensText,
     draft.maxTokensText,
     draft.autoCompactRatioText,
-    draft.autoCompactTokenLimitText,
+    Number(draft.autoCompactTokenLimitText) > 0 ? draft.autoCompactTokenLimitText : "",
     draft.autoCompactRoundMode,
     draft.autoCompactMode,
     draft.compactSessionStrategy,
@@ -228,7 +232,9 @@ export function providerModelDraftToSpec(
   if (providerModelDraftIsEmpty(draft)) {
     return null;
   }
-  const spec: Record<string, unknown> = { ...draft.extraFields };
+  const spec: Record<string, unknown> = {
+    ...draft.extraFields, ...serializePolicy(draft.policy, draft.extraFields.session_requirements),
+  };
   if (draft.privacyEnabled !== null) {
     spec.privacy_enabled = draft.privacyEnabled;
   }

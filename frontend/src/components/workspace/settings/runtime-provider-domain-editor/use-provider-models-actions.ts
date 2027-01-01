@@ -18,8 +18,8 @@ import type { ProviderProbeResult } from "@/types/runtime";
 import {
   buildProviderOpsRequestFromDraft,
   canResolveProviderOpsTarget,
+  concreteProviderModelIDs,
   joinProviderOpsWarnings,
-  normalizeProviderModelIDs,
   parseSupportedModelsText,
   providerAutoImportPatch,
   providerModelsPatch,
@@ -78,14 +78,14 @@ export function useProviderModelsActions({
       const result = await fetchRuntimeProviderModels(
         buildProviderOpsRequestFromDraft(draft, editingProviderName),
       );
-      const assumed = normalizeProviderModelIDs(result.assumed_model_ids);
-      const fetched = normalizeProviderModelIDs(result.model_ids);
+      const assumed = concreteProviderModelIDs(result.assumed_model_ids);
+      const fetched = concreteProviderModelIDs(result.model_ids);
       setAssumedModelIDs(assumed);
       setProbeResult(null);
       // 能力声明的合并基线取 updater 里的最新模型草稿：避免用闭包里的旧值
       // 覆盖用户在这次请求期间的编辑。
       setDraft((current) => {
-        const patch = providerModelsPatch(result, current.modelCapabilityDrafts);
+        const patch = providerModelsPatch(result, current.modelCapabilityDrafts, current.supportedModelsText);
         return patch ? { ...current, ...patch } : current;
       });
       const warnings = modelsWarningsSuffix(result.warnings);
@@ -130,9 +130,10 @@ export function useProviderModelsActions({
         ...providerAutoImportPatch(result, {
           extraJson: current.extraJson,
           modelCapabilityDrafts: current.modelCapabilityDrafts,
+          previousModels: current.supportedModelsText,
         }),
       }));
-      const imported = normalizeProviderModelIDs(result.supported_models);
+      const imported = concreteProviderModelIDs(result.supported_models);
       setAssumedModelIDs(imported);
       setProbeResult(null);
       setModelsNotice(
@@ -151,7 +152,7 @@ export function useProviderModelsActions({
 
   function handleMergeModels(modelIDs: string[]) {
     const current = parseSupportedModelsText(draft.supportedModelsText);
-    const merged = appendProviderModels(current, modelIDs);
+    const merged = appendProviderModels(current, concreteProviderModelIDs(modelIDs));
     if (merged.length === current.length) {
       return;
     }

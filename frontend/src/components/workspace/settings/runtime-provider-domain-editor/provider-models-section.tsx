@@ -26,10 +26,12 @@ import {
   type ProviderModelDraft,
 } from "./model-capability-draft";
 import { ProviderModelEditor } from "./provider-model-editor";
+import type { PolicyTarget } from "./session-policy-panel";
 
 export type ProviderModelsAction = "auto-import" | "fetch" | "probe" | null;
 
 type ProviderModelsSectionProps = {
+  onEditPolicy: (target: PolicyTarget) => void;
   assumedModelIDs: string[];
   busy: ProviderModelsAction;
   draft: ProviderDraftInput;
@@ -45,6 +47,7 @@ type ProviderModelsSectionProps = {
 };
 
 export function ProviderModelsSection({
+  onEditPolicy,
   assumedModelIDs,
   busy,
   draft,
@@ -72,13 +75,15 @@ export function ProviderModelsSection({
   });
   // 模型列表 = supported_models ∪ default_model（与 micro web client 一致），
   // 默认模型在列表里固定展示，保证它也能逐模型配置能力。
+  const hasWildcard = !!draft.modelCapabilityDrafts["*"];
   const modelIDs = useMemo(
     () =>
       normalizeProviderModelIDs([
         ...parseSupportedModelsText(draft.supportedModelsText),
         draft.defaultModel,
+        ...(hasWildcard ? ["*"] : []),
       ]),
-    [draft.supportedModelsText, draft.defaultModel],
+    [draft.supportedModelsText, draft.defaultModel, hasWildcard],
   );
 
   function handleModelEditorChange(next: {
@@ -87,7 +92,8 @@ export function ProviderModelsSection({
   }) {
     setDraft((current) => ({
       ...current,
-      supportedModelsText: formatProviderModelIDsText(next.models),
+      supportedModelsText: formatProviderModelIDsText(next.models.filter((id) =>
+        id !== "*" || parseSupportedModelsText(current.supportedModelsText).includes("*"))),
       modelCapabilityDrafts: next.drafts,
     }));
   }
@@ -142,6 +148,7 @@ export function ProviderModelsSection({
 
       <div className="mt-3">
         <ProviderModelEditor
+          onEditPolicy={onEditPolicy}
           codex={draft.protocol.trim().toLowerCase() === "codex"}
           defaultModel={draft.defaultModel.trim()}
           disabled={disabled}

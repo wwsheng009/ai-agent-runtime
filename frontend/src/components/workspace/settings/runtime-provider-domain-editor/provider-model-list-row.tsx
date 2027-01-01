@@ -157,21 +157,28 @@ function SummaryChips({ summary }: { summary: ProviderModelDraftSummary }) {
       }),
     });
   }
-  if (summary.autoCompactRoundLimit > 0) {
+  if (summary.autoCompactRoundMode === "request" && summary.autoCompactRoundLimit > 0) {
     chips.push({
       key: "compact-round-limit",
-      label: t(
-        summary.autoCompactRoundMode === "request"
-          ? "editor.providers.models.editor.chipCompactRequests"
-          : "editor.providers.models.editor.chipCompactRounds",
-        { rounds: String(summary.autoCompactRoundLimit) },
-      ),
+      label: t("editor.providers.models.editor.chipCompactRequests", { rounds: String(summary.autoCompactRoundLimit) }),
+    });
+  }
+  if (summary.messageLimit > 0) {
+    chips.push({
+      key: "compact-messages",
+      label: t("editor.providers.models.editor.chipCompactRounds", { rounds: String(summary.messageLimit) }),
     });
   }
   if (summary.autoCompactMode) {
     chips.push({
       key: "compact-mode",
       label: t(compactModeChipKeys[summary.autoCompactMode]),
+    });
+  }
+  for (const { dimension, limit } of summary.thresholds) {
+    chips.push({
+      key: dimension,
+      label: t(`editor.providers.models.editor.fields.policy.chip_${dimension}`, { limit: String(limit) }),
     });
   }
   if (summary.compactSessionStrategy) {

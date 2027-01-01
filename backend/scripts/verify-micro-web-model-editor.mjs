@@ -22,19 +22,12 @@ function check(name, ok, detail) {
 
 // ---- 用真实 index.html 片段搭出 provider 弹窗 DOM ----
 const html = readFileSync(resolve(webDir, "index.html"), "utf8");
-const start = html.indexOf('<form id="config-provider-form"');
-const end = html.indexOf("</form>", start);
-if (start < 0 || end < 0) { throw new Error("provider form not found in index.html"); }
-const formHTML = html.slice(start, end + "</form>".length);
+const start = html.indexOf('<div id="config-editor-overlay"');
+const end = html.indexOf("<!-- Provider 自动导入", start);
+if (start < 0 || end < 0) { throw new Error("provider editor not found in index.html"); }
 
 const dom = new JSDOM(`<!doctype html><html><body>
-  <div id="config-editor-overlay"><div id="config-editor-modal">
-    <div id="config-editor-modal-header"></div>
-    <div id="config-editor-title"></div>
-    <input id="cfg-provider-original-name">
-    ${formHTML}
-    <div id="config-editor-resize"></div>
-  </div></div>
+  ${html.slice(start, end)}
   <datalist id="cfg-provider-protocol-options"></datalist>
 </body></html>`, { pretendToBeVisual: true });
 
@@ -96,6 +89,12 @@ const snapshot = {
 let lastSaveBody = null;
 let nativeMode = "prefer";
 globalThis.fetch = (url, opts) => {
+  if (String(url).endsWith("/web/api/config/providers/fetch-models")) {
+    return Promise.resolve({ json: async () => ({
+      status: "ok", models: ["m-b", "m-new"],
+      model_metadata: { "m-b": { max_context_tokens: 300000 } },
+    }) });
+  }
   if (String(url).endsWith("/web/api/config/web-search")) {
     return Promise.resolve({ ok: nativeMode !== "error", json: async () => ({ nativeMode }) });
   }
@@ -142,7 +141,7 @@ check("summary chip shows replay contract",
   /回传 reasoning/.test(mA.textContent), mA.textContent);
 check("summary distinguishes requests from legacy turns",
   mA.textContent.includes("每 8 次请求压缩") &&
-  listEl.querySelector('[data-model="m-c"]').textContent.includes("每 4 轮压缩"));
+  listEl.querySelector('[data-model="m-c"]').textContent.includes("每 4 条消息压缩"));
 
 // 旧的“每模型一行内联表单”容器应已不存在。
 check("legacy inline editor removed", !$("cfg-model-reasoning-editors"), "still present");
@@ -153,10 +152,30 @@ const panel = $("cfg-model-editor");
 check("panel opened on click", /m-a/.test(panel.textContent), panel.textContent.slice(0, 80));
 check("panel marks default model", /默认模型/.test(panel.textContent), "no default chip");
 
+const policy = $("cfg-policy-panel");
+const apply = () => policy.querySelector("[data-policy-apply]");
+const cancelPolicy = () => policy.querySelector("[data-policy-cancel]").click();
+function applyPolicy() {
+  if (apply().disabled) throw new Error($("cfg-policy-error").textContent);
+  apply().click();
+}
+function section(name) {
+  policy.querySelector(`[data-policy-section="${name}"]`).click();
+}
 function field(model, name) {
   // 重新选中模型后取面板字段当前值
   const item = $("cfg-model-list").querySelector(`[data-model="${model}"]`);
-  if (!item.classList.contains("active")) { item.click(); }
+  if (!item.classList.contains("active")) {
+    if (!policy.hidden) throw new Error(`close policy before switching to ${model}`);
+    item.click();
+  }
+  if (/^(auto_compact_|supports_remote_compact|compact_session_strategy|min_|require_)/.test(name)) {
+    if (policy.hidden) panel.querySelector("[data-policy-open]").click();
+    const group = /^(min_|require_)/.test(name) ? "checks" : /prompt$/.test(name) ? "prompts"
+      : /^(auto_compact_mode|supports_remote_compact|compact_session_strategy)$/.test(name) ? "method" : "conditions";
+    if (!policy.querySelector(`[data-policy-section="${group}"][aria-current]`)) section(group);
+    return policy.querySelector(`[data-field="${name}"]`);
+  }
   return $("cfg-model-editor").querySelector(`[data-field="${name}"]`);
 }
 function selectUA(model, mode) {
@@ -192,25 +211,29 @@ check("Codex WebSocket false echoed", field("m-c", "prefer_websockets").value ==
 check("Codex WebSocket unset echoed", field("m-b", "prefer_websockets").value === "", field("m-b", "prefer_websockets").value);
 check("context tokens echoed", field("m-a", "max_context_tokens").value === "200000", field("m-a", "max_context_tokens").value);
 check("max output echoed", field("m-a", "max_tokens").value === "32000", field("m-a", "max_tokens").value);
+check("summary replaces inline policy fields", !panel.querySelector('[data-field="auto_compact_mode"]') &&
+  panel.querySelector(".cfg-policy-summary").textContent.includes("150000 tokens"));
 check("auto compact ratio echoed", field("m-a", "auto_compact_ratio").value === "0.85", field("m-a", "auto_compact_ratio").value);
 check("auto compact limit echoed", field("m-a", "auto_compact_token_limit").value === "150000", field("m-a", "auto_compact_token_limit").value);
 const modeSelect = field("m-a", "auto_compact_mode");
 check("compact mode includes local rules but not read-only handoff",
   modeSelect.tagName === "SELECT" && modeSelect.value === "native" &&
   Array.from(modeSelect.options, opt => opt.value).join("|") === "|auto|summary|native|deterministic|custom" &&
-  panel.textContent.includes("普通模型接口") && panel.textContent.includes("Codex 原生压缩协议"), modeSelect.outerHTML);
+  policy.textContent.includes("普通模型接口") && policy.textContent.includes("V1 / V2"), modeSelect.outerHTML);
 editCompact("m-a", "auto_compact_mode", "summary");
+check("policy draft isolated until apply", $("config-editor-modal-body").hidden && !listEl.textContent.includes("模型摘要压缩"));
+applyPolicy();
 check("compact mode chip distinguishes summary from native capability",
   listEl.querySelector('[data-model="m-a"]').textContent.includes("模型摘要压缩") &&
   listEl.querySelector('[data-model="m-a"]').textContent.includes("支持原生协议压缩"));
 check("request mode and threshold echoed with visible explanation",
-  field("m-a", "auto_compact_round_mode").value === "request" &&
   field("m-a", "auto_compact_round_limit").value === "8" &&
-  panel.textContent.includes("上游配额") && panel.textContent.includes("下一次请求前压缩"));
-check("legacy and empty models show turns by default",
-  field("m-c", "auto_compact_round_mode").value === "turn" &&
-  field("m-b", "auto_compact_round_mode").value === "turn" &&
-  field("m-b", "auto_compact_round_limit").value === "");
+  policy.textContent.includes("上游配额") && policy.textContent.includes("下次业务请求前"));
+cancelPolicy();
+check("legacy threshold appears as message fallback", field("m-c", "auto_compact_message_limit").placeholder.includes("4"));
+cancelPolicy();
+check("empty requests by default", field("m-b", "auto_compact_round_limit").value === "");
+cancelPolicy();
 check("reasoning efforts echoed", field("m-a", "reasoning_efforts").value === "low, high", field("m-a", "reasoning_efforts").value);
 check("effort budgets echoed", field("m-a", "reasoning_effort_budgets").value === "high: 16000", field("m-a", "reasoning_effort_budgets").value);
 check("input modalities echoed", field("m-a", "input_modalities").value === "text, image", field("m-a", "input_modalities").value);
@@ -245,7 +268,9 @@ check("unlock restores model override", !searchField.disabled && searchField.val
   searchField.options[0].text.includes("当前：默认使用独立适配器"));
 check("native tool images_api unchecked", field("m-a", "images_generations_api").checked === false, "checked");
 check("native capability stays enabled", field("m-a", "supports_remote_compact").value === "true");
+cancelPolicy();
 check("missing native capability stays unset", field("m-b", "supports_remote_compact").value === "");
+cancelPolicy();
 
 // m-c 的 replay_reasoning_content=false 必须与“未声明”区分开。
 check("replay tri-state false selected", field("m-c", "replay_reasoning_content").value === "false", field("m-c", "replay_reasoning_content").value);
@@ -256,30 +281,31 @@ check("inline reasoning unset for m-b",
 
 // ---- 3. 编辑上下文大小并保存 ----
 editCompact("m-c", "auto_compact_mode", "custom");
-check("custom fields visible", !$("cfg-custom-handoff").hidden);
-check("both prompts start with editable defaults",
-  field("m-c", "auto_compact_prompt").value === "请调用 write 将当前会话的交接文档写入 {{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。" &&
-  field("m-c", "auto_compact_resume_prompt").value === "阅读 {{file}}，了解之前的工作进度，继续执行未完成的任务。");
-field("m-c", "auto_compact_prompt").value = "  交接目标\n验证结果写入 notes/next.md\n";
-field("m-c", "auto_compact_resume_prompt").value = "  ";
-field("m-a", "auto_compact_mode");
-check("custom fields hidden on other model", $("cfg-custom-handoff").hidden);
+check("custom fields visible", !!field("m-c", "auto_compact_prompt"));
+check("both editable prompts default to the same workspace path",
+  field("m-c", "auto_compact_prompt").value === "请将当前会话的交接文档保存到工作区根目录下的 ./.tmp/{{file}}，简要说明任务目标、已完成工作、未完成事项、关键注意事项及下一步操作。" &&
+  field("m-c", "auto_compact_resume_prompt").value === "阅读工作区根目录下的 ./.tmp/{{file}}，了解之前的工作进度，继续执行未完成的任务。");
+editCompact("m-c", "auto_compact_prompt", "  交接目标\n验证结果写入 notes/next.md\n");
+editCompact("m-c", "auto_compact_resume_prompt", "  ");
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
-check("blank resume prompt blocks save", lastSaveBody === null && document.activeElement.dataset.field === "auto_compact_resume_prompt");
-field("m-c", "auto_compact_resume_prompt").value = "读取 notes/next.md 继续";
+check("blank resume prompt blocks apply and save", lastSaveBody === null && apply().disabled &&
+  field("m-c", "auto_compact_resume_prompt").getAttribute("aria-invalid") === "true");
+editCompact("m-c", "auto_compact_resume_prompt", "读取 notes/next.md 继续");
 editCompact("m-c", "auto_compact_mode", "summary");
 editCompact("m-c", "auto_compact_mode", "custom");
-editCompact("m-c", "auto_compact_round_mode", "request");
 editCompact("m-c", "auto_compact_round_limit", "2.5");
-field("m-a", "auto_compact_round_mode");
+section("method");
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
-check("invalid count blocks save even on another model",
-  lastSaveBody === null && document.activeElement === panel.querySelector('[data-field="auto_compact_round_limit"]') &&
-  document.activeElement.validity.stepMismatch);
+check("invalid count blocks apply and save even on another section",
+  lastSaveBody === null && apply().disabled && $("cfg-policy-error").textContent.includes("压缩条件"));
 editCompact("m-c", "auto_compact_round_limit", "12");
-check("count edits update summary and explanation immediately",
+check("request and legacy message triggers preview together", /12 次成功请求.*4 条窗口消息/.test($("cfg-policy-preview").textContent));
+applyPolicy();
+check("count edits update both summary chips on apply",
   listEl.querySelector('[data-model="m-c"]').textContent.includes("每 12 次请求压缩") &&
-  panel.textContent.includes("上游配额"));
+  listEl.querySelector('[data-model="m-c"]').textContent.includes("每 4 条消息压缩"));
+check("custom fields hidden on other model", !field("m-a", "auto_compact_prompt"));
+cancelPolicy();
 field("m-a", "user_agent").value = "codex_cli_rs/1.2.3 (old host)";
 selectUA("m-a", "codex");
 check("only explicit switch prefills old Codex version", field("m-a", "codex_version").value === "1.2.3");
@@ -357,6 +383,7 @@ if (lastSaveBody) {
   check("request setting saved independently and untouched defaults stay empty",
     caps["m-a"].auto_compact_round_mode === "request" && caps["m-a"].auto_compact_round_limit === 8 &&
     caps["m-c"].auto_compact_round_mode === "request" && caps["m-c"].auto_compact_round_limit === 12 &&
+    caps["m-c"].auto_compact_message_limit === 4 &&
     caps["m-b"].auto_compact_round_mode === "" && caps["m-b"].auto_compact_round_limit === 0, caps);
   check("preserved native tools submitted",
     caps["m-a"].native_tools.image_generation === true && caps["m-a"].native_tools.images_generations_api === false, caps["m-a"].native_tools);
@@ -381,12 +408,15 @@ if (lastSaveBody) {
 }
 
 mod.openProviderEditor("alpha");
-editCompact("m-a", "auto_compact_round_mode", "turn");
+editCompact("m-a", "auto_compact_message_limit", "8");
+editCompact("m-a", "auto_compact_round_limit", "");
 editCompact("m-a", "supports_remote_compact", "false");
-check("switching back keeps threshold and changes the unit",
-  listEl.querySelector('[data-model="m-a"]').textContent.includes("每 8 轮压缩") &&
-  panel.textContent.includes("上游配额"));
-editCompact("m-c", "auto_compact_round_limit", "0");
+applyPolicy();
+check("switching to messages disables requests",
+  listEl.querySelector('[data-model="m-a"]').textContent.includes("每 8 条消息压缩") &&
+  !listEl.querySelector('[data-model="m-a"]').textContent.includes("次请求压缩"));
+editCompact("m-c", "auto_compact_message_limit", "0");
+applyPolicy();
 selectUA("m-c", "inherit");
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
 await flush(30);
@@ -394,11 +424,11 @@ const inherited = lastSaveBody.model_capabilities["m-c"];
 const turns = lastSaveBody.model_capabilities["m-a"];
 check("explicit native opt-out persists", turns.supports_remote_compact === false && !turns.clear_supports_remote_compact, turns);
 check("unset native is not an opt-out", inherited.supports_remote_compact === null && inherited.clear_supports_remote_compact, inherited);
-check("explicit turn replaces request without changing compact strategy",
-  turns.auto_compact_round_mode === "turn" && turns.auto_compact_round_limit === 8 &&
+check("explicit messages replace request without changing compact strategy",
+  turns.auto_compact_round_mode === "request" && turns.auto_compact_round_limit === 0 && turns.auto_compact_message_limit === 8 &&
   turns.auto_compact_mode === "native", turns);
 check("zero disables the count trigger without adding a mode to a legacy model",
-  inherited.auto_compact_round_limit === 0 && inherited.auto_compact_round_mode === "", inherited);
+  inherited.auto_compact_round_limit === 4 && inherited.auto_compact_round_mode === "" && inherited.auto_compact_message_limit === 0, inherited);
 check("explicit inherit clears previous values", inherited.user_agent_mode === "inherit" &&
   !("user_agent" in inherited) && !("codex_version" in inherited), inherited);
 
@@ -663,9 +693,21 @@ mod.openProviderEditor("alpha");
 check("WS settings hidden for OpenAI", ws("ws").hidden && !lastSaveBody?.codex);
 check("non-Codex hides the provider compaction protocol", ws("compaction").hidden);
 check("non-Codex hides session strategy", !field("m-a", "compact_session_strategy"));
+check("non-Codex only shows window triggers", field("m-a", "auto_compact_message_limit") &&
+  !policy.querySelector('[data-field^="auto_compact_call_"], [data-field^="auto_compact_assistant_turn_"], [data-action="budget-template"]'));
+cancelPolicy();
 $("cfg-provider-protocol").value = "codex";
 $("cfg-provider-protocol").dispatchEvent(new window.Event("input", { bubbles: true }));
 check("strategy inherits by default", field("m-a", "compact_session_strategy").value === "");
+section("conditions");
+check("four policy sections for Codex", Array.from(policy.querySelectorAll("[data-policy-section]"),
+  node => node.dataset.policySection).join("|") === "conditions|method|checks|prompts");
+check("window and upstream limits share the conditions page", policy.querySelector('[data-field="auto_compact_message_limit"]') &&
+  policy.querySelector('[data-field="auto_compact_call_limit"]').closest("fieldset").querySelector("legend").textContent === "上游会话限额（Codex）");
+policy.querySelector('[data-action="budget-template"]').click();
+check("template does not silently change the session strategy", apply().disabled &&
+  $("cfg-policy-error").textContent.startsWith("压缩方式：") && field("m-a", "compact_session_strategy").value === "");
+cancelPolicy();
 const protocolVersion = ws("remote-compaction");
 check("Codex reveals default V1 and both explicit versions", !ws("compaction").hidden &&
   protocolVersion.value === "" && protocolVersion.selectedOptions[0].textContent.includes("V1") &&
@@ -675,10 +717,13 @@ editCompact("m-a", "compact_session_strategy", "new_session");
 lastSaveBody = null;
 $("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
 await flush();
-check("native cannot change sessions", !lastSaveBody && document.activeElement.dataset.field === "compact_session_strategy");
+check("native cannot change sessions", !lastSaveBody && apply().disabled && $("cfg-policy-error").textContent.includes("原生压缩"));
 editCompact("m-a", "auto_compact_mode", "summary");
+applyPolicy();
 field("m-b", "auto_compact_mode");
+cancelPolicy();
 check("model switch keeps session strategy", field("m-a", "compact_session_strategy").value === "new_session");
+cancelPolicy();
 check("Codex protocol reveals WS defaults", !ws("ws").hidden &&
   ws("reuse").selectedOptions[0].textContent.includes("同一会话") &&
   ws("incremental").selectedOptions[0].textContent.includes("开启") &&
@@ -692,6 +737,80 @@ async function reopenWS(codex) {
   await flush();
   mod.openProviderEditor("alpha");
 }
+const provider = snapshot.providers[0];
+provider.wildcard_model = { name: "*", compact_session_strategy: "new_session", auto_compact_call_limit: 95,
+  auto_compact_call_reserve: 5, session_requirements: { require_system_instruction: true } };
+Object.assign(provider.models[1], { auto_compact_message_limit: 12, session_requirements: {
+  require_system_instruction: false, min_user_interactions: 0,
+} });
+await reopenWS({});
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+check("save reopens the invalid model's method and focuses its strategy", !policy.hidden &&
+  document.activeElement.dataset.field === "compact_session_strategy" && apply().disabled);
+editCompact("m-a", "auto_compact_mode", "summary");
+applyPolicy();
+check("wildcard is a separate editable card", field("*", "auto_compact_call_limit").value === "95");
+policy.querySelector("[data-policy-reset]").click();
+check("reset only changes the draft", field("*", "auto_compact_call_limit").value === "");
+cancelPolicy();
+check("cancel restores wildcard and focus", document.activeElement === panel.querySelector("[data-policy-open]") &&
+  field("*", "auto_compact_call_limit").value === "95");
+cancelPolicy();
+check("wildcard preview and field source",
+  field("m-b", "auto_compact_call_limit").placeholder.includes("*") &&
+  $("cfg-policy-preview").textContent.includes("90"));
+check("saved zero and false echoed", field("m-b", "min_user_interactions").value === "0" &&
+  field("m-b", "require_system_instruction").value === "false");
+editCompact("m-b", "auto_compact_message_limit", "");
+editCompact("m-b", "auto_compact_call_limit", "5");
+lastSaveBody = null;
+$("config-provider-form").dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true }));
+await flush();
+check("inherited reserve blocks invalid save", !lastSaveBody && apply().disabled &&
+  $("cfg-policy-error").textContent.startsWith("压缩条件：") &&
+  field("m-b", "auto_compact_call_reserve").getAttribute("aria-invalid") === "true");
+editCompact("m-b", "auto_compact_call_limit", "0");
+editCompact("m-b", "min_user_interactions", "");
+applyPolicy();
+editCompact("m-c", "auto_compact_message_limit", "42");
+policy.querySelector('[data-action="budget-template"]').click();
+check("template preserves the window limit in the same preview row",
+  /42 条窗口消息 或 上游助手 75 轮.*或 上游调用 90 次/.test($("cfg-policy-preview").querySelector("dd").textContent));
+section("checks");
+policy.querySelector('[data-action="requirements-template"]').click();
+check("soft thresholds preview", /75.*90/.test($("cfg-policy-preview").textContent));
+editCompact("m-c", "min_history_assistant_messages", "75");
+check("impossible history flagged", apply().disabled && $("cfg-policy-error").textContent.includes("无法满足"));
+editCompact("m-c", "min_history_assistant_messages", "15");
+applyPolicy();
+const policySave = await submitProvider();
+const policyCards = policySave.model_capabilities;
+check("wildcard not advertised", !policySave.supported_models.includes("*") && policyCards["*"].auto_compact_call_limit === 95);
+check("zero, false, null and omission remain distinct", policyCards["m-b"].auto_compact_call_limit === 0 &&
+  policyCards["m-b"].session_requirements.require_system_instruction === false &&
+  policyCards["m-b"].session_requirements.min_user_interactions === null &&
+  policyCards["m-b"].auto_compact_message_limit === null && !("auto_compact_call_limit" in policyCards["m-a"]));
+check("both templates submitted without migrating request mode", policyCards["m-c"].session_requirements.min_history_assistant_messages === 15 &&
+  policyCards["m-c"].auto_compact_assistant_turn_limit === 80 && policyCards["m-a"].auto_compact_round_mode === "request");
+provider.supported_models.push("*");
+await reopenWS({});
+editCompact("m-b", "auto_compact_call_limit", "0");
+applyPolicy();
+$("cfg-provider-fetch-models-btn").click();
+await flush();
+check("refresh updates endpoint metadata", field("m-b", "max_context_tokens").value === "300000");
+check("refresh keeps editable wildcard but not as default action",
+  field("*", "auto_compact_call_limit").value === "95" && !panel.querySelector('[data-action="set-default-model"]'));
+cancelPolicy();
+const refreshed = await submitProvider();
+check("refresh preserves explicit supported wildcard and local zero/false",
+  refreshed.supported_models.includes("*") && refreshed.model_capabilities["m-b"].auto_compact_call_limit === 0 &&
+  refreshed.model_capabilities["m-b"].session_requirements.require_system_instruction === false &&
+  refreshed.model_capabilities["*"].auto_compact_call_limit === 95);
+provider.supported_models.pop();
+delete provider.wildcard_model;
+delete provider.models[1].session_requirements;
+delete provider.models[1].auto_compact_message_limit;
 await reopenWS({ supports_websockets: false });
 check("forced HTTP does not disable compaction", !protocolVersion.disabled);
 setWS("remote-compaction", "v2");

@@ -16,7 +16,8 @@ import { Select } from "@/components/ui/select";
 import { ConfigFormField } from "../config-form-field";
 import { editorControlClassName } from "../editor-control-class";
 import type { ProviderModelDraft } from "./model-capability-draft";
-import { ProviderModelCompactFields } from "./provider-model-compact-fields";
+import { Button } from "@/components/ui/button";
+import { PolicySummary, type PolicyTarget } from "./session-policy-panel";
 import { ProviderModelTransportFields } from "./provider-model-transport-fields";
 import { ModelSearchField } from "./model-search-field";
 import { ProviderInlineReasoningSection } from "./provider-inline-reasoning-section";
@@ -27,14 +28,18 @@ import {
 import { CheckboxInput } from "@/components/ui/checkbox";
 
 type ProviderModelDetailPanelProps = {
+  onEditPolicy: (target: PolicyTarget) => void;
+  disabled?: boolean;
   codex?: boolean;
-  wildcard?: ProviderModelDraft["compactSessionStrategy"];
+  wildcard?: ProviderModelDraft;
   draft: ProviderModelDraft;
   model: string;
   onChange: (draft: ProviderModelDraft) => void;
 };
 
 export function ProviderModelDetailPanel({
+  onEditPolicy,
+  disabled,
   codex,
   wildcard,
   draft,
@@ -64,6 +69,16 @@ export function ProviderModelDetailPanel({
       </div>
 
       <div className="space-y-3 p-3">
+        <section className="space-y-2 rounded-card border border-border bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SectionTitle text={t("editor.providers.models.editor.fields.policy.title")} />
+            <Button type="button" variant="secondary" disabled={disabled} data-policy-open
+              onClick={event => onEditPolicy({ model, trigger: event.currentTarget })}>
+              {t("editor.providers.models.editor.fields.policy.configure")}
+            </Button>
+          </div>
+          <PolicySummary draft={draft} wildcard={wildcard} codex={codex} />
+        </section>
         <section className="space-y-2">
           <SectionTitle
             text={t("editor.providers.models.editor.sections.transport")}
@@ -248,11 +263,6 @@ export function ProviderModelDetailPanel({
               />
             </ConfigFormField>
           </div>
-        </section>
-
-        <section className="space-y-2">
-          <SectionTitle text={t("editor.providers.models.editor.sections.compact")} />
-          <ProviderModelCompactFields codex={codex} wildcard={wildcard} draft={draft} onChange={update} />
         </section>
 
         <section className="space-y-2">

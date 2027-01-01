@@ -2322,10 +2322,11 @@ body.sidebar-collapsed #sidebar {
   color: var(--fg3);
 }
 #config-editor-modal-header .modal-close:hover { color: var(--fg); }
-#config-editor-modal-body {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px;
+#config-editor-modal-body, #cfg-policy-panel {
+  flex: 1; min-height: 0; overflow-y: auto;
   font-size: 13px; line-height: 1.5;
 }
+#config-editor-modal-body { padding: 12px 14px; }
 #config-editor-resize {
   position: absolute; right: 2px; bottom: 2px;
   width: 14px; height: 14px; cursor: nwse-resize; opacity: 0.5;
@@ -2335,6 +2336,77 @@ body.sidebar-collapsed #sidebar {
 }
 #config-editor-resize:hover { opacity: 1; }
 #config-editor-modal-body .config-form-grid { margin-bottom: 0; }
+
+/* 会话策略在表单外，沿用模型编辑器的字段、字号和间距，只单独布局导航与预览。 */
+.cfg-policy-card, #cfg-policy-preview {
+  padding: 6px 8px; border: 1px solid var(--border);
+  background: var(--bg2); border-radius: 4px;
+}
+.cfg-policy-card { margin-bottom: 8px; }
+#cfg-policy-preview { margin-top: 8px; }
+.cfg-policy-card > div, .cfg-policy-actions {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+}
+.cfg-policy-summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px;
+  margin: 6px 0 0; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.cfg-policy-summary dt { color: var(--fg3); }
+.cfg-policy-summary dd { margin: 0; overflow-wrap: anywhere; }
+.cfg-policy-error { color: var(--red); }
+#cfg-policy-panel[hidden], #config-editor-modal-body[hidden] { display: none; }
+#cfg-policy-panel { border: 0; border-radius: 0 0 10px 10px; }
+.cfg-policy-layout {
+  display: grid; flex: 1; min-height: 0; grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-rows: minmax(150px, 1fr) auto;
+}
+.cfg-policy-layout nav {
+  padding: 8px; border-right: 1px solid var(--border); display: flex; flex-direction: column;
+  gap: 8px; overflow-y: auto;
+}
+.cfg-policy-layout nav strong { padding: 2px 8px; }
+.cfg-policy-layout nav button { text-align: left; background: none; border-color: transparent; }
+.cfg-policy-layout nav button:hover { background: var(--bg2); }
+#cfg-policy-panel nav button[aria-current] {
+  background: var(--activeBg); border-color: var(--accent); color: var(--fg); font-weight: 600;
+}
+.cfg-policy-layout [data-policy-content] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.cfg-policy-layout h3 { margin: 0; font-size: inherit; }
+.cfg-policy-layout fieldset {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+  min-width: 0; margin: 4px 0 0; padding: 0; border: 0;
+}
+.cfg-policy-layout legend.cfg-model-section-title {
+  width: 100%; padding-inline: 0; color: var(--fg); font-size: inherit;
+}
+.cfg-policy-layout p { margin: 0; color: var(--fg2); }
+.cfg-policy-layout .cfg-model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cfg-policy-layout .cfg-btn { justify-self: start; max-width: 100%; }
+.cfg-policy-layout select { max-width: 100%; }
+.cfg-policy-layout :is(.cfg-label-text, .cfg-key) { white-space: normal; overflow-wrap: anywhere; }
+.cfg-policy-layout .cfg-key { color: var(--fg3); opacity: 1; }
+#cfg-policy-panel [aria-invalid] { border-color: var(--red); }
+#cfg-policy-panel :focus-visible, .cfg-policy-card button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.cfg-policy-layout footer {
+  grid-column: 1 / -1; padding: 10px 14px; border-top: 1px solid var(--border);
+  font-size: 12px; color: var(--fg2);
+}
+.cfg-policy-actions { margin-top: 8px; }
+.cfg-policy-actions button:first-child { margin-right: auto; }
+@media (max-width: 720px), (pointer: coarse) {
+  #cfg-policy-panel :is(input, select, textarea, button), .cfg-policy-card button {
+    min-height: 44px; min-width: 44px;
+  }
+}
+@media (max-width: 720px) {
+  .cfg-policy-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(150px, 1fr) auto; }
+  .cfg-policy-layout nav { flex-direction: row; flex-wrap: wrap; padding: 6px; border: 0; }
+  .cfg-policy-layout nav strong { width: 100%; }
+  .cfg-policy-layout .cfg-model-grid { grid-template-columns: minmax(0, 1fr); }
+  #cfg-policy-panel button { padding-inline: 6px; }
+}
 
 /* ---- Provider 自动导入弹窗 ----
    静态居中（无拖动/缩放）；层级与编辑弹窗一致（1100）。

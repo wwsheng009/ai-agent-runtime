@@ -8,6 +8,7 @@ import {
 
 import { isConfigRecord } from "../runtime-provider-config-utils";
 import { readInlineReasoningDraftFields } from "./model-inline-reasoning";
+import { limits, readPolicy, requirements, type PolicyDraft } from "./session-policy";
 
 export type ProviderModelUserAgentMode = "" | "inherit" | "codex" | "custom";
 
@@ -47,6 +48,7 @@ export type ProviderModelDraft = {
   autoCompactRatioText: string;
   autoCompactTokenLimitText: string;
   autoCompactRoundLimitText: string;
+  policy: PolicyDraft;
   autoCompactRoundMode: ProviderAutoCompactRoundMode;
   autoCompactMode: ProviderAutoCompactMode | "";
   compactSessionStrategy: CompactSessionStrategy | "";
@@ -61,6 +63,8 @@ export type ProviderModelDraft = {
 
 /** 已建模的能力字段集合；其余 key 视为扩展字段原样保留。 */
 const KNOWN_CAPABILITY_KEYS = new Set([
+  ...limits,
+  "session_requirements",
   "input_modalities",
   "native_tools",
   "reasoning_model",
@@ -117,6 +121,7 @@ export function emptyProviderModelDraft(): ProviderModelDraft {
     autoCompactRatioText: "",
     autoCompactTokenLimitText: "",
     autoCompactRoundLimitText: "",
+    policy: {},
     autoCompactRoundMode: "",
     autoCompactMode: "",
     compactSessionStrategy: "",
@@ -353,6 +358,12 @@ export function providerModelDraftFromCapabilityFields(
     fields.auto_compact_token_limit,
   );
   draft.autoCompactRoundLimitText = positiveIntText(fields.auto_compact_round_limit);
+  draft.policy = readPolicy(fields);
+  if (isConfigRecord(fields.session_requirements)) {
+    const extra = { ...fields.session_requirements };
+    for (const key of requirements) delete extra[key];
+    if (Object.keys(extra).length) draft.extraFields.session_requirements = extra;
+  }
   const roundMode = readText(fields.auto_compact_round_mode).toLowerCase();
   draft.autoCompactRoundMode = roundMode === "turn" || roundMode === "request" ? roundMode : "";
   draft.autoCompactMode = resolveCompactMode(fields.auto_compact_mode);

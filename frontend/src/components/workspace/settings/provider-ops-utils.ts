@@ -8,6 +8,7 @@
  */
 
 import { buildProviderOpsRequest } from "@/api/runtime";
+import { concreteModelID } from "@/lib/runtime-model-id";
 import type {
   ProviderAutoImportResult,
   ProviderModelsResult,
@@ -189,6 +190,17 @@ export function parseGoDurationSeconds(value: string): number | undefined {
 
 export { normalizeProviderModelIDs };
 
+export function concreteProviderModelIDs(ids: string[] | undefined) {
+  return normalizeProviderModelIDs(ids).filter(concreteModelID);
+}
+
+// Endpoint inventory replaces concrete IDs, not locally configured patterns.
+function refreshedModels(ids: string[] | undefined, previous = "") {
+  const models = concreteProviderModelIDs(ids);
+  if (!models.length) return [];
+  return [...models, ...parseSupportedModelsText(previous).filter((id) => id.includes("*"))];
+}
+
 /**
  * fetch-models 的草稿补丁：支持模型列表整体替换为本次拉取结果（覆盖语义，
  * 与 micro web client 一致）；服务端未返回可用模型时返回 null 表示不改动
@@ -201,8 +213,9 @@ export { normalizeProviderModelIDs };
 export function providerModelsPatch(
   result: ProviderModelsResult,
   currentDrafts: Record<string, ProviderModelDraft> = {},
+  previousModels = "",
 ): Partial<ProviderDraftInput> | null {
-  const models = normalizeProviderModelIDs(result.model_ids);
+  const models = refreshedModels(result.model_ids, previousModels);
   if (models.length === 0) {
     return null;
   }
@@ -230,6 +243,7 @@ export function providerAutoImportPatch(
   options: {
     extraJson?: string;
     modelCapabilityDrafts?: Record<string, ProviderModelDraft>;
+    previousModels?: string;
   } = {},
 ): Partial<ProviderDraftInput> {
   const patch: Partial<ProviderDraftInput> = {};
@@ -246,10 +260,11 @@ export function providerAutoImportPatch(
   if (result.forward_url?.trim()) {
     patch.forwardUrl = result.forward_url.trim();
   }
-  if (result.default_model?.trim()) {
-    patch.defaultModel = result.default_model.trim();
+  const defaultModel = concreteModelID(result.default_model);
+  if (defaultModel) {
+    patch.defaultModel = defaultModel;
   }
-  const models = normalizeProviderModelIDs(result.supported_models);
+  const models = refreshedModels(result.supported_models, options.previousModels);
   if (models.length > 0) {
     patch.supportedModelsText = models.join("\n");
   }
@@ -355,11 +370,11 @@ export function resolveProbeModels(
   assumedModelIDs: string[],
   draft: ProviderDraftInput,
 ): string[] {
-  const assumed = normalizeProviderModelIDs(assumedModelIDs);
+  const assumed = concreteProviderModelIDs(assumedModelIDs);
   if (assumed.length > 0) {
     return assumed;
   }
-  return normalizeProviderModelIDs(parseSupportedModelsText(draft.supportedModelsText));
+  return concreteProviderModelIDs(parseSupportedModelsText(draft.supportedModelsText));
 }
 
 /** 合并多条警告文案；空列表返回空串。 */
