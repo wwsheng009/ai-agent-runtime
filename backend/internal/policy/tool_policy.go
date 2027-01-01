@@ -1223,6 +1223,10 @@ func collectStringArgs(args map[string]interface{}, keys map[string]bool) []stri
 			for _, item := range typed {
 				walk(item, parentKey)
 			}
+		case []map[string]interface{}:
+			for _, item := range typed {
+				walk(item, parentKey)
+			}
 		case map[string]interface{}:
 			for key, item := range typed {
 				walk(item, strings.ToLower(strings.TrimSpace(key)))

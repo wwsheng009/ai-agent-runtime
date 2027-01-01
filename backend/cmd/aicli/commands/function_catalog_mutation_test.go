@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
@@ -63,6 +64,9 @@ func TestFunctionCatalogMutationChoices(t *testing.T) {
 			require.Len(t, selection.Schemas, len(names))
 			for _, d := range toolDefinitionsFromSelection(selection) {
 				require.Equal(t, merged, toolmutation.Merged(d), "%s", d.Name)
+				if d.Name == "edit" {
+					require.Equal(t, merged, toolmutation.HasEditFiles(d))
+				}
 			}
 		}
 	}
@@ -94,4 +98,57 @@ func TestFunctionCatalogMutationChoices(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "CD", string(content))
+}
+
+func TestFunctionCatalogMutationChoicesEditFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	a, b := filepath.Join(root, "a.txt"), filepath.Join(root, "b.txt")
+	for _, path := range []string{a, b, outside} {
+		require.NoError(t, os.WriteFile(path, []byte("A"), 0600))
+	}
+	c := newAICLIFunctionCatalog("openai", nil)
+	c.workspaceRootResolver = func() string { return root }
+	register := func(manager *tools.Manager, name string) {
+		for _, d := range manager.ListTools() {
+			if d.Name == name {
+				registerRuntimeBuiltinTool(c, manager, d)
+				return
+			}
+		}
+		t.Fatalf("missing tool %s", name)
+	}
+	manager := tools.NewDefaultManager(nil)
+	register(manager, "edit")
+	register(manager, "multiedit")
+	args := func(second string) map[string]any {
+		return map[string]any{"files": []map[string]any{
+			{"file_path": "a.txt", "edits": []any{map[string]any{"old_string": "A", "new_string": "B"}}},
+			{"file_path": second, "edits": []any{map[string]any{"old_string": "A", "new_string": "C"}}},
+		}}
+	}
+	ctx := t.Context()
+	c.SetToolPolicy(policy.NewToolExecutionPolicy([]string{"edit"}, false))
+	_, err := c.ExecuteFunction(ctx, "edit", args("b.txt"))
+	require.ErrorContains(t, err, "multiedit")
+	p := policy.NewToolExecutionPolicy([]string{"edit", "multiedit"}, false)
+	p.Sandbox = executor.NewSandbox(&executor.SandboxConfig{Enabled: true, AllowedPaths: []string{root}})
+	c.SetToolPolicy(p)
+	_, err = c.ExecuteFunction(ctx, "edit", args(outside))
+	require.Error(t, err)
+	_, err = c.ExecuteFunction(ctx, "multiedit", args("b.txt"))
+	require.Error(t, err)
+	register(tools.NewDefaultManager(nil), "multiedit")
+	_, err = c.ExecuteFunction(ctx, "edit", args("b.txt"))
+	require.ErrorContains(t, err, "same host")
+	register(manager, "multiedit")
+	_, meta, err := c.ExecuteFunctionWithMeta(ctx, "edit", args("b.txt"))
+	require.NoError(t, err)
+	require.Equal(t, 2, meta["files_written"])
+	require.Len(t, meta["file_results"], 2)
+	for path, want := range map[string]string{a: "B", b: "C", outside: "A"} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
 }

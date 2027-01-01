@@ -33,6 +33,7 @@ type PendingCheckpoint struct {
 	StartedAt               time.Time
 	MessageCount            int
 	Conversation            []runtimetypes.Message
+	explicitPaths           bool // The writer supplies the complete set; do not infer paths from diffs.
 }
 
 // RestoreMode describes checkpoint restore mode.

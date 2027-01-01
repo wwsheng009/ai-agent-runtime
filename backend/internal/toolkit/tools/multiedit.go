@@ -11,6 +11,7 @@ import (
 	runtimeexecutor "github.com/wwsheng009/ai-agent-runtime/internal/executor"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolcore/mutatecore"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolkit"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolresult"
 	runtimetypes "github.com/wwsheng009/ai-agent-runtime/internal/types"
 )
@@ -94,6 +95,12 @@ func (m *MultieditTool) Execute(ctx context.Context, params map[string]interface
 	if result, truncated := truncatedToolArgsResult(params); truncated {
 		return result, nil
 	}
+	if _, multi := params["files"]; multi {
+		if !toolmutation.BoundEditFiles(ctx) {
+			return &toolkit.ToolResult{Error: fmt.Errorf("files requires an authorized edit and multiedit pair")}, nil
+		}
+		return m.executeFiles(ctx, params)
+	}
 
 	// 解析文件路径
 	filePath, ok := params["file_path"].(string)
@@ -105,66 +112,38 @@ func (m *MultieditTool) Execute(ctx context.Context, params map[string]interface
 		}, nil
 	}
 
-	// 解析编辑操作
-	editsRaw, ok := params["edits"].([]interface{})
-	if !ok || len(editsRaw) == 0 {
-		return &toolkit.ToolResult{
-			Success:    false,
-			OutputKind: toolresult.KindText,
-			Error:      fmt.Errorf("edits 参数缺失或为空数组"),
-		}, nil
+	items, err := toolmutation.EditOperations(params)
+	if err != nil {
+		return &toolkit.ToolResult{OutputKind: toolresult.KindText, Error: err}, nil
 	}
-
-	// 解析每个编辑操作
-	edits := make([]EditOperation, 0, len(editsRaw))
-	segments := make([]inlineMutationSegment, 0, len(editsRaw)*2)
-	for i, editRaw := range editsRaw {
-		editMap, ok := editRaw.(map[string]interface{})
-		if !ok {
-			return &toolkit.ToolResult{
-				Success:    false,
-				OutputKind: toolresult.KindText,
-				Error:      fmt.Errorf("edits[%d] 不是有效的对象", i),
-			}, nil
-		}
-
-		oldStr, ok := editMap["old_string"].(string)
-		if !ok || oldStr == "" {
-			return &toolkit.ToolResult{
-				Success:    false,
-				OutputKind: toolresult.KindText,
-				Error:      fmt.Errorf("edits[%d].old_string 缺失或为空", i),
-			}, nil
-		}
-
-		newStr, ok := editMap["new_string"].(string)
-		if !ok {
-			newStr = ""
-		}
-
-		replaceAll := false
-		if ra, ok := editMap["replace_all"].(bool); ok {
-			replaceAll = ra
-		}
-
-		segments = append(segments,
-			inlineMutationSegment{Name: fmt.Sprintf("edits[%d].old_string", i), Value: oldStr},
-			inlineMutationSegment{Name: fmt.Sprintf("edits[%d].new_string", i), Value: newStr},
-		)
-
-		edits = append(edits, EditOperation{
-			OldString:  oldStr,
-			NewString:  newStr,
-			ReplaceAll: replaceAll,
-		})
-	}
+	edits, segments := decodeEdits(items, "")
 	if err := validateInlineFileMutationPayload("multiedit", segments...); err != nil {
-		return &toolkit.ToolResult{
-			Success:    false,
-			OutputKind: toolresult.KindText,
-			Error:      err,
-		}, nil
+		return &toolkit.ToolResult{OutputKind: toolresult.KindText, Error: err}, nil
 	}
+	return m.applyFile(ctx, filePath, edits)
+}
+
+// decodeEdits consumes the validated operations from toolmutation.
+func decodeEdits(items []any, prefix string) ([]EditOperation, []inlineMutationSegment) {
+	edits := make([]EditOperation, len(items))
+	segments := make([]inlineMutationSegment, 0, len(items)*2)
+	for i, raw := range items {
+		op := raw.(map[string]any)
+		all, _ := op["replace_all"].(bool)
+		edits[i] = EditOperation{
+			OldString:  op["old_string"].(string),
+			NewString:  op["new_string"].(string),
+			ReplaceAll: all,
+		}
+		segments = append(segments,
+			inlineMutationSegment{Name: fmt.Sprintf("%sedits[%d].old_string", prefix, i), Value: edits[i].OldString},
+			inlineMutationSegment{Name: fmt.Sprintf("%sedits[%d].new_string", prefix, i), Value: edits[i].NewString},
+		)
+	}
+	return edits, segments
+}
+
+func (m *MultieditTool) applyFile(ctx context.Context, filePath string, edits []EditOperation) (*toolkit.ToolResult, error) {
 	resolvedPath := m.resolvePathWithContext(ctx, filePath)
 
 	if err := m.checkPath(runtimeexecutor.OpWrite, resolvedPath); err != nil {
@@ -333,6 +312,7 @@ func (m *MultieditTool) Execute(ctx context.Context, params map[string]interface
 			Error:      fmt.Errorf("无法写入文件: %w", err),
 		}, nil
 	}
+	toolmutation.RecordFileEdit(ctx, absPath, content)
 	recordFileWrite(ctx, absPath, encodedResult, "multiedit")
 	// Phase 5 变更源 1（edit hook）：落盘成功后同步标记（非阻塞入队）。
 	notifyFileChanges(ctx, absPath)

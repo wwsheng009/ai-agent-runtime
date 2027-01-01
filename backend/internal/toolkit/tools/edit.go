@@ -98,5 +98,8 @@ func (e *EditTool) Execute(ctx context.Context, params map[string]interface{}) (
 	if _, batch := params["edits"]; batch {
 		return &toolkit.ToolResult{Error: fmt.Errorf("edits requires an authorized multiedit tool")}, nil
 	}
+	if _, multi := params["files"]; multi {
+		return &toolkit.ToolResult{Error: fmt.Errorf("files requires an authorized multiedit tool")}, nil
+	}
 	return executeCoreSearchTool(ctx, e, params)
 }

@@ -976,7 +976,7 @@ func (c *aicliFunctionCatalog) ExecuteFunctionWithMeta(ctx context.Context, name
 			}
 			fn = other
 		}
-		ctx = toolmutation.BindLocal(ctx, target)
+		ctx = toolmutation.BindDispatch(policyCtx, name, target)
 		args = params
 	}
 	if rich, ok := fn.(functions.FunctionWithMetadata); ok {

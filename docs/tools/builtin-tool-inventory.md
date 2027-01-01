@@ -2,7 +2,7 @@
 
 按 2026-12-28 工作区的[内置注册表](../../backend/internal/toolregistry/registry.go)统计，**93 个规范名，另有 28 个显式别名，分属 26 个别名族**。这里统计目录条目。一次请求实际发给模型的工具取决于宿主、配置、Profile 和当前任务。
 
-- **改文本**保留 5 个注册名。完整授权时，本地模型请求只列 3 个入口。单条或批量替换用 `edit`，多文件变更用 `apply_patch`，创建、覆盖或追加用 `write`。
+- **改文本**保留 5 个注册名。完整授权时，本地模型请求只列 3 个入口。单文件或多文件文本替换用 `edit`，按上下文打补丁或增删、移动文件用 `apply_patch`，创建、覆盖或追加用 `write`。
 - **模型入口按可用能力精简**。完整授权时，引用查询、作业搜索、子代理续派分别使用 `code_references`、`job_list`、`subagent_input`。旧入口仍可执行，单独授权时仍会列出。
 - **数量主要集中在编排和记忆**。编排 48 项，记忆 19 项，共 67 项，约占 72%。要缩小某类会话的工具清单，先看该场景需要哪些能力，再评估单个工具能否合并。
 
@@ -15,7 +15,7 @@
 | 用途 | 数量 | 规范名 | 选用依据 |
 | --- | ---: | --- | --- |
 | 本地文件定位与阅读 | 4 | `list_dir`、`glob`、`grep`、`view` | 看目录树、按路径模式找文件、搜正文、按文件或区间读取。 |
-| 文本与代码修改 | 5 | `edit`、`multiedit`、`apply_patch`、`write`、`append_write` | 单条替换、同文件多条替换、补丁、整文件、分块追加。 |
+| 文本与代码修改 | 5 | `edit`、`multiedit`、`apply_patch`、`write`、`append_write` | 单条替换、按文件分组批量替换、补丁、整文件写入、分块追加。 |
 | 代码定位与阅读 | 3 | `code_search`、`code_navigate`、`code_inspect` | 搜符号候选、找定义或成员、读实现。 |
 | 代码关系 | 2 | `code_references`、`code_callers` | 查各种引用或仅查调用点。 |
 | 命令与 CLI | 2 | `shell`、`aicli_exec` | 执行系统命令，或用结构化参数启动本机 `aicli exec` 子进程。 |
@@ -49,6 +49,7 @@
 | --- | --- | --- | --- |
 | 改一段已经确认的文本 | [`edit`](../../backend/internal/toolkit/tools/edit.go) · `file_path`、`old_string`、`new_string` | 单文件、一条替换规则 | 默认要求唯一命中。多处匹配可显式指定 `replace_all=true` 或 `replacement_count=N`，两者互斥。 |
 | 在同一文件中按顺序做几条替换 | [`edit` 批量模式](../../backend/internal/toolkit/tools/multiedit.go) · `file_path`、`edits[]` | 每项必填 `old_string` 和 `new_string`，可选 `replace_all`。后项看到前项的结果 | 每项默认只改第一处。未命中会继续执行，已有改动可能落盘。检查 `partial_failure`、`failed_count`、`failed_items`。 |
+| 在多个已有文件中替换文本 | [`edit` 多文件模式](../../backend/internal/toolkit/tools/multiedit_files.go) · 只传 `files[]` | 每个文件一组 `file_path` 和 `edits[]`，按文件、再按替换项顺序执行 | 参数或权限预检失败则整批不写。执行中允许部分成功，已写入的内容不回滚。 |
 | 做有上下文的代码改动、增删或移动文件 | [`apply_patch`](../../backend/internal/toolkit/tools/apply_patch.go) · `input` 或自由格式补丁 | 多个文件、多个修改块 | 预先解析并检查操作，部分 I/O 失败路径会尝试回滚。跨文件没有严格事务保证，失败后复查实际差异。 |
 | 新建或完整覆盖 | [`write`](../../backend/internal/toolkit/tools/write.go) · `file_path`、`content` | 省略 `mode` 或使用 `overwrite` 会创建或覆盖文件。仅新建用 `create` | 覆盖前可用 `expected_sha256` 校验版本。`create` 使用 `absent` 前置条件。已有内容相同视为重放，内容不同则拒绝。 |
 | 生成长文件、续写末尾 | [`write` 追加模式](../../backend/internal/toolkit/tools/append_write.go) · `mode="append"`、`file_path`、`content` | 默认允许创建，设 `create_if_missing=false` 可要求文件已存在。可用 `ensure_trailing_newline=true` 补换行 | `expected_offset` 校验写前**字节数**并识别同块重放，未带偏移重试可能重复追加。追加不接受 `expected_sha256` 或 `truncate_first=true`。 |
@@ -58,6 +59,23 @@
 ```json
 {"file_path":"sample.txt","edits":[{"old_string":"A","new_string":"B"},{"old_string":"Z","new_string":"C"},{"old_string":"B","new_string":"D"}]}
 ```
+
+多文件替换仍调用 `edit`。例如，先把 `a.txt` 的第一个 `A` 改为 `B`，再把 `b.txt` 中所有 `X` 改为 `Y`：
+
+```json
+{
+  "files": [
+    {"file_path": "a.txt", "edits": [{"old_string": "A", "new_string": "B"}]},
+    {"file_path": "b.txt", "edits": [{"old_string": "X", "new_string": "Y", "replace_all": true}]}
+  ]
+}
+```
+
+- `files` 与其他顶层参数互斥，一次 1–16 个文件，同一路径只列一次。每组 `edits` 至少一项，替换项不能带路径。每段 `old_string` 或 `new_string` 最多 64 KiB，整批新旧文本合计最多 128 KiB。
+- 逐文件检查权限，需要审批时整批只问一次。`files` 的编辑授权仅本次有效；即使审批时把单文件请求改成多文件，也不会记住原路径或整个 `edit` 的授权。
+- 这不是跨文件事务。若 `a.txt` 写入成功而 `b.txt` 不存在或未命中，结果会标记 `partial_failure=true`，`files_written=1`，`mutated_paths` 只列出 `a.txt` 的实际路径。全部失败时调用报错。
+- `failed_count` 按替换项计数。文件不存在，或多次替换相互抵消而未写入时，该文件的所有替换项都计为失败；`failed_items` 可能只列一条文件级原因。
+- 对照 `file_results` 和 `failed_items` 定位失败项。`files[1].edits[0]` 指第二个文件的第一条替换。重试前重读失败目标，只提交仍需执行的替换，不要原样重放整批。
 
 分块写入时，首块和后续块分别调用一次 `write`。UTF-8 文本 `文` 占 3 字节，以下第二个调用原样重试仍只得到 `文章`。
 
@@ -69,7 +87,9 @@
 {"file_path":"sample.txt","mode":"append","content":"章","expected_offset":3}
 ```
 
-[入口合并](../../backend/internal/toolmutation/surface.go)要求两项都来自同一个本地 Manager，并通过策略和本轮白名单。`write` 单独授权时仅开放创建和覆盖，`edit` 单独授权时仅开放单条替换。单独授权 `append_write` 或 `multiedit` 仍保留原接口。旧名可直接调用，`truncate_first=true` 仅用于旧追加入口。`edits` 与顶层单条替换参数互斥。[参数校验和分派](../../backend/internal/toolmutation/call.go)在写入前拒绝冲突请求。
+[入口合并](../../backend/internal/toolmutation/surface.go)要求两项都来自同一个本地 Manager，并通过策略和本轮白名单。`edit` 和 `multiedit` 同时获准才开放 `edits` 和 `files`；只授权 `edit` 时仅支持单条替换，直接调用 `multiedit` 仍只支持单文件。`edits` 与顶层单条替换参数互斥。[参数校验和分派](../../backend/internal/toolmutation/call.go)在写入前拒绝冲突请求。
+
+`write` 单独授权时仅开放创建和覆盖。单独授权 `append_write` 仍保留原接口，`truncate_first=true` 仅用于旧追加入口。
 
 **共用代码的边界**。两种替换都调用 [`MatchEditStrings`](../../backend/internal/toolcore/mutatecore/edit_match.go)，优先匹配原文，必要时兼容换行、缩进等差异。它们对歧义和失败的处理不同。`write`、`append_write`、`edit` 的核心在 [mutate.go](../../backend/internal/toolcore/mutatecore/mutate.go)，补丁预检和撤销逻辑在 [patch.go](../../backend/internal/toolcore/mutatecore/patch.go)。要复用替换代码，应保留这两套行为的测试。
 

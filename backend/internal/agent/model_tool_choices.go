@@ -53,7 +53,7 @@ func (choices modelToolChoices) improves(current []types.ToolDefinition) bool {
 			return true
 		}
 		if def.Name == "write" && (choices.writeCreate && !toolmutation.HasMode(def) || choices.writeAppend && !toolmutation.Merged(def)) ||
-			def.Name == "edit" && choices.editBatch && !toolmutation.Merged(def) {
+			def.Name == "edit" && choices.editBatch && !toolmutation.HasEditFiles(def) {
 			return true
 		}
 		if def.Name == "job_list" && choices.jobQuery && toolresult.SourceFromMetadata(def.Metadata) == toolresult.SourceBroker {
@@ -90,7 +90,7 @@ func (c *modelToolChoices) observe(d types.ToolDefinition) {
 		c.writeCreate = toolmutation.LocalSnapshot(d) && toolmutation.HasMode(d)
 		c.writeAppend = toolmutation.Merged(d)
 	case "edit":
-		c.editBatch = toolmutation.Merged(d)
+		c.editBatch = toolmutation.HasEditFiles(d)
 	case "code_references":
 		kind, _ := props["kind"].(map[string]any)
 		c.references = kind != nil && (kind["type"] == nil || kind["type"] == "string")

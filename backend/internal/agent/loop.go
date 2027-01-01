@@ -4753,7 +4753,8 @@ func (loop *ReActLoop) act(ctx context.Context, traceID, sessionID string, step 
 
 		// 调用工具
 		if checkpointMgr != nil && (runtimepolicy.IsWriteLikeToolName(tc.Name) || runtimepolicy.IsShellLikeToolName(tc.Name) || runtimepolicy.HasMutationHints(tc.Args)) {
-			pending, _ := checkpointMgr.BeforeMutation(ctx, sessionID, tc.Name, tc.ID, tc.Args)
+			var pending *runtimecheckpoint.PendingCheckpoint
+			callCtx, pending = dispatch.beginCheckpoint(callCtx, checkpointMgr, sessionID, tc)
 			if pending != nil {
 				pending.MessageCount = historyCount
 				if checkpointMgr.ConversationSnapshot {

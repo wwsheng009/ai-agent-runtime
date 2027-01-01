@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	runtimecheckpoint "github.com/wwsheng009/ai-agent-runtime/internal/checkpoint"
 	"github.com/wwsheng009/ai-agent-runtime/internal/policy"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolmutation"
@@ -21,6 +22,18 @@ type toolDispatch struct {
 	name string
 	info skill.ToolInfo
 	args map[string]any
+}
+
+// A resolved local batch knows exactly which files were written, even for
+// relative paths, wrapped arguments and partial failures. Keep the public call
+// intact for history and use the same capture path on approved replay.
+func (d toolDispatch) beginCheckpoint(ctx context.Context, mgr *CheckpointManager, sessionID string, call types.ToolCall) (context.Context, *runtimecheckpoint.PendingCheckpoint) {
+	if call.Name == "edit" && d.name == "multiedit" && d.args["files"] != nil && toolmutation.BoundEditFiles(ctx) {
+		pending, record := mgr.BeginFileEdits(sessionID, call.Name, call.ID)
+		return toolmutation.WithEditRecorder(ctx, record), pending
+	}
+	pending, _ := mgr.BeforeMutation(ctx, sessionID, call.Name, call.ID, call.Args)
+	return ctx, pending
 }
 
 func (a *Agent) resolveMutation(info skill.ToolInfo, args map[string]any, whitelist []string) (toolDispatch, error) {
@@ -47,16 +60,34 @@ func (a *Agent) resolveMutation(info skill.ToolInfo, args map[string]any, whitel
 	return dispatch, nil
 }
 
+// Assess the same single-file operations on initial dispatch and on approved
+// replay. A rule or hook looking at file_path must see even the last target.
+func (d toolDispatch) dependencies(public *skill.ToolInfo) []policy.ToolDependency {
+	if d.info.Name == public.Name {
+		return nil
+	}
+	if files, ok := d.args["files"].([]any); ok && d.name == "multiedit" {
+		deps := make([]policy.ToolDependency, 0, 2*len(files))
+		for _, item := range files {
+			file := item.(map[string]any) // validated by toolmutation.Resolve
+			deps = append(deps, policy.ToolDependency{Info: public, Args: file},
+				policy.ToolDependency{Info: &d.info, Args: file})
+		}
+		return deps
+	}
+	return []policy.ToolDependency{{Info: &d.info, Args: d.args}}
+}
+
 func (a *Agent) evaluateRegisteredCall(ctx context.Context, engine *PermissionEngine, req policy.EvalRequest, whitelist []string) (policy.Decision, error) {
 	if !localMutation(*req.ToolInfo) || toolmutation.Companion(req.ToolName) == "" {
 		return engine.Evaluate(ctx, req)
 	}
-	return engine.EvaluateWithDependency(ctx, req, func(args map[string]any) (*skill.ToolInfo, map[string]any, error) {
+	return engine.EvaluateWithDependencies(ctx, req, func(args map[string]any) ([]policy.ToolDependency, error) {
 		d, err := a.resolveMutation(*req.ToolInfo, args, whitelist)
-		if err != nil || d.info.Name == req.ToolName {
-			return nil, nil, err
+		if err != nil {
+			return nil, err
 		}
-		return &d.info, d.args, nil
+		return d.dependencies(req.ToolInfo), nil
 	})
 }
 
@@ -77,24 +108,27 @@ func (a *Agent) registeredDispatch(ctx context.Context, sessionID, traceID strin
 	if err := a.GetToolExecutionPolicy().AllowToolCallWithContext(ctx, info, call.Args); err != nil {
 		return ctx, d, err
 	}
-	if d.info.Name != info.Name {
-		if err := a.GetToolExecutionPolicy().AllowToolCallWithContext(ctx, d.info, d.args); err != nil {
+	for _, dep := range d.dependencies(&info) {
+		if err := a.GetToolExecutionPolicy().AllowToolCallWithContext(ctx, *dep.Info, dep.Args); err != nil {
 			return ctx, d, err
 		}
 		if engine := a.GetPermissionEngine(); engine != nil && replay {
 			decision, err := engine.ValidateHardConstraints(ctx, policy.EvalRequest{
-				SessionID: sessionID, TraceID: traceID, ToolCallID: call.ID, ToolName: d.info.Name,
-				ToolInfo: &d.info, Args: d.args, Mode: permissionModeFromContext(ctx),
+				SessionID: sessionID, TraceID: traceID, ToolCallID: call.ID, ToolName: dep.Info.Name,
+				ToolInfo: dep.Info, Args: dep.Args, Mode: permissionModeFromContext(ctx),
 			})
 			if err != nil {
 				return ctx, d, err
 			}
 			if decision.Type != policy.DecisionAllow || len(decision.PatchedArgs) > 0 {
-				return ctx, d, fmt.Errorf("cannot execute %s: %s", d.info.Name, decision.Reason)
+				return ctx, d, fmt.Errorf("cannot execute %s: %s", dep.Info.Name, decision.Reason)
 			}
 		}
 	}
-	return toolmutation.BindLocal(ctx, d.info.Name), d, nil
+	if info.Name == "edit" && d.name == "multiedit" && d.args["files"] != nil {
+		d.info.InputSchema = toolmutation.EditFilesParameters()
+	}
+	return toolmutation.BindDispatch(ctx, info.Name, d.info.Name), d, nil
 }
 
 // A raw MCP name can start shadowing a local implementation after listing.

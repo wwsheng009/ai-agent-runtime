@@ -194,6 +194,26 @@ func TestModelToolChoicesMutationSnapshot(t *testing.T) {
 		}
 		require.Equal(t, before, ToolDefinitionsFingerprint(snap.tools))
 	}
+	// A persisted edit+edits definition predates files but is already merged.
+	// Keep it stable during continuation, then upgrade at the turn boundary.
+	for _, d := range snap.tools {
+		if d.Name == "edit" {
+			require.True(t, toolmutation.HasEditFiles(d))
+			delete(d.Parameters["properties"].(map[string]any), "files")
+			d.Parameters["required"] = []any{"file_path"}
+			require.True(t, toolmutation.Merged(d))
+		}
+	}
+	before = ToolDefinitionsFingerprint(snap.tools)
+	for _, refresh := range []bool{false, true} {
+		snap.refreshable = refresh
+		for _, d := range get(nil, !refresh, "write", "edit", "apply_patch") {
+			if d.Name == "edit" {
+				require.Equal(t, refresh, toolmutation.HasEditFiles(d))
+			}
+		}
+		require.Equal(t, before, ToolDefinitionsFingerprint(snap.tools))
+	}
 	setPolicy(plain)
 	narrow := get(nil, false, plain...)
 	for _, d := range narrow {

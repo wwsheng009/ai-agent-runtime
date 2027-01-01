@@ -61,40 +61,24 @@ func Resolve(name string, args map[string]any) (string, map[string]any, error) {
 			return "", nil, fmt.Errorf("invalid write mode, choose overwrite, create or append")
 		}
 	case "edit":
+		if _, multi := args["files"]; multi {
+			files, err := EditFiles(args)
+			if err != nil {
+				return "", nil, err
+			}
+			return "multiedit", map[string]any{"files": files}, nil
+		}
 		if _, batch := args["edits"]; batch {
 			for _, key := range []string{"old_string", "new_string", "replace_all", "replacement_count"} {
 				if _, present := args[key]; present {
 					return "", nil, fmt.Errorf("edits cannot be combined with top-level %s", key)
 				}
 			}
-			args = toolargs.NormalizeToolkitArgs("multiedit", args)
-			if typed, ok := args["edits"].([]map[string]any); ok {
-				items := make([]any, len(typed))
-				for i := range typed {
-					items[i] = typed[i]
-				}
-				args = maps.Clone(args)
-				args["edits"] = items
+			ops, err := EditOperations(args)
+			if err != nil {
+				return "", nil, err
 			}
-			items, ok := args["edits"].([]any)
-			if !ok || len(items) == 0 {
-				return "", nil, fmt.Errorf("edits must be a non-empty array")
-			}
-			for i, item := range items {
-				op, _ := item.(map[string]any)
-				old, _ := op["old_string"].(string)
-				if _, ok := op["new_string"].(string); !ok || old == "" {
-					return "", nil, fmt.Errorf("edits[%d] requires non-empty old_string and a string new_string", i)
-				}
-				if _, present := op["replacement_count"]; present {
-					return "", nil, fmt.Errorf("edits[%d] does not support replacement_count", i)
-				}
-				if v, present := op["replace_all"]; present {
-					if _, ok := v.(bool); !ok {
-						return "", nil, fmt.Errorf("edits[%d].replace_all must be boolean", i)
-					}
-				}
-			}
+			args["edits"] = ops
 			return "multiedit", args, nil
 		}
 	}

@@ -138,6 +138,27 @@ func TestManagerAfterMutationSkipsNoopPath(t *testing.T) {
 	assert.Empty(t, checkpoints)
 }
 
+func TestManagerBeginFileEditsHonorsCaptureLimit(t *testing.T) {
+	store, err := artifact.NewStore(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	manager := NewManager(store, nil)
+	manager.MaxFileBytes = 2
+	path := filepath.Join(t.TempDir(), "shortened.txt")
+	pending, record := manager.BeginFileEdits("session", "edit", "call")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0600))
+	record(path, []byte("long"))
+	require.True(t, pending.Snapshots[path].Skipped)
+	require.Empty(t, pending.Snapshots[path].Before)
+
+	id, err := manager.AfterMutation(t.Context(), pending, nil, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, id)
+	files, err := store.GetCheckpointFiles(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, files, "an oversized original must not become an empty restore blob")
+}
+
 func TestManagerAfterMutationEnforcesSessionRetention(t *testing.T) {
 	ctx := context.Background()
 	store, err := artifact.NewStore(nil)

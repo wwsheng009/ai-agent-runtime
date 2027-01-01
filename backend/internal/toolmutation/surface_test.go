@@ -59,3 +59,40 @@ func TestResolveMutationRawAndTyped(t *testing.T) {
 	require.Equal(t, "multiedit", name)
 	require.Equal(t, []any{map[string]any{"old_string": "A", "new_string": "B"}}, args["edits"])
 }
+
+func TestResolveEditFiles(t *testing.T) {
+	group := map[string]any{"file_path": "a.txt", "edits": []map[string]any{{"old": "A", "new": ""}}}
+	args := map[string]any{"files": []map[string]any{group}}
+	before, err := json.Marshal(args)
+	require.NoError(t, err)
+	name, normalized, err := toolmutation.Resolve("edit", args)
+	require.NoError(t, err)
+	require.Equal(t, "multiedit", name)
+	require.Equal(t, []any{map[string]any{
+		"file_path": "a.txt", "edits": []any{map[string]any{"old_string": "A", "new_string": ""}},
+	}}, normalized["files"])
+	after, err := json.Marshal(args)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	for _, key := range []string{"file_path", "path", "old_string", "new_string", "edits", "replace_all", "replacement_count", "_parse_error"} {
+		_, _, err := toolmutation.Resolve("edit", map[string]any{"files": args["files"], key: nil})
+		require.ErrorContains(t, err, "cannot be combined", key)
+	}
+	for _, files := range []any{nil, []any{}, make([]any, 17), []any{nil}, []any{map[string]any{"edits": group["edits"]}},
+		[]any{map[string]any{"file_path": " ", "edits": group["edits"]}},
+		[]any{map[string]any{"file_path": "a.txt", "edits": []any{}}},
+		[]any{map[string]any{"file_path": "a.txt", "edits": group["edits"], "replace_all": true}},
+	} {
+		_, _, err := toolmutation.Resolve("edit", map[string]any{"files": files})
+		require.Error(t, err, "%v", files)
+	}
+	for _, key := range []string{"file_path", "path", "file", "filePath", "filename", "replacement_count"} {
+		bad := map[string]any{"file_path": "a.txt", "edits": []any{
+			map[string]any{"old_string": "A", "new_string": "B", key: "b.txt"},
+		}}
+		for _, payload := range []map[string]any{bad, {"files": []any{bad}}} {
+			_, _, err := toolmutation.Resolve("edit", payload)
+			require.ErrorContains(t, err, "edits[0] does not support "+key)
+		}
+	}
+}

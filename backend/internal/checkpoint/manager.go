@@ -79,6 +79,43 @@ func (m *Manager) maxDiffBytes() int64 {
 	return m.MaxDiffBytes
 }
 
+func newPendingCheckpoint(sessionID, toolName, toolCallID string, paths []string) *PendingCheckpoint {
+	return &PendingCheckpoint{
+		SessionID:  sessionID,
+		ToolName:   toolName,
+		ToolCallID: toolCallID,
+		Paths:      paths,
+		Snapshots:  make(map[string]*FileSnapshot, len(paths)),
+		StartedAt:  time.Now().UTC(),
+	}
+}
+
+// BeginFileEdits captures a serial batch of edits to existing files. The writer
+// reports the absolute path and original bytes synchronously after each successful
+// write, so failed targets are never read separately or included in a restore.
+func (m *Manager) BeginFileEdits(sessionID, toolName, toolCallID string) (*PendingCheckpoint, func(string, []byte)) {
+	if m == nil || m.Store == nil {
+		return nil, nil
+	}
+	pending := newPendingCheckpoint(sessionID, toolName, toolCallID, nil)
+	pending.explicitPaths = true
+	return pending, func(path string, before []byte) {
+		if _, seen := pending.Snapshots[path]; seen {
+			return
+		}
+		snapshot := &FileSnapshot{Path: path, BeforeExists: true}
+		if m.MaxFileBytes > 0 && int64(len(before)) > m.MaxFileBytes {
+			snapshot.Skipped = true
+			snapshot.Error = fmt.Sprintf("file too large (%d bytes)", len(before))
+		} else {
+			snapshot.Before = string(before)
+			snapshot.BeforeHash = hashBytes(before)
+		}
+		pending.Paths = append(pending.Paths, path)
+		pending.Snapshots[path] = snapshot
+	}
+}
+
 // BeforeMutation captures pre-mutation file states.
 func (m *Manager) BeforeMutation(ctx context.Context, sessionID, toolName, toolCallID string, args map[string]interface{}) (*PendingCheckpoint, error) {
 	if m == nil || m.Store == nil {
@@ -89,14 +126,7 @@ func (m *Manager) BeforeMutation(ctx context.Context, sessionID, toolName, toolC
 	if len(paths) == 0 && len(roots) == 0 {
 		return nil, nil
 	}
-	pending := &PendingCheckpoint{
-		SessionID:  sessionID,
-		ToolName:   toolName,
-		ToolCallID: toolCallID,
-		Paths:      paths,
-		Snapshots:  make(map[string]*FileSnapshot, len(paths)),
-		StartedAt:  time.Now().UTC(),
-	}
+	pending := newPendingCheckpoint(sessionID, toolName, toolCallID, paths)
 	for _, path := range paths {
 		pending.Snapshots[path] = m.snapshotBefore(path)
 	}
@@ -145,7 +175,7 @@ func (m *Manager) AfterMutation(ctx context.Context, pending *PendingCheckpoint,
 	} else {
 		patch = ""
 	}
-	if toolMeta != nil {
+	if toolMeta != nil && !pending.explicitPaths {
 		extraPaths := extractPathsFromToolMeta(toolMeta)
 		if len(extraPaths) > 0 {
 			for _, path := range extraPaths {

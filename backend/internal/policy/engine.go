@@ -12,6 +12,7 @@ import (
 	"github.com/wwsheng009/ai-agent-runtime/internal/hooks"
 	"github.com/wwsheng009/ai-agent-runtime/internal/shellrisk"
 	"github.com/wwsheng009/ai-agent-runtime/internal/skill"
+	"github.com/wwsheng009/ai-agent-runtime/internal/toolargs"
 	"github.com/wwsheng009/ai-agent-runtime/internal/toolctx"
 )
 
@@ -267,19 +268,31 @@ func (e *Engine) Evaluate(ctx context.Context, req EvalRequest) (Decision, error
 	return e.evaluate(ctx, req, e.resolveAsk)
 }
 
-// EvaluateWithDependency applies both tools' permission rules to one logical
-// operation. Resolve the implementation after hooks/callbacks have patched the
-// public arguments. Only the public call can be approved, persisted or edited.
-func (e *Engine) EvaluateWithDependency(ctx context.Context, req EvalRequest, resolve func(map[string]any) (*skill.ToolInfo, map[string]any, error)) (Decision, error) {
+// ToolDependency identifies one concrete operation covered by a public call.
+type ToolDependency struct {
+	Info *skill.ToolInfo
+	Args map[string]any
+}
+
+// EvaluateWithDependencies resolves concrete operations after hooks/callbacks
+// have patched the public arguments. Every denial is final; only the public
+// call can be approved, persisted or edited.
+func (e *Engine) EvaluateWithDependencies(ctx context.Context, req EvalRequest, resolve func(map[string]any) ([]ToolDependency, error)) (Decision, error) {
 	return e.evaluate(ctx, req, func(ctx context.Context, public Decision, effective EvalRequest) (Decision, error) {
 		if public.Type == DecisionDeny {
 			return public, nil
 		}
-		info, args, err := resolve(effective.Args)
+		// The local dispatcher unwraps provider fallback JSON. Show the same
+		// targets at approval, including when a hook supplied the wrapper.
+		if _, raw := effective.Args["_raw"]; raw {
+			effective.Args = toolargs.Normalize(effective.Args)
+		}
+		deps, err := resolve(effective.Args)
 		if err != nil {
 			return withStage(Decision{Type: DecisionDeny}, StagePolicy, err.Error()), nil
 		}
-		if info != nil {
+		for _, dep := range deps {
+			info, args := dep.Info, dep.Args
 			impl := EvalRequest{SessionID: effective.SessionID, TraceID: effective.TraceID,
 				ToolCallID: effective.ToolCallID, Mode: effective.Mode, ToolName: info.Name, ToolInfo: info, Args: args}
 			other, err := e.evaluate(ctx, impl, func(_ context.Context, d Decision, _ EvalRequest) (Decision, error) { return d, nil })
@@ -291,9 +304,13 @@ func (e *Engine) EvaluateWithDependency(ctx context.Context, req EvalRequest, re
 			if len(other.PatchedArgs) > 0 {
 				return withStage(Decision{Type: DecisionDeny}, StagePolicy, "patch the public call instead of "+info.Name), nil
 			}
-			if other.Type == DecisionAsk && (public.Type != DecisionAsk || other.HardAsk && !public.HardAsk) {
-				other.PatchedArgs = public.PatchedArgs
-				public = other
+			if other.Type == DecisionAsk {
+				dirs := dedupeValues(append(public.ExternalDirs, other.ExternalDirs...))
+				if public.Type != DecisionAsk || other.HardAsk && !public.HardAsk {
+					other.PatchedArgs = public.PatchedArgs
+					public = other
+				}
+				public.ExternalDirs = dirs
 			}
 		}
 		return e.resolveAsk(ctx, public, effective)
@@ -1182,7 +1199,10 @@ func (e *Engine) resolveAsk(ctx context.Context, decision Decision, req EvalRequ
 	}
 	// §4.8：把「记住会记住什么」提前告诉宿主 UI（危险工具/硬问询/敏感写/外部目录
 	// 准入不可 remember，此时不给建议模式）。
-	if !grantRememberForbidden(decision) && grantEligible(req.ToolName) {
+	// A multi-file request has no single path pattern. An empty remembered
+	// pattern would grant every future edit, not just the files reviewed.
+	rememberable := !grantRememberForbidden(decision) && grantEligible(req.ToolName) && !isMultiFileEdit(req)
+	if rememberable {
 		approvalReq.RememberPattern = DeriveGrantPattern(req.ToolName, req.Args)
 	}
 	resp, err := e.AskHandler.RequestApproval(ctx, approvalReq)
@@ -1216,13 +1236,35 @@ func (e *Engine) resolveAsk(ctx context.Context, decision Decision, req EvalRequ
 	if len(decision.ExternalDirs) > 0 {
 		e.approveExternalDirs(decision.ExternalDirs)
 	}
+	// Preserve a hook/callback patch unless the approver replaces it. Validate
+	// the replacement before storing any grant for the original request.
+	patchedArgs := decision.PatchedArgs
+	if len(resp.PatchedArgs) > 0 {
+		// Recheck hard constraints without re-entering mode/callback/ask.
+		revalReq := req
+		updatedArgs, patchErr := ApplyPatchedArgs(req.Args, resp.PatchedArgs)
+		if patchErr != nil {
+			return withStage(Decision{Type: DecisionDeny, Reason: patchErr.Error()}, StageAsk, "patched_args_invalid"), nil
+		}
+		revalReq.Args = updatedArgs
+		if deny := e.validateHardConstraints(ctx, revalReq); deny != nil {
+			return *deny, nil
+		}
+		encoded, marshalErr := json.Marshal(revalReq.Args)
+		if marshalErr != nil {
+			return withStage(Decision{Type: DecisionDeny, Reason: marshalErr.Error()}, StageAsk, "patched_args_invalid"), nil
+		}
+		patchedArgs = encoded
+		// A batch introduced at approval must not persist the old single path.
+		rememberable = rememberable && !isMultiFileEdit(revalReq)
+	}
 	// Optionally remember grant when requested and not dangerous (§4.8).
 	// Hard asks are one-shot by design: a breaker/sensitive confirmation must
 	// never be remembered, and an external-dir admission already has its own
 	// session-scoped memory.
 	// An allow may carry a feedback note as well; it is recorded on the grant
 	// decision reason so the model sees the user's constraint.
-	if resp.ShouldRemember() && !grantRememberForbidden(decision) && grantEligible(req.ToolName) {
+	if resp.ShouldRemember() && rememberable {
 		scope := resp.NormalizedRememberScope()
 		pattern := strings.TrimSpace(resp.RememberPattern)
 		if pattern == "" {
@@ -1238,37 +1280,13 @@ func (e *Engine) resolveAsk(ctx context.Context, decision Decision, req EvalRequ
 			_ = store.Remember(Grant{Tool: req.ToolName, Pattern: pattern, Scope: scope})
 		}
 	}
-	// Preserve any hook/callback patch already carried on the decision; the
-	// approver may replace it, but a missing approval patch must not silently
-	// drop an earlier patch.
-	patchedArgs := decision.PatchedArgs
-	if len(resp.PatchedArgs) > 0 {
-		// An approval-supplied patch must still pass hard constraints (sandbox,
-		// capability, tool policy, hard rules) before it can execute. We do not
-		// re-enter mode/callback/ask, so this cannot loop or re-prompt.
-		revalReq := req
-		updatedArgs, patchErr := ApplyPatchedArgs(req.Args, resp.PatchedArgs)
-		if patchErr != nil {
-			return withStage(Decision{Type: DecisionDeny, Reason: patchErr.Error()}, StageAsk, "patched_args_invalid"), nil
-		}
-		revalReq.Args = updatedArgs
-		if deny := e.validateHardConstraints(ctx, revalReq); deny != nil {
-			return *deny, nil
-		}
-		patchedArgs = resp.PatchedArgs
-		if encoded, marshalErr := json.Marshal(revalReq.Args); marshalErr != nil {
-			return withStage(Decision{Type: DecisionDeny, Reason: marshalErr.Error()}, StageAsk, "patched_args_invalid"), nil
-		} else {
-			patchedArgs = encoded
-		}
-	}
 	approvalReason := "approved"
 	if feedback := strings.TrimSpace(resp.Feedback); feedback != "" {
 		// An allow may still carry a constraint ("这次可以，但别动 X"): keep it on
 		// the decision so hosts can surface it to the model and the audit trail.
 		approvalReason = "approved; user feedback: " + feedback
 	}
-	if resp.ShouldRemember() && !grantRememberForbidden(decision) && !IsDangerousTool(req.ToolName) {
+	if resp.ShouldRemember() && rememberable && !IsDangerousTool(req.ToolName) {
 		if scope := resp.NormalizedRememberScope(); scope != RememberScopeOnce {
 			approvalReason = approvalReason + "; remembered: " + scope
 		}
@@ -1282,6 +1300,18 @@ func (e *Engine) resolveAsk(ctx context.Context, decision Decision, req EvalRequ
 		// external_dir:admit approval (§4.5).
 		ExternalDirs: decision.ExternalDirs,
 	}, StageAsk, approvalReason), nil
+}
+
+func isMultiFileEdit(req EvalRequest) bool {
+	if normalizeToolName(req.ToolName) != "edit" {
+		return false
+	}
+	args := req.Args
+	if _, raw := args["_raw"]; raw {
+		args = toolargs.Normalize(args)
+	}
+	_, files := args["files"]
+	return files
 }
 
 // grantRememberForbidden reports decisions whose approval must stay one-shot

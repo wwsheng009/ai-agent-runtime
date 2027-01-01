@@ -280,7 +280,7 @@ func (a *Agent) ExecuteApprovedToolCall(ctx context.Context, sessionID string, c
 	var pending *runtimecheckpoint.PendingCheckpoint
 	checkpointMgr := a.GetCheckpointManager()
 	if checkpointMgr != nil && (runtimepolicy.IsWriteLikeToolName(call.Name) || runtimepolicy.IsShellLikeToolName(call.Name) || runtimepolicy.HasMutationHints(call.Args)) {
-		pending, _ = checkpointMgr.BeforeMutation(ctx, sessionID, call.Name, call.ID, call.Args)
+		ctx, pending = dispatch.beginCheckpoint(ctx, checkpointMgr, sessionID, call)
 		if pending != nil {
 			pending.MessageCount = len(history)
 			if checkpointMgr.ConversationSnapshot {

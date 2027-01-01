@@ -139,17 +139,56 @@ func merged(d, other types.ToolDefinition) types.ToolDefinition {
 			props[key] = extra[key]
 		}
 	} else {
-		d.Description = "编辑单个文件。单条传 old_string 和 new_string，默认要求唯一命中。批量只传 edits，按顺序应用，每项默认替换首处，允许部分成功，检查 failed_items。跨文件用 apply_patch。"
-		d.Parameters["required"] = []string{"file_path"}
+		d.Description = "精确替换，三选一：file_path + old_string/new_string（默认唯一命中）；file_path + edits；或仅 files（多文件）。批量按顺序执行，每项默认替换首处，未命中继续，部分成功不回滚，检查 failed_items。"
+		delete(d.Parameters, "required")
 		props["file_path"] = map[string]any{"type": "string"}
 		props["old_string"] = map[string]any{"type": "string", "description": "刚确认存在的非空原文。"}
 		props["new_string"] = map[string]any{"type": "string", "description": "替换文本，可为空。"}
 		edits := maps.Clone(extra["edits"].(map[string]any))
 		edits["minItems"] = 1
-		edits["description"] = "与顶层单条替换参数互斥。每项基于前项的结果，未命中会继续执行。"
+		edits["description"] = "同一文件的多处替换，每项基于前项结果。不可在 edits 子项中指定路径。"
 		props["edits"] = edits
+		props["files"] = editFilesSchema()
 	}
 	return d
+}
+
+func editFilesSchema() map[string]any {
+	return map[string]any{
+		"type": "array", "minItems": 1, "maxItems": maxEditFiles,
+		"description": "每个文件只列一次，路径放在 file_path，按文件分组传 edits。与所有顶层单文件参数互斥。",
+		"items": map[string]any{
+			"type": "object", "required": []string{"file_path", "edits"},
+			"properties": map[string]any{
+				"file_path": map[string]any{"type": "string", "minLength": 1},
+				"edits": map[string]any{
+					"type": "array", "minItems": 1,
+					"items": map[string]any{
+						"type": "object", "required": []string{"old_string", "new_string"},
+						"properties": map[string]any{
+							"old_string":  map[string]any{"type": "string", "minLength": 1},
+							"new_string":  map[string]any{"type": "string"},
+							"replace_all": map[string]any{"type": "boolean"},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// EditFilesParameters is only for preflight of the resolved batch. Do not
+// relax the required arguments of the registered single-file implementation.
+func EditFilesParameters() map[string]any {
+	return map[string]any{
+		"type": "object", "required": []string{"files"},
+		"properties": map[string]any{"files": editFilesSchema()},
+	}
+}
+
+func HasEditFiles(d types.ToolDefinition) bool {
+	props, _ := d.Parameters["properties"].(map[string]any)
+	return d.Name == "edit" && Merged(d) && props["files"] != nil
 }
 
 // HasMode distinguishes snapshots made before write supported create.
