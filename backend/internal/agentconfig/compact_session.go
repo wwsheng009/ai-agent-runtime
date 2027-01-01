@@ -61,6 +61,10 @@ func (provider *Provider) validateCompactSessions(name string) error {
 		}
 		mode, _ := NormalizeAutoCompactMode(card.AutoCompactMode)
 		strategy, _ := ResolveCompactSession(provider.ModelCapabilities, model)
+		policy := card.SessionPolicy.WithDefaults(provider.ModelCapabilities["*"].SessionPolicy)
+		if err := policy.Validate(strategy); err != nil {
+			return fmt.Errorf("providers.items.%s.model_capabilities.%s.%w", name, model, err)
+		}
 		if strategy == CompactSessionNew && mode == CompactModeNative {
 			return fmt.Errorf("%s: %s cannot use new_session", path, mode)
 		}

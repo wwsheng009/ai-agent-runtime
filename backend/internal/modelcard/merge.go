@@ -1,6 +1,7 @@
 package modelcard
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/wwsheng009/ai-agent-runtime/internal/agentconfig"
@@ -8,6 +9,7 @@ import (
 
 func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	var merged agentconfig.ModelCapabilitySpec
+	merged.SessionPolicy = existing.SessionPolicy.Clone()
 	merged.CompactSessionStrategy = existing.CompactSessionStrategy
 	merged.CompactSessionMigrated = existing.CompactSessionMigrated
 	// Outbound privacy is local policy, never a capability advertised by a model.
@@ -25,6 +27,7 @@ func MergeCapability(existing, remote, card, compat agentconfig.ModelCapabilityS
 // any remaining provider-local fields that the card does not set.
 func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	card.PrivacyEnabled = existing.PrivacyEnabled
+	card.SessionPolicy = existing.SessionPolicy
 	card.CompactSessionStrategy = existing.CompactSessionStrategy
 	card.CompactSessionMigrated = existing.CompactSessionMigrated
 	// Refresh may discover support, but must not undo a local opt-out.
@@ -50,6 +53,7 @@ func MergeCapabilityPreferCard(card, existing agentconfig.ModelCapabilitySpec) a
 // 已保存的显式配置，刷新命令才做覆盖。
 func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	remote.PrivacyEnabled = existing.PrivacyEnabled
+	remote.SessionPolicy = existing.SessionPolicy
 	remote.CompactSessionStrategy = existing.CompactSessionStrategy
 	remote.CompactSessionMigrated = existing.CompactSessionMigrated
 	if existing.SupportsRemoteCompact != nil && !*existing.SupportsRemoteCompact {
@@ -59,6 +63,7 @@ func MergeCapabilityPreferRemote(remote, existing agentconfig.ModelCapabilitySpe
 }
 
 func CloneCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
+	input.SessionPolicy = input.SessionPolicy.Clone()
 	if input.PrivacyEnabled != nil {
 		input.PrivacyEnabled = new(*input.PrivacyEnabled)
 	}
@@ -305,6 +310,24 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 	if spec.AutoCompactRoundLimit > 0 {
 		fields = append(fields, "auto_compact_round_limit")
 	}
+	if spec.AutoCompactMessageLimit != nil {
+		fields = append(fields, "auto_compact_message_limit")
+	}
+	if spec.AutoCompactAssistantTurnLimit != nil {
+		fields = append(fields, "auto_compact_assistant_turn_limit")
+	}
+	if spec.AutoCompactAssistantTurnReserve != nil {
+		fields = append(fields, "auto_compact_assistant_turn_reserve")
+	}
+	if spec.AutoCompactCallLimit != nil {
+		fields = append(fields, "auto_compact_call_limit")
+	}
+	if spec.AutoCompactCallReserve != nil {
+		fields = append(fields, "auto_compact_call_reserve")
+	}
+	if spec.SessionRequirements != nil {
+		fields = append(fields, "session_requirements")
+	}
 	if strings.TrimSpace(spec.AutoCompactRoundMode) != "" {
 		fields = append(fields, "auto_compact_round_mode")
 	}
@@ -331,6 +354,9 @@ func CapabilityFieldNames(spec agentconfig.ModelCapabilitySpec) []string {
 
 // CapabilitySpecsEqual reports whether two capability specs are semantically equal.
 func CapabilitySpecsEqual(a, b agentconfig.ModelCapabilitySpec) bool {
+	if !reflect.DeepEqual(a.SessionPolicy, b.SessionPolicy) {
+		return false
+	}
 	if !stringSlicesEqualFoldOrder(a.InputModalities, b.InputModalities) {
 		return false
 	}
@@ -483,6 +509,7 @@ func capabilityIsEmpty(spec agentconfig.ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		spec.AutoCompactRoundLimit == 0 &&
+		spec.SessionPolicy == (agentconfig.SessionPolicy{}) &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&

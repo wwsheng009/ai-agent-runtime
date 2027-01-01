@@ -26,6 +26,7 @@ func ResolveModelCapabilitySpec(
 		return agentconfig.ModelCapabilitySpec{}, false
 	}
 	if exact, ok := modelCapabilities[strings.TrimSpace(model)]; ok {
+		exact.SessionPolicy = exact.SessionPolicy.WithDefaults(modelCapabilities["*"].SessionPolicy)
 		if exact.UseResponsesLite == nil {
 			exact.UseResponsesLite = modelCapabilities["*"].UseResponsesLite
 		}
@@ -77,6 +78,7 @@ func resolveModelCapabilityWithFallback(model, mapped string, cards map[string]a
 // CloneModelCapabilitySpec returns a detached copy of the capability spec.
 func CloneModelCapabilitySpec(input agentconfig.ModelCapabilitySpec) agentconfig.ModelCapabilitySpec {
 	cloned := input
+	cloned.SessionPolicy = input.SessionPolicy.Clone()
 	if len(input.InputModalities) > 0 {
 		cloned.InputModalities = append([]string(nil), input.InputModalities...)
 	}

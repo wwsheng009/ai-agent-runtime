@@ -21,6 +21,7 @@ import (
 // 子集。新增 capability 字段时必须同步补充这里的投影与写入结构，否则 Web
 // 端编辑该字段会被静默丢弃。
 type ChatWebConfigModel struct {
+	config.SessionPolicy
 	Name                            string                        `json:"name"`
 	ReasoningModel                  bool                          `json:"reasoning_model"`
 	ReasoningEfforts                []string                      `json:"reasoning_efforts,omitempty"`
@@ -57,6 +58,7 @@ type ChatWebConfigModel struct {
 // 两个入口，否则「模型编辑器」回显的字段集合会与写回集合不一致。
 func ModelCapabilityView(name string, spec config.ModelCapabilitySpec) ChatWebConfigModel {
 	view := ChatWebConfigModel{
+		SessionPolicy:           spec.SessionPolicy.Clone(),
 		Name:                    strings.TrimSpace(name),
 		ReasoningModel:          spec.ReasoningModel,
 		ReasoningEfforts:        append([]string(nil), spec.ReasoningEfforts...),
@@ -129,6 +131,7 @@ func ModelCapabilityIsEmpty(spec config.ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		spec.AutoCompactRoundLimit == 0 &&
+		spec.SessionPolicy == (config.SessionPolicy{}) &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&

@@ -333,6 +333,7 @@ func matchFetchedModelMetadata(
 	out := make(map[string]chatWebConfigModel, len(matched))
 	for id, meta := range matched {
 		out[id] = ModelCapabilityView(meta.Name, config.ModelCapabilitySpec{
+			SessionPolicy:           meta.SessionPolicy,
 			ReasoningModel:          meta.ReasoningModel,
 			ReasoningEfforts:        meta.ReasoningEfforts,
 			ReasoningEffortBudgets:  meta.ReasoningEffortBudgets,

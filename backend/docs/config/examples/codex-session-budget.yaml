@@ -1,0 +1,35 @@
+# 可选的本地规则，不是默认配额。将 model_capabilities 合并到已有 Codex
+# Provider，并将示例模型名换成实际 ID。不要覆盖现有地址、认证和其他模型卡。
+providers:
+  items:
+    CODEX_BUDGET_EXAMPLE:
+      enabled: false
+      protocol: codex
+      base_url: https://example.invalid
+      default_model: example-main
+      supported_models: [example-main, example-small]
+      compact_session_version: 1
+      model_capabilities:
+        "*":
+          compact_session_strategy: new_session
+          auto_compact_mode: deterministic
+          auto_compact_message_limit: 0  # 关闭窗口消息触发，不关闭旧 request 触发
+          auto_compact_assistant_turn_limit: 80
+          auto_compact_assistant_turn_reserve: 5
+          auto_compact_call_limit: 95
+          auto_compact_call_reserve: 5
+          session_requirements:
+            min_user_interactions: 2
+            min_history_assistant_messages: 15
+            require_system_instruction: true
+            require_valid_tool_definition: true
+            min_paired_tool_calls: 1
+        example-main:
+          # 逐项继承 * 的预算和最低要求，75 轮或 90 次先到即交接。
+          auto_compact_mode: deterministic
+        example-small:
+          # 无工具场景：只关闭工具相关两项，保留其余要求和上限。
+          auto_compact_mode: deterministic
+          session_requirements:
+            require_valid_tool_definition: false
+            min_paired_tool_calls: 0

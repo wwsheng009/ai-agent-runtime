@@ -36,6 +36,7 @@ func Classify(req ClassifyRequest) *Classification {
 // 完整字段视图（与 ChatWebConfigModel 同源，fetch-models 的 model_metadata
 // 直接复用它），前端「模型编辑器」面板据此回显 /models 元数据。
 type ModelMetadata struct {
+	config.SessionPolicy
 	ID                      string                        `json:"id"`
 	Name                    string                        `json:"name"`
 	ReasoningModel          bool                          `json:"reasoning_model"`
@@ -118,6 +119,7 @@ func MatchMetadata(req MetadataRequest) map[string]ModelMetadata {
 		// 会多于快照回显的字段（或反之），造成保存后配置“凭空多出/少掉”。
 		view := ModelCapabilityView(modelID, spec)
 		out[modelID] = ModelMetadata{
+			SessionPolicy:           view.SessionPolicy,
 			ID:                      view.Name,
 			Name:                    view.Name,
 			ReasoningModel:          view.ReasoningModel,

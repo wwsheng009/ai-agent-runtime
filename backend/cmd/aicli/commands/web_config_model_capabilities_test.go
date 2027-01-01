@@ -19,6 +19,33 @@ func webBoolPtr(b bool) *bool                        { return &b }
 func webStringsPtr(v []string) *[]string             { return &v }
 func webBudgetsPtr(v map[string]int) *map[string]int { return &v }
 
+func TestMergeModelCapabilityUpdatesSessionPolicy(t *testing.T) {
+	apply := func(base map[string]agentconfig.ModelCapabilitySpec, raw string) map[string]agentconfig.ModelCapabilitySpec {
+		t.Helper()
+		var patch map[string]chatWebModelCapabilityUpdate
+		if err := json.Unmarshal([]byte(raw), &patch); err != nil {
+			t.Fatal(err)
+		}
+		return mergeModelCapabilityUpdates(base, patch)
+	}
+	initial := apply(nil, `{"m":{"auto_compact_call_limit":95,"auto_compact_message_limit":7,
+		"session_requirements":{"min_user_interactions":2,"require_system_instruction":true}}}`)
+	changed := apply(initial, `{"m":{"auto_compact_message_limit":null,
+		"session_requirements":{"min_user_interactions":0,"require_system_instruction":false}}}`)
+	p := changed["m"].SessionPolicy
+	if p.AutoCompactMessageLimit != nil || agentconfig.PolicyInt(p.AutoCompactCallLimit) != 95 ||
+		p.SessionRequirements == nil || p.SessionRequirements.MinUserInteractions == nil ||
+		*p.SessionRequirements.MinUserInteractions != 0 || p.SessionRequirements.RequireSystemInstruction == nil ||
+		*p.SessionRequirements.RequireSystemInstruction || *initial["m"].SessionRequirements.MinUserInteractions != 2 {
+		t.Fatalf("wrong policy after patch: %+v", p)
+	}
+	// A policy patch is not a request to remove the model card.
+	cleared := apply(changed, `{"m":{"auto_compact_call_limit":null,"session_requirements":null}}`)
+	if card, ok := cleared["m"]; !ok || card.SessionPolicy != (agentconfig.SessionPolicy{}) {
+		t.Fatalf("expected retained model with inherited policy: %+v", cleared)
+	}
+}
+
 // TestMergeModelCapabilityUpdatesContextFields 覆盖模型编辑器新增的核心场景：
 // 上下文窗口 / 最大输出等字段的写入与非 nil 零值清空。
 func TestMergeModelCapabilityUpdatesContextFields(t *testing.T) {

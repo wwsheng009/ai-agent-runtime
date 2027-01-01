@@ -99,6 +99,7 @@ type chatWebConfigProvider struct {
 	DefaultModel    string               `json:"default_model"`
 	SupportedModels []string             `json:"supported_models,omitempty"`
 	Models          []chatWebConfigModel `json:"models,omitempty"`
+	WildcardModel   *chatWebConfigModel  `json:"wildcard_model,omitempty"`
 	// Headers 是该 provider 生效的请求头（preset 合并后的值，含模板占位符
 	// 原文如 {session_id}）。它同时是编辑入口：保存时整体写回该 provider
 	// 所属的配置文件（providers.yaml 若存在，否则 config.yaml；presets.yaml 只读）。
@@ -198,6 +199,7 @@ func (u chatWebModelReasoningUpdate) asCapabilityUpdate() chatWebModelCapability
 // （false / 0 / "" / 空数组 / false 三态指针）。前端「模型编辑器」面板一次
 // 提交面板内的全部字段，所以非 nil 零值是正常的清空意图而不是遗漏。
 type chatWebModelCapabilityUpdate struct {
+	webSessionPolicyUpdate
 	PrivacyEnabled         chatWebNullableBoolUpdate `json:"privacy_enabled,omitzero"`
 	ReasoningModel         *bool                     `json:"reasoning_model"`
 	ReasoningEfforts       *[]string                 `json:"reasoning_efforts"`
@@ -481,6 +483,7 @@ func mergeModelCapabilityUpdates(current map[string]agentconfig.ModelCapabilityS
 			continue
 		}
 		spec := merged[name]
+		upd.webSessionPolicyUpdate.apply(&spec.SessionPolicy)
 		if upd.ReasoningModel != nil {
 			spec.ReasoningModel = *upd.ReasoningModel
 		}
@@ -850,6 +853,11 @@ func HandleChatWebAPIConfig(w http.ResponseWriter, r *http.Request) {
 				HTTPS:   strings.TrimSpace(provider.Proxy.HTTPS),
 				NoProxy: strings.TrimSpace(provider.Proxy.NoProxy),
 			}
+		}
+		// Defaults are editable, but must not become a selectable runtime model.
+		if card, ok := provider.ModelCapabilities["*"]; ok {
+			view := providerops.ModelCapabilityView("*", card)
+			entry.WildcardModel = &view
 		}
 		for _, model := range collectRuntimeProviderModels(provider) {
 			// 与 fetch-models 的 model_metadata 共用 providerops.ModelCapabilityView：

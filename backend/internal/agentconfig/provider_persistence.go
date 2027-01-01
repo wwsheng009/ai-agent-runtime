@@ -632,6 +632,13 @@ func modelCapabilitySpecYAMLNode(spec ModelCapabilitySpec) *yaml.Node {
 	}
 	upsertNonZeroIntYAMLValue(node, "auto_compact_token_limit", spec.AutoCompactTokenLimit)
 	upsertNonZeroIntYAMLValue(node, "auto_compact_round_limit", spec.AutoCompactRoundLimit)
+	if spec.SessionPolicy != (SessionPolicy{}) {
+		var policy yaml.Node
+		if err := policy.Encode(spec.SessionPolicy); err != nil {
+			panic(err) // Only typed integer and boolean leaves.
+		}
+		node.Content = append(node.Content, policy.Content...)
+	}
 	upsertNonZeroStringYAMLValue(node, "auto_compact_round_mode", spec.AutoCompactRoundMode)
 	upsertNonZeroStringYAMLValue(node, "auto_compact_mode", strings.ToLower(strings.TrimSpace(spec.AutoCompactMode)))
 	upsertNonZeroStringYAMLValue(node, "compact_session_strategy", strings.ToLower(strings.TrimSpace(spec.CompactSessionStrategy)))
@@ -672,6 +679,7 @@ func modelCapabilitySpecIsEmpty(spec ModelCapabilitySpec) bool {
 		spec.AutoCompactRatio == 0 &&
 		spec.AutoCompactTokenLimit == 0 &&
 		spec.AutoCompactRoundLimit == 0 &&
+		spec.SessionPolicy == (SessionPolicy{}) &&
 		strings.TrimSpace(spec.AutoCompactRoundMode) == "" &&
 		strings.TrimSpace(spec.AutoCompactMode) == "" &&
 		strings.TrimSpace(spec.CompactSessionStrategy) == "" &&

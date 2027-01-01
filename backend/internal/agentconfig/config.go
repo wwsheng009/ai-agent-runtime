@@ -232,6 +232,7 @@ type NativeToolCapabilities struct {
 
 // ModelCapabilitySpec declares per-model input modalities and native tool support.
 type ModelCapabilitySpec struct {
+	SessionPolicy `yaml:",inline" mapstructure:",squash"`
 	// PrivacyEnabled overrides the global privacy switch for this model.
 	// Nil follows the global switch.
 	PrivacyEnabled  *bool                  `yaml:"privacy_enabled,omitempty" mapstructure:"privacy_enabled" json:"privacy_enabled,omitempty"`
